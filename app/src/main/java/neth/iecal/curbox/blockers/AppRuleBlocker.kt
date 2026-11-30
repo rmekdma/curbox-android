@@ -208,6 +208,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         const val SETTLEMENT_WAKE_KEY = "\u0000app-rule-rollover-settlement"
         private const val REST_WAKE_KEY = "\u0000app-rule-rest"
         private const val GUARDIAN_DISMISSAL_WAKE_KEY = "\u0000app-rule-guardian-dismissal"
+        private const val GUARDIAN_LAUNCH_ACK_WAKE_KEY = "\u0000app-rule-guardian-launch-ack"
         private const val SCHEDULER_WAKE_ACTION =
             "neth.iecal.curbox.blockers.APP_RULE_SCHEDULER_WAKE"
         private const val EXTRA_SCHEDULER_PACKAGE =
@@ -277,7 +278,10 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     private var notificationTickJob: kotlinx.coroutines.Job? = null
     private var liveNotificationJob: kotlinx.coroutines.Job? = null
     private var lastShownAt = 0L
-    private val guardianApprovalCoordinator = GuardianApprovalCoordinator()
+    private val guardianApprovalCoordinator =
+        GuardianApprovalCoordinator { observationElapsedRealtimeMs() }
+    // Request the one-shot launch acknowledgement wake belongs to; guarded by runtimeLock.
+    private var guardianLaunchAckRequestId: String? = null
     @Volatile private var guardianConfirmationTimeoutJob: Job? = null
     @Volatile private var guardianConfirmationDeadlineElapsedRealtimeMs = 0L
 
@@ -394,7 +398,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     )
     private val notificationPublicationSequence = AtomicLong(0L)
     private var pendingNotificationPublication: PendingNotificationPublication? = null
-    @Volatile private var activeGuardianPackage: String? = null
     @Volatile private var currentForegroundPackage: String? = null
     @Volatile private var lastNonessentialForegroundPackage: String? = null
     @Volatile private var currentForegroundEvidenceAtElapsedMs = 0L
@@ -653,7 +656,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
         guardianConfirmationTimeoutJob?.cancel()
         guardianConfirmationTimeoutJob = null
-        activeGuardianPackage = null
+        guardianLaunchAckRequestId = null
         pendingSchedulerWakeGeneration = null
         lastShownAt = 0L
         this.service = service
@@ -1146,8 +1149,15 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                     if (denied == null) {
                         synchronized(runtimeLock) {
                             outcome.packageDecisions.firstOrNull()?.packageName?.let { packageName ->
-                                if (activeGuardianPackage == packageName) {
-                                    activeGuardianPackage = null
+                                // An allowed package has no use for a screen that never opened.
+                                // An open screen is left to close itself and report CLOSED.
+                                val unacknowledged = guardianApprovalCoordinator.currentOwner()
+                                    ?.takeIf {
+                                        it.packageName == packageName &&
+                                            it.phase == GuardianApprovalCoordinator.ScreenPhase.LAUNCHING
+                                    }
+                                if (unacknowledged != null) {
+                                    closeGuardianScreenLocked(unacknowledged.screenRequestId)
                                 }
                             }
                         }
@@ -1838,7 +1848,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 )
             }
             val permit = synchronized(runtimeLock) {
-                if (activeGuardianPackage == packageName) {
+                if (guardianApprovalCoordinator.isActiveFor(packageName)) {
                     null
                 } else {
                     reserveExternalEffectLocked {
@@ -1847,14 +1857,14 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                             recheckGeneration.get() == generation &&
                             (workerInstanceToken == null ||
                                 workerInstanceMatchesLocked(workerInstanceToken)) &&
-                            activeGuardianPackage == null
+                            guardianApprovalCoordinator.currentOwner() == null
                     }?.also {
                         guardianApprovalCoordinator.openScreen(
                             screenRequestId = screenRequestId,
                             packageName = packageName,
                             lifecycleGeneration = expectedLifecycleGeneration
                         )
-                        activeGuardianPackage = packageName
+                        scheduleGuardianLaunchAckWakeLocked(screenRequestId)
                     }
                 }
             } ?: return
@@ -1867,12 +1877,11 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 }
             ) {
                 synchronized(runtimeLock) {
-                    if (activeGuardianPackage == packageName &&
+                    if (guardianApprovalCoordinator.isActiveFor(packageName) &&
                         expectedLifecycleGeneration == currentLifecycleGeneration() &&
                         recheckGeneration.get() == generation
                     ) {
-                        guardianApprovalCoordinator.closeScreen(screenRequestId)
-                        activeGuardianPackage = null
+                        closeGuardianScreenLocked(screenRequestId)
                     }
                 }
                 return
@@ -1888,10 +1897,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                     }
                 ) {
                     synchronized(runtimeLock) {
-                        guardianApprovalCoordinator.closeScreen(screenRequestId)
-                        if (activeGuardianPackage == packageName) {
-                            activeGuardianPackage = null
-                        }
+                        closeGuardianScreenLocked(screenRequestId)
                     }
                     return
                 }
@@ -1911,9 +1917,8 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            guardianApprovalCoordinator.closeScreen(screenRequestId)
             synchronized(runtimeLock) {
-                if (activeGuardianPackage == packageName) activeGuardianPackage = null
+                closeGuardianScreenLocked(screenRequestId)
             }
             logNonFatal(error)
         }
@@ -1971,10 +1976,10 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             recheckGeneration.incrementAndGet()
             currentForegroundPackage = null
             lastNonessentialForegroundPackage = null
-            activeGuardianPackage = null
             guardianApprovalCoordinator.currentOwner()?.let {
                 guardianApprovalCoordinator.closeScreen(it.screenRequestId)
             }
+            guardianLaunchAckRequestId = null
             serviceConnectionId = ""
             guardianConfirmationTimeoutJob?.cancel()
             guardianConfirmationTimeoutJob = null
@@ -2352,6 +2357,8 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             enqueueGuardianDismissalCheck()
         } else if (key == GUARDIAN_DISMISSAL_WAKE_KEY) {
             enqueueGuardianDismissalCheck()
+        } else if (key == GUARDIAN_LAUNCH_ACK_WAKE_KEY) {
+            onGuardianLaunchAckWake()
         } else {
             onSchedulerWake(
                 expectedGeneration = recheckGeneration.get(),
@@ -2531,12 +2538,66 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
     }
 
-    private fun applyGuardianLifecycleTransition(action: String, packageName: String) {
-        if (action == GuardianApprovalActivity.INTENT_ACTION_OPENED) {
-            activeGuardianPackage = packageName
-        } else if (activeGuardianPackage == packageName) {
-            activeGuardianPackage = null
-            lastShownAt = 0L
+    /** Closes [screenRequestId] and its launch acknowledgement wake. Caller holds runtimeLock. */
+    private fun closeGuardianScreenLocked(screenRequestId: String): Boolean {
+        val closed = guardianApprovalCoordinator.closeScreen(screenRequestId)
+        if (closed) cancelGuardianLaunchAckWakeLocked(screenRequestId)
+        return closed
+    }
+
+    private fun scheduleGuardianLaunchAckWakeLocked(screenRequestId: String) {
+        guardianLaunchAckRequestId = screenRequestId
+        rearmGuardianLaunchAckWakeLocked()
+    }
+
+    /**
+     * Arms the wake for the remaining deadline of the tracked request. Wake cancellation clears
+     * every registration, so each caller of cancelScheduledRechecks that keeps running calls this.
+     */
+    private fun rearmGuardianLaunchAckWakeLocked() {
+        val requestId = guardianLaunchAckRequestId ?: return
+        val remainingMs = guardianApprovalCoordinator.launchAckRemainingMs(requestId)
+        if (remainingMs == null) {
+            guardianLaunchAckRequestId = null
+            return
+        }
+        scheduleRecheckAtWallClock(
+            GUARDIAN_LAUNCH_ACK_WAKE_KEY,
+            safeWallClockAdd(observationWallClockMs(), remainingMs)
+        )
+    }
+
+    private fun rearmGuardianLaunchAckWake() {
+        synchronized(runtimeLock) { rearmGuardianLaunchAckWakeLocked() }
+    }
+
+    private fun cancelGuardianLaunchAckWakeLocked(screenRequestId: String) {
+        if (guardianLaunchAckRequestId != screenRequestId) return
+        guardianLaunchAckRequestId = null
+        cancelScheduledRecheck(GUARDIAN_LAUNCH_ACK_WAKE_KEY)
+    }
+
+    /**
+     * The Activity never acknowledged the launch. Some OEM window managers re-front the blocked
+     * app right after the task is created, so the Activity never starts and no CLOSED will come.
+     */
+    private fun onGuardianLaunchAckWake() {
+        try {
+            val expired = synchronized(runtimeLock) {
+                if (!isReadyForChecks()) return
+                val requestId = guardianLaunchAckRequestId ?: return
+                val expired = guardianApprovalCoordinator.expireUnacknowledgedLaunch(requestId)
+                // A wake that fired before the deadline (wall clock jump) must not end a live launch.
+                if (expired) guardianLaunchAckRequestId = null else rearmGuardianLaunchAckWakeLocked()
+                expired
+            }
+            if (!expired) return
+            logNonFatal(IllegalStateException("guardian screen launch not acknowledged"))
+            postVisibleApplicationCheck(observationKind = ObservationKind.REFRESH)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            logNonFatal(error)
         }
     }
 
@@ -2558,7 +2619,13 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             }
 
             val owner = guardianApprovalCoordinator.currentOwner()
+            val lateAcknowledgement = owner == null &&
+                guardianApprovalCoordinator.unacknowledgedOwner()?.let {
+                    it.screenRequestId == requestId && it.packageName == packageName &&
+                        it.lifecycleGeneration == currentLifecycleGeneration()
+                } == true
             val accepted = when {
+                lateAcknowledgement -> guardianApprovalCoordinator.markOpened(requestId)
                 owner == null -> {
                     if (incomingConnectionId != connectionId) {
                         requestCurrentConnection = true
@@ -2567,12 +2634,14 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                         guardianApprovalCoordinator.openScreen(
                             screenRequestId = requestId,
                             packageName = packageName,
-                            lifecycleGeneration = currentLifecycleGeneration()
+                            lifecycleGeneration = currentLifecycleGeneration(),
+                            acknowledged = true
                         )
                     }
                 }
                 owner.screenRequestId == requestId && owner.packageName == packageName &&
-                    owner.lifecycleGeneration == currentLifecycleGeneration() -> true
+                    owner.lifecycleGeneration == currentLifecycleGeneration() ->
+                    guardianApprovalCoordinator.markOpened(requestId)
                 owner.lifecycleGeneration == currentLifecycleGeneration() &&
                     incomingConnectionId == connectionId &&
                     replacedRequestId == owner.screenRequestId -> {
@@ -2580,13 +2649,14 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                     guardianApprovalCoordinator.openScreen(
                         screenRequestId = requestId,
                         packageName = packageName,
-                        lifecycleGeneration = currentLifecycleGeneration()
+                        lifecycleGeneration = currentLifecycleGeneration(),
+                        acknowledged = true
                     )
                 }
                 else -> false
             }
             if (accepted) {
-                activeGuardianPackage = packageName
+                cancelGuardianLaunchAckWakeLocked(requestId)
                 if (replacedOwnerRequestId != null) {
                     guardianConfirmationTimeoutJob?.cancel()
                     guardianConfirmationTimeoutJob = null
@@ -2666,12 +2736,9 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 )
                 return
             }
-            guardianApprovalCoordinator.closeScreen(requestId)
+            closeGuardianScreenLocked(requestId)
             cancelScheduledRecheck(GUARDIAN_DISMISSAL_WAKE_KEY)
-            if (activeGuardianPackage == packageName) {
-                activeGuardianPackage = null
-                lastShownAt = 0L
-            }
+            lastShownAt = 0L
             guardianConfirmationTimeoutJob?.cancel()
             guardianConfirmationTimeoutJob = null
             if (BuildConfig.DEBUG) {
@@ -2759,11 +2826,11 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 logGuardianCheckTestRejection(operationId, checkId, "not_ready")
                 return
             }
-            if (activeGuardianPackage != packageName) {
+            if (!guardianApprovalCoordinator.isActiveFor(packageName)) {
                 logGuardianCheckTestRejection(
                     operationId,
                     checkId,
-                    "inactive_package:${activeGuardianPackage.orEmpty()}"
+                    "inactive_package:${guardianApprovalCoordinator.currentOwner()?.packageName.orEmpty()}"
                 )
                 return
             }
@@ -2885,7 +2952,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         val reopened = synchronized(runtimeLock) {
             val owner = guardianApprovalCoordinator.currentOwner() ?: return
             isReadyForChecks() &&
-                activeGuardianPackage == packageName &&
+                guardianApprovalCoordinator.isActiveFor(packageName) &&
                 owner.screenRequestId == screenRequestId &&
                 owner.packageName == packageName &&
                 owner.lifecycleGeneration == identity.lifecycleGeneration &&
@@ -2925,7 +2992,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             val owner = guardianApprovalCoordinator.currentOwner() ?: return
             val confirmation = owner.confirmation ?: return
             isReadyForChecks() &&
-                activeGuardianPackage == packageName &&
+                guardianApprovalCoordinator.isActiveFor(packageName) &&
                 owner.screenRequestId == screenRequestId &&
                 owner.packageName == packageName &&
                 owner.lifecycleGeneration == identity.lifecycleGeneration &&
@@ -3105,7 +3172,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             val confirmation = current.confirmation ?: return
             if (current.lifecycleGeneration != LifecycleGeneration(connectionGeneration) ||
                 confirmation.phase != GuardianApprovalCoordinator.ConfirmationPhase.CHECKING ||
-                activeGuardianPackage != current.packageName
+                !guardianApprovalCoordinator.isActiveFor(current.packageName)
             ) return
             current
         }
@@ -3495,7 +3562,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     ): Boolean {
         if (!isReadyForChecks() ||
             request.lifecycleGeneration != currentLifecycleGeneration() ||
-            activeGuardianPackage != request.packageName
+            !guardianApprovalCoordinator.isActiveFor(request.packageName)
         ) return false
         val owner = guardianApprovalCoordinator.currentOwner() ?: return false
         val confirmation = owner.confirmation ?: return false
@@ -3666,8 +3733,13 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     @VisibleForTesting
     internal fun closeGuardianForInstrumentation(packageName: String): Boolean =
         synchronized(runtimeLock) {
-            applyGuardianLifecycleTransition(GuardianApprovalActivity.INTENT_ACTION_CLOSED, packageName)
-            activeGuardianPackage == null && lastShownAt == 0L
+            guardianApprovalCoordinator.currentOwner()
+                ?.takeIf { it.packageName == packageName }
+                ?.let {
+                    closeGuardianScreenLocked(it.screenRequestId)
+                    lastShownAt = 0L
+                }
+            guardianApprovalCoordinator.currentOwner() == null && lastShownAt == 0L
         }
 
     private fun handleScreenOff() {
@@ -3690,6 +3762,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
         cancelScheduledRechecks()
         scheduleNextSettlementAlarm()
+        rearmGuardianLaunchAckWake()
         submitForegroundDecision(
             event = null,
             kind = ObservationKind.SCREEN_OFF,
@@ -3865,6 +3938,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         if (changed) {
             cancelScheduledRechecks()
             scheduleNextSettlementAlarm()
+            rearmGuardianLaunchAckWake()
         }
         return changed
     }

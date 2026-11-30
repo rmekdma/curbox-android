@@ -43,6 +43,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -209,17 +210,17 @@ class AppRuleBlockerRecheckTest {
     fun closeGuardianForInstrumentationResetsActivePackageAndLastShownAtOnlyWhenPackageMatches() {
         val blocker = AppRuleBlocker()
         setField(blocker, "setupReady", true)
-        setField(blocker, "activeGuardianPackage", PACKAGE)
+        openGuardianOwnerForTest(blocker, PACKAGE, "screen-$PACKAGE", TEST_GUARDIAN_CONNECTION_ID)
         setField(blocker, "lastShownAt", 12345L)
 
         // Different package should return false and not mutate state
         org.junit.Assert.assertFalse(blocker.closeGuardianForInstrumentation(OTHER_PACKAGE))
-        org.junit.Assert.assertEquals(PACKAGE, getField(blocker, "activeGuardianPackage"))
+        org.junit.Assert.assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
         org.junit.Assert.assertEquals(12345L, getField(blocker, "lastShownAt"))
 
         // Matching package should reset and return true
         org.junit.Assert.assertTrue(blocker.closeGuardianForInstrumentation(PACKAGE))
-        org.junit.Assert.assertNull(getField(blocker, "activeGuardianPackage"))
+        org.junit.Assert.assertNull(activeGuardianPackageForTest(blocker))
         org.junit.Assert.assertEquals(0L, getField(blocker, "lastShownAt"))
         blocker.onDestroy()
     }
@@ -1052,7 +1053,7 @@ class AppRuleBlockerRecheckTest {
                 connectionId
             )
         )
-        assertEquals(PACKAGE, getField(blocker, "activeGuardianPackage"))
+        assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
         assertEquals(
             currentRequestId,
             (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
@@ -1068,7 +1069,7 @@ class AppRuleBlockerRecheckTest {
                 connectionId
             )
         )
-        assertEquals(PACKAGE, getField(blocker, "activeGuardianPackage"))
+        assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
 
         val replacementRequestId = "guardian-screen-replacement"
         receiver.onReceive(
@@ -1111,7 +1112,7 @@ class AppRuleBlockerRecheckTest {
                 connectionId
             )
         )
-        assertEquals(null, getField(blocker, "activeGuardianPackage"))
+        assertEquals(null, activeGuardianPackageForTest(blocker))
         assertEquals(
             null,
             (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
@@ -1181,7 +1182,7 @@ class AppRuleBlockerRecheckTest {
                 connectionId
             )
         )
-        assertEquals(PACKAGE, getField(blocker, "activeGuardianPackage"))
+        assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
         assertEquals(
             LifecycleGeneration(2L),
             coordinator.currentOwner()?.lifecycleGeneration
@@ -1228,7 +1229,7 @@ class AppRuleBlockerRecheckTest {
                 connectionId
             )
         )
-        assertEquals(PACKAGE, getField(blocker, "activeGuardianPackage"))
+        assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
         assertEquals(
             GuardianApprovalCoordinator.Confirmation(
                 operationId = operationId,
@@ -1249,7 +1250,6 @@ class AppRuleBlockerRecheckTest {
         val queuedDispatcher = QueuedDispatcher()
         setField(blocker, "service", service)
         setField(blocker, "setupReady", true)
-        setField(blocker, "activeGuardianPackage", PACKAGE)
         setField(blocker, "scope", CoroutineScope(SupervisorJob() + queuedDispatcher))
         (getField(blocker, "lifecycleGeneration") as AtomicLong).set(1L)
 
@@ -1261,7 +1261,7 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "serviceConnectionId", TEST_GUARDIAN_CONNECTION_ID)
         val coordinator = getField(blocker, "guardianApprovalCoordinator")
             as GuardianApprovalCoordinator
-        assertTrue(coordinator.openScreen(screenRequestId, PACKAGE, generation))
+        assertTrue(coordinator.openScreen(screenRequestId, PACKAGE, generation, acknowledged = true))
         val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
 
         receiver.onReceive(
@@ -1351,11 +1351,15 @@ class AppRuleBlockerRecheckTest {
             coordinator.openScreen(
                 screenRequestId,
                 packageName,
-                LifecycleGeneration(generation)
+                LifecycleGeneration(generation),
+                acknowledged = true
             )
         )
-        setField(blocker, "activeGuardianPackage", packageName)
     }
+
+    private fun activeGuardianPackageForTest(blocker: AppRuleBlocker): String? =
+        (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
+            .currentOwner()?.packageName
 
     private class QueuedDispatcher : CoroutineDispatcher() {
         private val queued = ArrayDeque<Runnable>()
@@ -1396,10 +1400,213 @@ class AppRuleBlockerRecheckTest {
                 )
         )
 
-        assertEquals(null, getField(blocker, "activeGuardianPackage"))
+        assertEquals(null, activeGuardianPackageForTest(blocker))
         assertEquals(0L, getField(blocker, "lastShownAt"))
         assertEquals(listOf(50L), postedDelays)
         blocker.onDestroy()
+    }
+
+    @Test
+    fun guardianLaunchThatTheActivityNeverAcknowledgesIsLaunchedAgainAfterTheDeadline() {
+        val service = RecordingService().also {
+            it.attach(InstrumentationContext.context)
+            it.lastBackPressTimeStamp = 0L
+        }
+        val guardianActivities = CopyOnWriteArrayList<Intent>()
+        service.startActivityObserver = { intent ->
+            if (intent.component?.className == GuardianApprovalActivity::class.java.name) {
+                guardianActivities += intent
+            }
+        }
+        val fakeScheduler = FakeWakeScheduler(
+            initialWallClockMs = System.currentTimeMillis(),
+            initialElapsedRealtimeMs = SystemClock.elapsedRealtime()
+        )
+        val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
+            wallClockMsProvider = { fakeScheduler.currentWallClockMs }
+            elapsedRealtimeMsProvider = { fakeScheduler.currentElapsedRealtimeMs }
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+            activeWindowSnapshotProvider = {
+                AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE)
+            }
+            applicationWindowSnapshotProvider = {
+                AppRuleBlocker.ApplicationWindowSnapshot(
+                    packages = setOf(PACKAGE),
+                    hasApplicationWindow = true,
+                    hasUnknownApplicationWindow = false
+                )
+            }
+        }
+        fakeScheduler.onWake = blocker::onWakeFromScheduler
+        val repository = EmptySessionRepository()
+        try {
+            setField(blocker, "service", service)
+            setField(blocker, "sessionRepository", repository)
+            setField(blocker, "enforcement", AppRuleEnforcement(repository))
+            setField(blocker, "setupReady", true)
+            setField(blocker, "serviceConnectionId", TEST_GUARDIAN_CONNECTION_ID)
+            setField(blocker, "launchablePackages", setOf(PACKAGE))
+            (getField(blocker, "snapshot") as AppRuleSnapshotCoordinator)
+                .accept(snapshotWithGlobalDeny())
+
+            sendWindowEvent(blocker, PACKAGE)
+            assertTrue(
+                "the denied app must launch the guardian screen",
+                awaitCondition { guardianActivities.size == 1 }
+            )
+
+            // The Activity never starts, so no OPENED reaches the service.
+            fakeScheduler.advanceTimeBy(GuardianApprovalCoordinator.LAUNCH_ACK_TIMEOUT_MS - 1L)
+            sendWindowEvent(blocker, PACKAGE)
+            androidx.test.platform.app.InstrumentationRegistry
+                .getInstrumentation()
+                .runOnMainSync { }
+            assertEquals(
+                "a launch still inside its acknowledgement window must not be duplicated",
+                1,
+                guardianActivities.size
+            )
+
+            fakeScheduler.advanceTimeBy(1L)
+            assertTrue(
+                "an unacknowledged launch must be retried after the deadline; " +
+                    "launches=${guardianActivities.size}",
+                awaitCondition { guardianActivities.size == 2 }
+            )
+        } finally {
+            blocker.onDestroy()
+        }
+    }
+
+    @Test
+    fun settingsChangeInsideTheAcknowledgementWindowKeepsTheLaunchRetryWake() {
+        withLaunchedGuardianScreen { blocker, fakeScheduler, guardianActivities, _ ->
+            fakeScheduler.advanceTimeBy(1_000L)
+            val changed = invokePrivateResult(
+                blocker,
+                "applySettingsSnapshot",
+                Settings(appRuleSnapshot = snapshotWithGlobalDeny(), useDayResetHour = 5)
+            ) as Boolean
+            assertTrue("the emission must change runtime settings", changed)
+
+            fakeScheduler.advanceTimeBy(GuardianApprovalCoordinator.LAUNCH_ACK_TIMEOUT_MS)
+            assertTrue(
+                "a settings emission must not cancel the retry of an unacknowledged launch; " +
+                    "launches=${guardianActivities.size}",
+                awaitCondition { guardianActivities.size == 2 }
+            )
+        }
+    }
+
+    @Test
+    fun lateOpenedForTheCurrentRequestBeatsTheRetryAndAllowsConfirmation() {
+        withLaunchedGuardianScreen { blocker, fakeScheduler, guardianActivities, service ->
+            val requestId = guardianActivities.single()
+                .getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)!!
+            val coordinator =
+                getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator
+            // Past the deadline the owner is hidden from queries until the wake removes it.
+            fakeScheduler.currentElapsedRealtimeMs += GuardianApprovalCoordinator.LAUNCH_ACK_TIMEOUT_MS + 100L
+            assertNull(coordinator.currentOwner())
+
+            val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
+            receiver.onReceive(
+                service,
+                guardianLifecycleIntent(
+                    GuardianApprovalActivity.INTENT_ACTION_OPENED,
+                    PACKAGE,
+                    requestId,
+                    TEST_GUARDIAN_CONNECTION_ID
+                )
+            )
+
+            assertEquals(
+                GuardianApprovalCoordinator.ScreenPhase.OPEN,
+                coordinator.currentOwner()?.phase
+            )
+            fakeScheduler.advanceTimeBy(1L)
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync { }
+            assertEquals("a late acknowledgement must not be launched again", 1, guardianActivities.size)
+            assertTrue(
+                "confirmation must be able to begin on the acknowledged screen",
+                coordinator.beginConfirmation(
+                    requestId,
+                    "operation-late",
+                    "check-late",
+                    GuardianApprovalWorkReceipt.Grant(
+                        GuardianApprovalGrantReceipt(
+                            ruleId = "global",
+                            useDayId = "2026-10-07",
+                            grantedAtMs = 10L,
+                            grantedMillis = 15 * 60_000L
+                        ),
+                        GuardianApprovalGrantOrigin.DIRECT,
+                        0L
+                    )
+                )
+            )
+        }
+    }
+
+    private fun withLaunchedGuardianScreen(
+        block: (
+            AppRuleBlocker,
+            FakeWakeScheduler,
+            CopyOnWriteArrayList<Intent>,
+            RecordingService
+        ) -> Unit
+    ) {
+        val service = RecordingService().also {
+            it.attach(InstrumentationContext.context)
+            it.lastBackPressTimeStamp = 0L
+        }
+        val guardianActivities = CopyOnWriteArrayList<Intent>()
+        service.startActivityObserver = { intent ->
+            if (intent.component?.className == GuardianApprovalActivity::class.java.name) {
+                guardianActivities += intent
+            }
+        }
+        val fakeScheduler = FakeWakeScheduler(
+            initialWallClockMs = System.currentTimeMillis(),
+            initialElapsedRealtimeMs = SystemClock.elapsedRealtime()
+        )
+        val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
+            wallClockMsProvider = { fakeScheduler.currentWallClockMs }
+            elapsedRealtimeMsProvider = { fakeScheduler.currentElapsedRealtimeMs }
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+            activeWindowSnapshotProvider = {
+                AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE)
+            }
+            applicationWindowSnapshotProvider = {
+                AppRuleBlocker.ApplicationWindowSnapshot(
+                    packages = setOf(PACKAGE),
+                    hasApplicationWindow = true,
+                    hasUnknownApplicationWindow = false
+                )
+            }
+        }
+        fakeScheduler.onWake = blocker::onWakeFromScheduler
+        val repository = EmptySessionRepository()
+        try {
+            setField(blocker, "service", service)
+            setField(blocker, "sessionRepository", repository)
+            setField(blocker, "enforcement", AppRuleEnforcement(repository))
+            setField(blocker, "setupReady", true)
+            setField(blocker, "serviceConnectionId", TEST_GUARDIAN_CONNECTION_ID)
+            setField(blocker, "launchablePackages", setOf(PACKAGE))
+            (getField(blocker, "snapshot") as AppRuleSnapshotCoordinator)
+                .accept(snapshotWithGlobalDeny())
+            sendWindowEvent(blocker, PACKAGE)
+            assertTrue(
+                "the denied app must launch the guardian screen",
+                awaitCondition { guardianActivities.size == 1 }
+            )
+            block(blocker, fakeScheduler, guardianActivities, service)
+        } finally {
+            blocker.onDestroy()
+        }
     }
 
     @Test
@@ -1598,7 +1805,7 @@ class AppRuleBlockerRecheckTest {
                 baselineGuardianCount,
                 guardianActivities.size
             )
-            assertEquals(PACKAGE, getField(blocker, "activeGuardianPackage"))
+            assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
             assertEquals(screenRequestId, coordinator.currentOwner()?.screenRequestId)
         } finally {
             blocker.onDestroy()
@@ -1636,7 +1843,7 @@ class AppRuleBlockerRecheckTest {
                 )
         )
 
-        assertEquals(null, getField(blocker, "activeGuardianPackage"))
+        assertEquals(null, activeGuardianPackageForTest(blocker))
         assertEquals(0L, getField(blocker, "lastShownAt"))
         assertEquals(listOf(300L), postedDelays)
         blocker.onDestroy()
