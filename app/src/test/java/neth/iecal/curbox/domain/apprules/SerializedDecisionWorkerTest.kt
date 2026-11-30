@@ -2065,6 +2065,128 @@ class SerializedDecisionWorkerTest {
         }
     }
 
+    @Test
+    fun blockOverlayStaysOverDeniedAppThroughLauncherEvidenceThenLiftsWhenTheAppLeavesTheWindowList() {
+        val launcher = "com.android.launcher3"
+        val outcomes = RecordingOutcomeSink()
+        val worker = worker(
+            repository = RecordingRepository(),
+            sink = outcomes,
+            acceptedRuntime = AcceptedRuleRuntimeSnapshot(
+                runtime = runtime(allowedMinutes = 0L).copy(
+                    evidencePolicy = ForegroundEvidencePolicySnapshot(setOf(launcher))
+                ),
+                runtimeRevision = RuntimeRevision(1L)
+            )
+        )
+        val covered = linkedSetOf<String>()
+        val coordinator = BlockOverlayCoordinator(
+            windows = object : BlockOverlayWindows {
+                override fun show(packageName: String) { covered += packageName }
+                override fun hide(packageName: String) { covered -= packageName }
+            },
+            scheduleCheck = {},
+            onError = { throw it }
+        )
+        try {
+            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            assertTrue(outcomes.awaitCount(1))
+            coordinator.onObservation(
+                outcomes.enforcementOutcomes.last().overlayVerdicts(),
+                outcomes.enforcementOutcomes.last().windowView,
+                nowMs = 1_000L
+            )
+            assertEquals(setOf(TARGET_PACKAGE), covered)
+
+            // Home: the launcher is the active root, the denied app's window is gone. The
+            // evidence module defers this, so there is no package decision at all.
+            worker.submit(launcherRequest(2L, launcher, windows = setOf(launcher), capturedAtMs = 2_000L))
+            assertTrue(outcomes.awaitCount(2))
+            val home = outcomes.enforcementOutcomes.last()
+            assertTrue("launcher evidence yields no package verdict", home.packageDecisions.isEmpty())
+            coordinator.onObservation(home.overlayVerdicts(), home.windowView, nowMs = 2_000L)
+            coordinator.onCheck(nowMs = 2_000L + BlockOverlayCoordinator.LIFT_GRACE_MS)
+            assertEquals(emptySet<String>(), covered)
+        } finally {
+            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+        }
+    }
+
+    @Test
+    fun blockOverlayStaysWhenKeyboardIsActiveRootAndDeniedWindowIsStillListed() {
+        val keyboard = "com.google.android.inputmethod.latin"
+        val outcomes = RecordingOutcomeSink()
+        val worker = worker(
+            repository = RecordingRepository(),
+            sink = outcomes,
+            acceptedRuntime = AcceptedRuleRuntimeSnapshot(
+                runtime = runtime(allowedMinutes = 0L).copy(
+                    evidencePolicy = ForegroundEvidencePolicySnapshot(setOf(keyboard))
+                ),
+                runtimeRevision = RuntimeRevision(1L)
+            )
+        )
+        val covered = linkedSetOf<String>()
+        val coordinator = BlockOverlayCoordinator(
+            windows = object : BlockOverlayWindows {
+                override fun show(packageName: String) { covered += packageName }
+                override fun hide(packageName: String) { covered -= packageName }
+            },
+            scheduleCheck = {},
+            onError = { throw it }
+        )
+        try {
+            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            assertTrue(outcomes.awaitCount(1))
+            val first = outcomes.enforcementOutcomes.last()
+            coordinator.onObservation(first.overlayVerdicts(), first.windowView, nowMs = 1_000L)
+
+            // The keyboard opens over the denied app: it is the active root, but the app's own
+            // window is still listed.
+            worker.submit(
+                launcherRequest(2L, keyboard, windows = setOf(keyboard, TARGET_PACKAGE), capturedAtMs = 2_000L)
+            )
+            assertTrue(outcomes.awaitCount(2))
+            val withKeyboard = outcomes.enforcementOutcomes.last()
+            coordinator.onObservation(withKeyboard.overlayVerdicts(), withKeyboard.windowView, nowMs = 2_000L)
+            coordinator.onCheck(nowMs = 60_000L)
+
+            assertEquals(setOf(TARGET_PACKAGE), covered)
+        } finally {
+            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+        }
+    }
+
+    private fun launcherRequest(
+        sourceOrder: Long,
+        activeRoot: String,
+        windows: Set<String>,
+        capturedAtMs: Long
+    ): DecisionRequest = DecisionRequest(
+        sourceOrderIdentity = SourceOrderIdentity(sourceOrder),
+        lifecycleGeneration = LifecycleGeneration(1L),
+        reason = ObservationKind.REAL_EVENT,
+        observation = ForegroundFacts(
+            capturedAtWallMs = capturedAtMs,
+            capturedAtElapsedMs = capturedAtMs,
+            signal = SignalFact(
+                kind = ObservationKind.REAL_EVENT,
+                eventPackage = activeRoot,
+                eventWallMs = capturedAtMs,
+                eventElapsedMs = capturedAtMs
+            ),
+            activeRoot = ActiveRootFact(
+                packageName = activeRoot,
+                readState = ForegroundReadState.AVAILABLE
+            ),
+            applicationWindows = ApplicationWindowsFact(
+                packages = windows,
+                readState = ForegroundReadState.AVAILABLE
+            ),
+            displayState = DisplayState.UNLOCKED
+        )
+    )
+
     private fun worker(
         repository: RecordingRepository,
         sink: DecisionOutcomeSink,

@@ -34,6 +34,10 @@ Broadcast actions use companion constants (e.g. `AppBlocker.INTENT_ACTION_REFRES
 
 User-facing lock screens route through `ui/activity/WarningActivity` with the corresponding `Constants.WARNING_SCREEN_MODE_*` value. App rule guardian approvals are the exception: `AppRuleBlocker` opens `GuardianApprovalActivity` directly so a single rejection produces only one lock screen. Direct grants, accumulated approvals, and rule skips share the same service confirmation flow. The service offers an allowed result with its current policy identity; the approval Activity checks that identity against current settings and its own foreground state before launching the target app. A stale offer returns to read-only service reevaluation. `GuardianApprovalCoordinator` tracks the screen as Idle, Launching, or Open. Duplicate launches are suppressed only after the Activity acknowledges with OPENED; a Launching request that is not acknowledged within `LAUNCH_ACK_TIMEOUT_MS` expires, is logged as a nonfatal error, and the foreground app is rechecked so a still denied app gets a new guardian screen.
 
+## Block overlay
+
+When an app rule denies the foreground app, `AppRuleBlocker` also covers that app's window with the block overlay: one `TYPE_ACCESSIBILITY_OVERLAY` window per denied app, no task. `domain/apprules/BlockOverlayCoordinator` decides cover and lift from each enforcement outcome's `windowView`; `ui/overlay/BlockOverlayWindowManager` owns the Android windows. Cover and lift rules are in [app-rule-enforcement.md](app-rule-enforcement.md) section 5. Failures go to `CrashLogger.logNonFatalError` and are swallowed.
+
 ## Service protection
 
 `ServiceWatchdogJob`, `utils/ServiceProtectionManager`, `receivers/BootReceiver`, and the `BaseBlockingService` heartbeat keep the accessibility service active and detect unexpected stops. Anti-uninstall UI lives in `ui/fragments/main/reducers/advanced/`.

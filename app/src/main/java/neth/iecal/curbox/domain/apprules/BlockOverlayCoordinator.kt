@@ -1,0 +1,135 @@
+package neth.iecal.curbox.domain.apprules
+
+/**
+ * What the worker saw of the screen when it produced a decision. The overlay lifts from these
+ * raw window facts instead of from evidence classes: launcher, SystemUI, keyboard, and Curbox
+ * screens all classify as "no verdict", yet only some of them mean the denied app is gone.
+ *
+ * [windowsReliable] is true only for a fresh, complete application window read. An empty or
+ * partial read proves nothing about absence, so it never lifts a cover.
+ */
+data class ForegroundWindowView(
+    val displayState: DisplayState,
+    val applicationPackages: Set<String>,
+    val windowsReliable: Boolean
+) {
+    companion object {
+        /** Used when an outcome carries no window read, for example in older fixtures. */
+        val UNOBSERVED = ForegroundWindowView(
+            displayState = DisplayState.UNLOCKED,
+            applicationPackages = emptySet(),
+            windowsReliable = false
+        )
+
+        fun from(facts: ForegroundFacts): ForegroundWindowView {
+            val windows = facts.applicationWindows
+            return ForegroundWindowView(
+                displayState = facts.displayState,
+                applicationPackages = windows.packages,
+                windowsReliable = windows.readState == ForegroundReadState.AVAILABLE &&
+                    windows.freshness == ApplicationWindowsFreshness.FRESH &&
+                    windows.unknownSlotCount == 0 &&
+                    windows.stalePackages.isEmpty()
+            )
+        }
+    }
+}
+
+/** Package to allowed flag for each package the worker evaluated. */
+internal fun DecisionOutcome.EnforcementOutcome.overlayVerdicts(): Map<String, Boolean> =
+    packageDecisions.associate { it.packageName to it.isAllowed }
+
+/** Window side of the overlay. Implementations must be idempotent and main thread only. */
+interface BlockOverlayWindows {
+    /** Covers [packageName]'s window, or refreshes the cover's bounds if already shown. */
+    fun show(packageName: String)
+
+    fun hide(packageName: String)
+}
+
+/**
+ * Decides which denied apps stay covered and applies that to [windows].
+ *
+ * - A denied verdict covers the app at once.
+ * - An allowed verdict for the covered app itself lifts at once.
+ * - Any other sign that the app left (its window is missing from a reliable read) lifts only
+ *   after [liftGraceMs] without the app coming back. Cold starts show short lived windows of
+ *   other packages, for example Play services, before the app's own window settles.
+ * - Keyguard and screen off remove every cover. They are re-covered by the next denied verdict.
+ *
+ * Not thread safe. Call from the main thread.
+ */
+class BlockOverlayCoordinator(
+    private val windows: BlockOverlayWindows,
+    private val scheduleCheck: (delayMs: Long) -> Unit,
+    private val onError: (Throwable) -> Unit,
+    private val liftGraceMs: Long = LIFT_GRACE_MS
+) {
+    private val covered = linkedSetOf<String>()
+    private val missingSinceMs = mutableMapOf<String, Long>()
+
+    fun onObservation(verdicts: Map<String, Boolean>, view: ForegroundWindowView, nowMs: Long) {
+        if (view.displayState == DisplayState.SCREEN_OFF ||
+            view.displayState == DisplayState.KEYGUARD
+        ) {
+            clear()
+            return
+        }
+        verdicts.forEach { (packageName, allowed) ->
+            if (allowed) {
+                missingSinceMs.remove(packageName)
+                uncover(packageName)
+            } else {
+                missingSinceMs.remove(packageName)
+                cover(packageName)
+            }
+        }
+        var newlyMissing = false
+        covered.toList().filter { it !in verdicts }.forEach { packageName ->
+            if (view.windowsReliable && packageName !in view.applicationPackages) {
+                if (missingSinceMs.putIfAbsent(packageName, nowMs) == null) newlyMissing = true
+            } else {
+                missingSinceMs.remove(packageName)
+            }
+        }
+        if (newlyMissing) scheduleCheck(liftGraceMs)
+    }
+
+    /** Lifts covers whose app has been missing for the whole grace period. */
+    fun onCheck(nowMs: Long) {
+        missingSinceMs.entries.toList()
+            .filter { nowMs - it.value >= liftGraceMs }
+            .forEach { (packageName, _) ->
+                missingSinceMs.remove(packageName)
+                uncover(packageName)
+            }
+    }
+
+    fun clear() {
+        missingSinceMs.clear()
+        covered.toList().forEach(::uncover)
+    }
+
+    private fun cover(packageName: String) {
+        try {
+            windows.show(packageName)
+            covered += packageName
+        } catch (error: Throwable) {
+            // The next denied verdict retries. The overlay must never take the service down.
+            onError(error)
+        }
+    }
+
+    private fun uncover(packageName: String) {
+        if (!covered.remove(packageName)) return
+        try {
+            windows.hide(packageName)
+        } catch (error: Throwable) {
+            onError(error)
+        }
+    }
+
+    companion object {
+        const val LIFT_GRACE_MS = 500L
+    }
+}

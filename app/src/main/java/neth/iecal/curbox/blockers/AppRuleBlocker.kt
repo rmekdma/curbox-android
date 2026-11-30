@@ -2,6 +2,9 @@ package neth.iecal.curbox.blockers
 
 import neth.iecal.curbox.utils.AppLog
 import neth.iecal.curbox.domain.apprules.AtomicRestCycleStore
+import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
+import neth.iecal.curbox.domain.apprules.overlayVerdicts
+import neth.iecal.curbox.ui.overlay.BlockOverlayWindowManager
 
 import android.app.AlarmManager
 import android.app.KeyguardManager
@@ -272,6 +275,15 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             handlerInstance = h
         }
         return h
+    }
+    /** Main thread only. Created in [setup] and cleared in [destroyInternal]. */
+    private var blockOverlay: BlockOverlayCoordinator? = null
+    private val blockOverlayCheck = Runnable {
+        try {
+            blockOverlay?.onCheck(observationElapsedRealtimeMs())
+        } catch (error: Throwable) {
+            logNonFatal(error)
+        }
     }
     private val pluginSettlementWake = Channel<Unit>(Channel.CONFLATED)
     private var pluginSettlementJob: Job? = null
@@ -671,6 +683,20 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             )
         }
         crashLogger = CrashLogger(service)
+        clearBlockOverlay()
+        blockOverlay = try {
+            BlockOverlayCoordinator(
+                windows = BlockOverlayWindowManager(service, ::overlayBoundsFor),
+                scheduleCheck = { delayMs ->
+                    getHandler().removeCallbacks(blockOverlayCheck)
+                    getHandler().postDelayed(blockOverlayCheck, delayMs)
+                },
+                onError = ::logNonFatal
+            )
+        } catch (error: Throwable) {
+            logNonFatal(error)
+            null
+        }
         foregroundEvidenceModule = ForegroundEvidenceModule()
         sourceOrderSequencer = AtomicConnectionScopedSourceOrderSequencer()
         foregroundObservationSource = AndroidForegroundObservationSource(
@@ -1128,6 +1154,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         outcome: DecisionOutcome.EnforcementOutcome,
         workerInstanceToken: AppRuleWorkerInstanceToken
     ) {
+        applyBlockOverlay(outcome, workerInstanceToken)
         val permit = synchronized(runtimeLock) {
             reserveExternalEffectLocked {
                 isCurrentWorkerOutcomeLocked(outcome, workerInstanceToken)
@@ -1193,6 +1220,75 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         armPostedEffect(permit, posted) {
             isCurrentWorkerOutcomeLocked(outcome, workerInstanceToken)
         }
+    }
+
+    /**
+     * Runs before the PUBLISHED gate on purpose. Launcher, Curbox and keyguard observations are
+     * DEFERRED with no package decision, and they are exactly the ones that lift the cover.
+     */
+    private fun applyBlockOverlay(
+        outcome: DecisionOutcome.EnforcementOutcome,
+        workerInstanceToken: AppRuleWorkerInstanceToken
+    ) {
+        try {
+            if (!isCurrentWorkerOutcome(outcome, workerInstanceToken, allowDeferred = true)) return
+            val verdicts = outcome.overlayVerdicts()
+            getHandler().post {
+                try {
+                    if (!isCurrentWorkerOutcome(outcome, workerInstanceToken, allowDeferred = true)) {
+                        return@post
+                    }
+                    blockOverlay?.onObservation(
+                        verdicts,
+                        outcome.windowView,
+                        observationElapsedRealtimeMs()
+                    )
+                } catch (error: Throwable) {
+                    logNonFatal(error)
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            logNonFatal(error)
+        }
+    }
+
+    private fun clearBlockOverlay() {
+        try {
+            handlerInstance?.removeCallbacks(blockOverlayCheck)
+            blockOverlay?.clear()
+        } catch (error: Throwable) {
+            logNonFatal(error)
+        }
+    }
+
+    /**
+     * Bounds of the denied app's own window, or null to cover the whole screen. Only a split
+     * screen needs bounds; a lone app window fills the display.
+     */
+    private fun overlayBoundsFor(packageName: String): android.graphics.Rect? {
+        val applicationWindows = service.windows
+            ?.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            .orEmpty()
+        if (applicationWindows.size <= 1) return null
+        val window = applicationWindows.firstOrNull { packageNameForWindow(it) == packageName }
+            ?: return null
+        return android.graphics.Rect().also { window.getBoundsInScreen(it) }
+    }
+
+    private fun isCurrentWorkerOutcome(
+        outcome: DecisionOutcome.EnforcementOutcome,
+        workerInstanceToken: AppRuleWorkerInstanceToken,
+        allowDeferred: Boolean
+    ): Boolean = synchronized(runtimeLock) {
+        isReadyForChecks() &&
+            outcome.lifecycleGeneration == currentLifecycleGeneration() &&
+            workerInstanceMatchesLocked(workerInstanceToken) &&
+            outcome.acceptedRuntimeRevision == latestRuntimeRevision &&
+            (outcome.publicationStatus == neth.iecal.curbox.domain.apprules.PublicationStatus.PUBLISHED ||
+                (allowDeferred &&
+                    outcome.publicationStatus == neth.iecal.curbox.domain.apprules.PublicationStatus.DEFERRED))
     }
 
     private fun isCurrentWorkerOutcome(
@@ -1993,6 +2089,9 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             cancelPendingExternalEffectsLocked()
         }
         repeat(cancelledExternalEffects) { finishDrainWork() }
+        // Window removal is synchronous so no cover outlives the service.
+        clearBlockOverlay()
+        blockOverlay = null
         val workAtInvalidation = drainWorkSnapshot()
         if (deadline == null) {
             settingsJob?.cancel()
@@ -3764,6 +3863,9 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         cancelScheduledRechecks()
         scheduleNextSettlementAlarm()
         rearmGuardianLaunchAckWake()
+        // The worker's SCREEN_OFF outcome also clears the cover, but it is skipped when the
+        // session write fails. A cover must never be left on a screen that wakes into keyguard.
+        getHandler().post { clearBlockOverlay() }
         submitForegroundDecision(
             event = null,
             kind = ObservationKind.SCREEN_OFF,

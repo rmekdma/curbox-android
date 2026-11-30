@@ -1872,4 +1872,5 @@
     <string name="unit_minutes">Minutes</string>
     <string name="unit_hours">Hours</string>
     <string name="unit_days">Days</string>
+    <string name="block_overlay_message">This app is blocked right now.</string>
 </resources>

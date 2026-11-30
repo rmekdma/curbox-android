@@ -1,0 +1,201 @@
+package neth.iecal.curbox.domain.apprules
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BlockOverlayCoordinatorTest {
+    private val windows = RecordingWindows()
+    private val scheduledChecks = mutableListOf<Long>()
+    private val errors = mutableListOf<Throwable>()
+    private val coordinator = BlockOverlayCoordinator(
+        windows = windows,
+        scheduleCheck = { scheduledChecks += it },
+        onError = { errors += it },
+        liftGraceMs = 500L
+    )
+
+    @Test
+    fun deniedAppIsCoveredAndStaysCoveredWhileItsWindowIsStillListed() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onObservation(emptyMap(), view(APP), nowMs = 5_000L)
+        coordinator.onCheck(nowMs = 10_000L)
+
+        assertEquals(setOf(APP), windows.covered)
+        assertEquals(listOf("show $APP"), windows.log)
+    }
+
+    @Test
+    fun deniedAppWithoutAnyWindowFactsIsStillCovered() {
+        coordinator.onObservation(denied(APP), ForegroundWindowView.UNOBSERVED, nowMs = 0L)
+
+        assertEquals(setOf(APP), windows.covered)
+    }
+
+    @Test
+    fun goingHomeLiftsTheCoverOnlyAfterTheGracePeriod() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+
+        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 1_000L)
+        assertEquals("not lifted at the first sign of leaving", setOf(APP), windows.covered)
+        assertEquals(listOf(500L), scheduledChecks)
+
+        coordinator.onCheck(nowMs = 1_499L)
+        assertEquals(setOf(APP), windows.covered)
+
+        coordinator.onCheck(nowMs = 1_500L)
+        assertEquals(emptySet<String>(), windows.covered)
+    }
+
+    @Test
+    fun transientWindowFromAnotherPackageNeverUncoversTheDeniedApp() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+
+        // Cold start: for a moment only a Play services window is listed and it is allowed.
+        coordinator.onObservation(mapOf(GMS to true), view(GMS), nowMs = 100L)
+        coordinator.onCheck(nowMs = 300L)
+        // The app comes back and is denied again before the grace period ends.
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 350L)
+        coordinator.onCheck(nowMs = 700L)
+
+        assertEquals(setOf(APP), windows.covered)
+        assertFalse("the cover must never have been removed", windows.log.any { it.startsWith("hide") })
+    }
+
+    @Test
+    fun allowedVerdictForTheCoveredAppItselfLiftsImmediately() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+
+        coordinator.onObservation(mapOf(APP to true), view(APP), nowMs = 10L)
+
+        assertEquals(emptySet<String>(), windows.covered)
+    }
+
+    @Test
+    fun unreliableWindowReadDoesNotLiftAndCancelsPendingLift() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
+
+        coordinator.onObservation(emptyMap(), ForegroundWindowView.UNOBSERVED, nowMs = 200L)
+        coordinator.onCheck(nowMs = 1_000L)
+
+        assertEquals(setOf(APP), windows.covered)
+    }
+
+    @Test
+    fun keyguardAndScreenOffRemoveTheCoverImmediately() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onObservation(
+            emptyMap(),
+            ForegroundWindowView(DisplayState.KEYGUARD, emptySet(), windowsReliable = false),
+            nowMs = 10L
+        )
+        assertEquals(emptySet<String>(), windows.covered)
+
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 20L)
+        coordinator.onObservation(
+            emptyMap(),
+            ForegroundWindowView(DisplayState.SCREEN_OFF, emptySet(), windowsReliable = false),
+            nowMs = 30L
+        )
+        assertEquals(emptySet<String>(), windows.covered)
+    }
+
+    @Test
+    fun splitScreenNeverCoversTheAllowedApp() {
+        coordinator.onObservation(
+            mapOf(APP to false, OTHER_APP to true),
+            view(APP, OTHER_APP),
+            nowMs = 0L
+        )
+
+        assertEquals(setOf(APP), windows.covered)
+    }
+
+    @Test
+    fun splitScreenCoversBothWhenBothAreDenied() {
+        coordinator.onObservation(
+            mapOf(APP to false, OTHER_APP to false),
+            view(APP, OTHER_APP),
+            nowMs = 0L
+        )
+
+        assertEquals(setOf(APP, OTHER_APP), windows.covered)
+    }
+
+    @Test
+    fun leavingSplitScreenLiftsOnlyTheAppThatLeft() {
+        coordinator.onObservation(
+            mapOf(APP to false, OTHER_APP to false),
+            view(APP, OTHER_APP),
+            nowMs = 0L
+        )
+
+        coordinator.onObservation(denied(OTHER_APP), view(OTHER_APP), nowMs = 100L)
+        coordinator.onCheck(nowMs = 600L)
+
+        assertEquals(setOf(OTHER_APP), windows.covered)
+    }
+
+    @Test
+    fun windowFailureIsReportedAndSwallowedAndTheNextObservationRetries() {
+        windows.failNextShow = true
+
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        assertEquals(1, errors.size)
+        assertEquals(emptySet<String>(), windows.covered)
+
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 10L)
+        assertEquals(setOf(APP), windows.covered)
+    }
+
+    @Test
+    fun clearRemovesEveryCover() {
+        coordinator.onObservation(
+            mapOf(APP to false, OTHER_APP to false),
+            view(APP, OTHER_APP),
+            nowMs = 0L
+        )
+
+        coordinator.clear()
+
+        assertEquals(emptySet<String>(), windows.covered)
+        assertTrue(errors.isEmpty())
+    }
+
+    private fun denied(packageName: String) = mapOf(packageName to false)
+
+    private fun view(vararg packages: String) = ForegroundWindowView(
+        displayState = DisplayState.UNLOCKED,
+        applicationPackages = packages.toSet(),
+        windowsReliable = true
+    )
+
+    private class RecordingWindows : BlockOverlayWindows {
+        val covered = linkedSetOf<String>()
+        val log = mutableListOf<String>()
+        var failNextShow = false
+
+        override fun show(packageName: String) {
+            if (failNextShow) {
+                failNextShow = false
+                throw IllegalStateException("window manager refused")
+            }
+            log += "show $packageName"
+            covered += packageName
+        }
+
+        override fun hide(packageName: String) {
+            log += "hide $packageName"
+            covered -= packageName
+        }
+    }
+
+    private companion object {
+        const val APP = "com.kigle.cocobi.playone"
+        const val OTHER_APP = "com.example.other"
+        const val GMS = "com.google.android.gms"
+        const val LAUNCHER = "com.android.launcher3"
+    }
+}
