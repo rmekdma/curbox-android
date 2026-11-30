@@ -285,9 +285,9 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             logNonFatal(error)
         }
     }
-    private val blockOverlayOpenFallback = Runnable {
+    private val blockOverlayOpenDelay = Runnable {
         try {
-            blockOverlay?.onOpenFallback()
+            blockOverlay?.onOpenDelayElapsed()
         } catch (error: Throwable) {
             logNonFatal(error)
         }
@@ -695,9 +695,9 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 },
                 onError = ::logNonFatal,
                 sendHome = { service.pressHome() },
-                scheduleOpenFallback = { delayMs ->
-                    getHandler().removeCallbacks(blockOverlayOpenFallback)
-                    getHandler().postDelayed(blockOverlayOpenFallback, delayMs)
+                scheduleOpen = { delayMs ->
+                    getHandler().removeCallbacks(blockOverlayOpenDelay)
+                    getHandler().postDelayed(blockOverlayOpenDelay, delayMs)
                 },
                 openGuardianScreen = ::openGuardianScreenFromOverlay
             )
@@ -1226,7 +1226,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         overlayDenials.clear()
         try {
             handlerInstance?.removeCallbacks(blockOverlayCheck)
-            handlerInstance?.removeCallbacks(blockOverlayOpenFallback)
+            handlerInstance?.removeCallbacks(blockOverlayOpenDelay)
             blockOverlay?.clear()
         } catch (error: Throwable) {
             logNonFatal(error)

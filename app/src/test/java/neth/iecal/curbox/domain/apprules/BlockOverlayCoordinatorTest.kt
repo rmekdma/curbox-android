@@ -14,13 +14,13 @@ class BlockOverlayCoordinatorTest {
         scheduleCheck = { scheduledChecks += it },
         onError = { errors += it },
         sendHome = { events += "home" },
-        scheduleOpenFallback = { scheduledFallbacks += it },
+        scheduleOpen = { scheduledOpens += it },
         openGuardianScreen = { events += "open $it" },
         liftGraceMs = 500L
     )
     /** Order matters: the guardian screen must start after Home. */
     private val events = mutableListOf<String>()
-    private val scheduledFallbacks = mutableListOf<Long>()
+    private val scheduledOpens = mutableListOf<Long>()
 
     @Test
     fun deniedAppIsCoveredAndStaysCoveredWhileItsWindowIsStillListed() {
@@ -261,55 +261,18 @@ class BlockOverlayCoordinatorTest {
         assertTrue(errors.isEmpty())
     }
 
-
     @Test
-    fun tapSendsHomeFirstAndStartsTheGuardianScreenOnlyOnceTheAppIsGone() {
+    fun tapSendsHomeThenStartsTheGuardianScreenOnlyAfterTheDelay() {
         coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
-
         coordinator.onOpenGuardianRequested(APP)
         assertEquals(listOf("home"), events)
+        assertEquals(listOf(BlockOverlayCoordinator.OPEN_DELAY_MS), scheduledOpens)
 
-        // Home has not taken effect yet: the denied app is still in front.
-        coordinator.onObservation(emptyMap(), view(APP), nowMs = 50L)
-        assertEquals(listOf("home"), events)
-
-        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 120L)
-        assertEquals(listOf("home", "open $APP"), events)
-    }
-
-    @Test
-    fun unreliableWindowReadNeverStartsTheGuardianScreen() {
-        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
-        coordinator.onOpenGuardianRequested(APP)
-
-        coordinator.onObservation(
-            emptyMap(),
-            ForegroundWindowView(DisplayState.UNLOCKED, emptySet(), windowsReliable = false),
-            nowMs = 50L
-        )
-
-        assertEquals(listOf("home"), events)
-    }
-
-    @Test
-    fun fallbackStartsTheGuardianScreenWhenNoObservationArrives() {
-        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
-        coordinator.onOpenGuardianRequested(APP)
-        assertEquals(listOf(BlockOverlayCoordinator.OPEN_FALLBACK_MS), scheduledFallbacks)
-
-        coordinator.onOpenFallback()
-
-        assertEquals(listOf("home", "open $APP"), events)
-    }
-
-    @Test
-    fun fallbackAfterAnObservationAlreadyStartedTheScreenStartsNothingMore() {
-        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
-        coordinator.onOpenGuardianRequested(APP)
+        // No window read starts the screen, even one that no longer lists the app.
         coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
+        assertEquals(listOf("home"), events)
 
-        coordinator.onOpenFallback()
-        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 200L)
+        coordinator.onOpenDelayElapsed()
 
         assertEquals(listOf("home", "open $APP"), events)
     }
@@ -320,8 +283,7 @@ class BlockOverlayCoordinatorTest {
 
         coordinator.onOpenGuardianRequested(APP)
         coordinator.onOpenGuardianRequested(APP)
-        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
-        coordinator.onOpenFallback()
+        coordinator.onOpenDelayElapsed()
 
         assertEquals(listOf("home", "open $APP"), events)
     }
@@ -330,11 +292,12 @@ class BlockOverlayCoordinatorTest {
     fun tapOverTheCoverAfterTheScreenStartedDoesNotSendHomeAgain() {
         coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
         coordinator.onOpenGuardianRequested(APP)
+        coordinator.onOpenDelayElapsed()
         coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
 
         // The cover is still up for the grace period while the guardian screen is in front.
         coordinator.onOpenGuardianRequested(APP)
-        coordinator.onOpenFallback()
+        coordinator.onOpenDelayElapsed()
 
         assertEquals(listOf("home", "open $APP"), events)
     }
@@ -343,7 +306,7 @@ class BlockOverlayCoordinatorTest {
     fun tapWorksAgainWhenTheScreenNeverCameAndTheAppIsStillInFront() {
         coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
         coordinator.onOpenGuardianRequested(APP)
-        coordinator.onOpenFallback()
+        coordinator.onOpenDelayElapsed()
 
         coordinator.onObservation(emptyMap(), view(APP), nowMs = 1_000L)
         coordinator.onOpenGuardianRequested(APP)
@@ -352,28 +315,15 @@ class BlockOverlayCoordinatorTest {
     }
 
     @Test
-    fun appAlreadyLeavingAtTheTapIsStartedByTheFallbackNotByTheNextRead() {
-        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
-        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
-
-        coordinator.onOpenGuardianRequested(APP)
-        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 150L)
-        assertEquals("a read that predates Home proves nothing", listOf("home"), events)
-
-        coordinator.onOpenFallback()
-        assertEquals(listOf("home", "open $APP"), events)
-    }
-
-    @Test
     fun tapAfterThePreviousOneFinishedWorksAgain() {
         coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
         coordinator.onOpenGuardianRequested(APP)
-        coordinator.onOpenFallback()
+        coordinator.onOpenDelayElapsed()
         // The OEM pushed the guardian screen away and the cover is back.
         coordinator.onObservation(denied(APP), view(APP), nowMs = 5_000L)
 
         coordinator.onOpenGuardianRequested(APP)
-        coordinator.onOpenFallback()
+        coordinator.onOpenDelayElapsed()
 
         assertEquals(listOf("home", "open $APP", "home", "open $APP"), events)
     }
@@ -385,7 +335,7 @@ class BlockOverlayCoordinatorTest {
 
         coordinator.clear()
         coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
-        coordinator.onOpenFallback()
+        coordinator.onOpenDelayElapsed()
 
         assertEquals(listOf("home"), events)
     }
@@ -400,7 +350,7 @@ class BlockOverlayCoordinatorTest {
             ForegroundWindowView(DisplayState.SCREEN_OFF, emptySet(), windowsReliable = false),
             nowMs = 50L
         )
-        coordinator.onOpenFallback()
+        coordinator.onOpenDelayElapsed()
         coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
 
         assertEquals(listOf("home"), events)
@@ -412,7 +362,7 @@ class BlockOverlayCoordinatorTest {
         coordinator.onOpenGuardianRequested(APP)
 
         coordinator.onObservation(mapOf(APP to true), view(APP), nowMs = 50L)
-        coordinator.onOpenFallback()
+        coordinator.onOpenDelayElapsed()
 
         assertEquals(listOf("home"), events)
     }
@@ -422,10 +372,10 @@ class BlockOverlayCoordinatorTest {
         coordinator.onObservation(mapOf(APP to true), view(APP), nowMs = 0L)
 
         coordinator.onOpenGuardianRequested(APP)
-        coordinator.onOpenFallback()
+        coordinator.onOpenDelayElapsed()
 
         assertTrue(events.isEmpty())
-        assertTrue(scheduledFallbacks.isEmpty())
+        assertTrue(scheduledOpens.isEmpty())
     }
 
     @Test
@@ -435,13 +385,13 @@ class BlockOverlayCoordinatorTest {
             scheduleCheck = {},
             onError = { errors += it },
             sendHome = { throw IllegalStateException("no home") },
-            scheduleOpenFallback = {},
+            scheduleOpen = {},
             openGuardianScreen = { events += "open $it" }
         )
         failing.onObservation(denied(APP), view(APP), nowMs = 0L)
 
         failing.onOpenGuardianRequested(APP)
-        failing.onOpenFallback()
+        failing.onOpenDelayElapsed()
 
         assertEquals(1, errors.size)
         assertTrue(events.isEmpty())
@@ -452,7 +402,7 @@ class BlockOverlayCoordinatorTest {
     fun appStaysCoveredWhenTheGuardianScreenNeverReportsAnything() {
         coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
         coordinator.onOpenGuardianRequested(APP)
-        coordinator.onOpenFallback()
+        coordinator.onOpenDelayElapsed()
 
         // No acknowledgement of any kind arrives. The app window is still listed.
         coordinator.onObservation(emptyMap(), view(APP), nowMs = 2_000L)
@@ -508,13 +458,13 @@ class BlockOverlayCoordinatorTest {
             scheduleCheck = {},
             onError = { errors += it },
             sendHome = {},
-            scheduleOpenFallback = {},
+            scheduleOpen = {},
             openGuardianScreen = { throw IllegalStateException("no activity") }
         )
         failing.onObservation(denied(APP), view(APP), nowMs = 0L)
 
         failing.onOpenGuardianRequested(APP)
-        failing.onOpenFallback()
+        failing.onOpenDelayElapsed()
 
         assertEquals(1, errors.size)
         assertEquals(setOf(APP), windows.covered)

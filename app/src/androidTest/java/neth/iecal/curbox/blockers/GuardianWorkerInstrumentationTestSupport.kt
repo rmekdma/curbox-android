@@ -383,7 +383,7 @@ internal fun installRecordingBlockOverlay(
             scheduleCheck = {},
             onError = { throw it },
             sendHome = {},
-            scheduleOpenFallback = {},
+            scheduleOpen = {},
             openGuardianScreen = {}
         )
     )

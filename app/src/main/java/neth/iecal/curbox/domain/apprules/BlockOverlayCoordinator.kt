@@ -66,9 +66,9 @@ interface BlockOverlayWindows {
  *   Home, then starts the screen. Starting it over the covered app instead lets the app pause,
  *   relaunch itself half a second later, and push the screen away. Starting it together with
  *   Home loses the race, because the screen can be recorded before Home and the launcher then
- *   covers it. So the start waits until a reliable window read no longer lists the app, with
- *   [OPEN_FALLBACK_MS] as the upper bound when no such read arrives. One start is pending at a
- *   time, and clear, screen off, keyguard, and an allowed verdict for the app cancel it.
+ *   covers it. So the start waits a fixed [OPEN_DELAY_MS] after Home, and no window read
+ *   shortens that wait. One start is pending at a time, and clear, screen off, keyguard, and an
+ *   allowed verdict for the app cancel it.
  *
  *   Opening is fire and forget: the cover never waits for the screen to report that it opened,
  *   so a screen that never appears leaves the app covered. The existing rules do the rest. While
@@ -83,8 +83,8 @@ class BlockOverlayCoordinator(
     private val scheduleCheck: (delayMs: Long) -> Unit,
     private val onError: (Throwable) -> Unit,
     private val sendHome: () -> Unit,
-    /** Arms the [onOpenFallback] call. A new call replaces the previous one. */
-    private val scheduleOpenFallback: (delayMs: Long) -> Unit,
+    /** Arms one [onOpenDelayElapsed] call after the delay. A new call replaces the previous one. */
+    private val scheduleOpen: (delayMs: Long) -> Unit,
     private val openGuardianScreen: (packageName: String) -> Unit,
     private val liftGraceMs: Long = LIFT_GRACE_MS
 ) {
@@ -92,8 +92,6 @@ class BlockOverlayCoordinator(
     private val missingSinceMs = mutableMapOf<String, Long>()
     private val coveredBeforeKeyguard = linkedSetOf<String>()
     private var pendingOpen: String? = null
-    /** False when the app was already leaving at the tap, so a window read cannot prove Home. */
-    private var pendingOpenMayStartOnObservation = false
     /**
      * Apps whose guardian screen was started for the current cover. A second tap would send Home
      * and push that screen away while the cover still shows over it. Cleared once a reliable
@@ -129,15 +127,6 @@ class BlockOverlayCoordinator(
             }
         }
         if (newlyMissing) scheduleCheck(liftGraceMs)
-        pendingOpen?.let { packageName ->
-            // Only a reliable read proves the app is gone. Anything else waits for the fallback.
-            if (pendingOpenMayStartOnObservation && packageName !in verdicts &&
-                view.windowsReliable &&
-                packageName !in view.applicationPackages
-            ) {
-                startPendingOpen()
-            }
-        }
     }
 
     /**
@@ -147,10 +136,9 @@ class BlockOverlayCoordinator(
     fun onOpenGuardianRequested(packageName: String) {
         if (packageName !in covered || pendingOpen != null || packageName in startedFor) return
         pendingOpen = packageName
-        pendingOpenMayStartOnObservation = packageName !in missingSinceMs
         try {
             sendHome()
-            scheduleOpenFallback(OPEN_FALLBACK_MS)
+            scheduleOpen(OPEN_DELAY_MS)
         } catch (error: Throwable) {
             // The cover stays; the child can tap again. Never take the service down.
             pendingOpen = null
@@ -158,12 +146,8 @@ class BlockOverlayCoordinator(
         }
     }
 
-    /** The bound on waiting for Home to show in a window read. Starts the pending screen. */
-    fun onOpenFallback() {
-        startPendingOpen()
-    }
-
-    private fun startPendingOpen() {
+    /** Called [OPEN_DELAY_MS] after the tap. Starts the pending screen, if it is still pending. */
+    fun onOpenDelayElapsed() {
         val packageName = pendingOpen ?: return
         pendingOpen = null
         startedFor += packageName
@@ -234,7 +218,11 @@ class BlockOverlayCoordinator(
     companion object {
         const val LIFT_GRACE_MS = 500L
 
-        /** Device runs started the screen 50 to 300ms after Home without losing it. */
-        const val OPEN_FALLBACK_MS = 300L
+        /**
+         * Wait between Home and starting the guardian screen. Starting together with Home loses
+         * the race (the screen is recorded before HOME). Delays of 50 to 300ms passed on devices;
+         * 300ms was chosen.
+         */
+        const val OPEN_DELAY_MS = 300L
     }
 }
