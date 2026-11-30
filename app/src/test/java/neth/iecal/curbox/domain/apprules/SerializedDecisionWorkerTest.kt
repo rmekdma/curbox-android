@@ -2086,7 +2086,8 @@ class SerializedDecisionWorkerTest {
                 override fun hide(packageName: String) { covered -= packageName }
             },
             scheduleCheck = {},
-            onError = { throw it }
+            onError = { throw it },
+            openGuardianScreen = {}
         )
         try {
             worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
@@ -2133,7 +2134,8 @@ class SerializedDecisionWorkerTest {
                 override fun hide(packageName: String) { covered -= packageName }
             },
             scheduleCheck = {},
-            onError = { throw it }
+            onError = { throw it },
+            openGuardianScreen = {}
         )
         try {
             worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))

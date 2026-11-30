@@ -62,12 +62,20 @@ interface BlockOverlayWindows {
  *   still listed is re-covered at once, before any verdict. Later changes follow the rules above.
  *   The memory lives only as long as this instance, so destroying the service forgets it.
  *
+ * - The child can tap a cover to open the guardian screen. Opening is fire and forget: the cover
+ *   never waits for the screen to report that it opened, so a screen that never appears leaves
+ *   the app covered. The existing rules do the rest. While the screen is in front the app window
+ *   is gone from the list and the cover lifts after the grace period. If the screen is pushed
+ *   away and the app is denied again, the next verdict covers it. Nothing here opens the screen
+ *   except a tap, so there is no relaunch loop.
+ *
  * Not thread safe. Call from the main thread.
  */
 class BlockOverlayCoordinator(
     private val windows: BlockOverlayWindows,
     private val scheduleCheck: (delayMs: Long) -> Unit,
     private val onError: (Throwable) -> Unit,
+    private val openGuardianScreen: (packageName: String) -> Unit,
     private val liftGraceMs: Long = LIFT_GRACE_MS
 ) {
     private val covered = linkedSetOf<String>()
@@ -100,6 +108,17 @@ class BlockOverlayCoordinator(
             }
         }
         if (newlyMissing) scheduleCheck(liftGraceMs)
+    }
+
+    /** Called when the child taps the cover of [packageName]. Ignored if it is not covered. */
+    fun onOpenGuardianRequested(packageName: String) {
+        if (packageName !in covered) return
+        try {
+            openGuardianScreen(packageName)
+        } catch (error: Throwable) {
+            // The cover stays; the child can tap again. Never take the service down.
+            onError(error)
+        }
     }
 
     /** Lifts covers whose app has been missing for the whole grace period. */

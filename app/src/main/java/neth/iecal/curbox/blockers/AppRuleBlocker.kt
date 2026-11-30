@@ -276,6 +276,8 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     }
     /** Main thread only. Created in [setup] and cleared in [destroyInternal]. */
     private var blockOverlay: BlockOverlayCoordinator? = null
+    /** Denial rows the cover's tap hands to the guardian screen. */
+    private val overlayDenials = java.util.concurrent.ConcurrentHashMap<String, List<AppRuleGuardianDenial>>()
     private val blockOverlayCheck = Runnable {
         try {
             blockOverlay?.onCheck(observationElapsedRealtimeMs())
@@ -675,12 +677,17 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         clearBlockOverlay()
         blockOverlay = try {
             BlockOverlayCoordinator(
-                windows = BlockOverlayWindowManager(service, ::overlayBoundsFor),
+                windows = BlockOverlayWindowManager(
+                    service,
+                    ::overlayBoundsFor,
+                    onOpenRequested = { blockOverlay?.onOpenGuardianRequested(it) }
+                ),
                 scheduleCheck = { delayMs ->
                     getHandler().removeCallbacks(blockOverlayCheck)
                     getHandler().postDelayed(blockOverlayCheck, delayMs)
                 },
-                onError = ::logNonFatal
+                onError = ::logNonFatal,
+                openGuardianScreen = ::openGuardianScreenFromOverlay
             )
         } catch (error: Throwable) {
             logNonFatal(error)
@@ -1161,11 +1168,22 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         try {
             if (!isCurrentWorkerOutcome(outcome, workerInstanceToken)) return
             val verdicts = outcome.overlayVerdicts()
+            // Built on its own guard: a failure here may cost the tap its payload, never the cover.
+            val denials = try {
+                outcome.packageDecisions
+                    .filter { !it.isAllowed }
+                    .associate { it.packageName to guardianDenialRows(it.evaluation, it.denyingRuleNames) }
+            } catch (error: Throwable) {
+                logNonFatal(error)
+                emptyMap()
+            }
             getHandler().post {
                 try {
                     if (!isCurrentWorkerOutcome(outcome, workerInstanceToken)) {
                         return@post
                     }
+                    verdicts.keys.forEach { overlayDenials.remove(it) }
+                    overlayDenials += denials
                     blockOverlay?.onObservation(
                         verdicts,
                         outcome.windowView,
@@ -1182,7 +1200,18 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
     }
 
+    /**
+     * Runs on the child's tap. The only place that opens the guardian screen for a denial. It does
+     * not reserve a coordinator owner: the Activity reports OPENED itself, and a screen that never
+     * opens must not block the next tap.
+     */
+    private fun openGuardianScreenFromOverlay(packageName: String) {
+        val denials = overlayDenials[packageName]?.takeIf { it.isNotEmpty() } ?: return
+        service.startActivity(createGuardianApprovalIntent(service, packageName, denials))
+    }
+
     private fun clearBlockOverlay() {
+        overlayDenials.clear()
         try {
             handlerInstance?.removeCallbacks(blockOverlayCheck)
             blockOverlay?.clear()

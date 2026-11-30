@@ -1873,4 +1873,5 @@
     <string name="unit_hours">Hours</string>
     <string name="unit_days">Days</string>
     <string name="block_overlay_message">This app is blocked right now.</string>
+    <string name="block_overlay_open_guardian">Ask a guardian</string>
 </resources>

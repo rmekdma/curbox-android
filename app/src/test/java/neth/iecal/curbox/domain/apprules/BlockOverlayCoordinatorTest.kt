@@ -13,8 +13,10 @@ class BlockOverlayCoordinatorTest {
         windows = windows,
         scheduleCheck = { scheduledChecks += it },
         onError = { errors += it },
+        openGuardianScreen = { opened += it },
         liftGraceMs = 500L
     )
+    private val opened = mutableListOf<String>()
 
     @Test
     fun deniedAppIsCoveredAndStaysCoveredWhileItsWindowIsStillListed() {
@@ -255,6 +257,93 @@ class BlockOverlayCoordinatorTest {
         assertTrue(errors.isEmpty())
     }
 
+
+    @Test
+    fun tappingTheCoverOpensTheGuardianScreenOnceForThatApp() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+
+        coordinator.onOpenGuardianRequested(APP)
+
+        assertEquals(listOf(APP), opened)
+    }
+
+    @Test
+    fun tapOnAppThatIsNotCoveredOpensNothing() {
+        coordinator.onObservation(mapOf(APP to true), view(APP), nowMs = 0L)
+
+        coordinator.onOpenGuardianRequested(APP)
+
+        assertTrue(opened.isEmpty())
+    }
+
+    @Test
+    fun appStaysCoveredWhenTheGuardianScreenNeverReportsAnything() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onOpenGuardianRequested(APP)
+
+        // No acknowledgement of any kind arrives. The app window is still listed.
+        coordinator.onObservation(emptyMap(), view(APP), nowMs = 2_000L)
+        coordinator.onCheck(nowMs = 60_000L)
+
+        assertEquals(setOf(APP), windows.covered)
+        assertFalse(windows.log.any { it.startsWith("hide") })
+    }
+
+    @Test
+    fun coverHidesWhileGuardianScreenIsInFrontAndCoversAgainWhenItIsPushedAway() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onOpenGuardianRequested(APP)
+
+        coordinator.onObservation(emptyMap(), view(CURBOX), nowMs = 100L)
+        coordinator.onCheck(nowMs = 600L)
+        assertEquals("hidden while the guardian screen is in front", emptySet<String>(), windows.covered)
+
+        // The OEM pushes the guardian screen away and the denied app is in front again.
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 5_000L)
+
+        assertEquals(setOf(APP), windows.covered)
+    }
+
+    @Test
+    fun appBroughtBackByTheOemInsideTheGracePeriodIsNeverUncovered() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onOpenGuardianRequested(APP)
+
+        coordinator.onObservation(emptyMap(), view(CURBOX), nowMs = 100L)
+        coordinator.onObservation(emptyMap(), view(APP), nowMs = 300L)
+        coordinator.onCheck(nowMs = 700L)
+
+        assertEquals(setOf(APP), windows.covered)
+        assertFalse(windows.log.any { it.startsWith("hide") })
+    }
+
+    @Test
+    fun observationsNeverOpenTheGuardianScreenWithoutATap() {
+        repeat(5) { i ->
+            coordinator.onObservation(denied(APP), view(APP), nowMs = i * 1_000L)
+            coordinator.onObservation(emptyMap(), view(CURBOX), nowMs = i * 1_000L + 100)
+            coordinator.onCheck(nowMs = i * 1_000L + 700)
+        }
+
+        assertTrue(opened.isEmpty())
+    }
+
+    @Test
+    fun failureOpeningTheGuardianScreenIsReportedAndTheAppStaysCovered() {
+        val failing = BlockOverlayCoordinator(
+            windows = windows,
+            scheduleCheck = {},
+            onError = { errors += it },
+            openGuardianScreen = { throw IllegalStateException("no activity") }
+        )
+        failing.onObservation(denied(APP), view(APP), nowMs = 0L)
+
+        failing.onOpenGuardianRequested(APP)
+
+        assertEquals(1, errors.size)
+        assertEquals(setOf(APP), windows.covered)
+    }
+
     private fun denied(packageName: String) = mapOf(packageName to false)
 
     private fun factsWithApp(displayState: DisplayState, keyguardLatchedAfterWake: Boolean) =
@@ -302,6 +391,7 @@ class BlockOverlayCoordinatorTest {
         const val APP = "com.kigle.cocobi.playone"
         const val OTHER_APP = "com.example.other"
         const val GMS = "com.google.android.gms"
+        const val CURBOX = "neth.iecal.curbox"
         const val LAUNCHER = "com.android.launcher3"
     }
 }
