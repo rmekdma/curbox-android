@@ -103,6 +103,74 @@ class BlockOverlayCoordinatorTest {
     }
 
     @Test
+    fun unlockWithTheAppStillInFrontCoversItAgainWithoutADenyVerdict() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onObservation(emptyMap(), keyguardView(), nowMs = 10L)
+        assertEquals("never shown over keyguard", emptySet<String>(), windows.covered)
+
+        // The first unlocked observation has no verdict yet, but the app's window is listed.
+        coordinator.onObservation(emptyMap(), view(APP), nowMs = 800L)
+
+        assertEquals(setOf(APP), windows.covered)
+    }
+
+    @Test
+    fun screenOffClearFollowedByUnlockCoversTheAppAgain() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.clear()
+        coordinator.onObservation(emptyMap(), keyguardView(), nowMs = 10L)
+
+        coordinator.onObservation(emptyMap(), view(APP), nowMs = 800L)
+
+        assertEquals(setOf(APP), windows.covered)
+    }
+
+    @Test
+    fun unlockWithTheAppGoneDoesNotCoverItAndForgetsIt() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onObservation(emptyMap(), keyguardView(), nowMs = 10L)
+
+        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 800L)
+        assertEquals(emptySet<String>(), windows.covered)
+
+        // Coming back later is the rules' call, not the memory's.
+        coordinator.onObservation(emptyMap(), view(APP), nowMs = 5_000L)
+        assertEquals(emptySet<String>(), windows.covered)
+    }
+
+    @Test
+    fun unlockWithAnAllowedVerdictForTheRememberedAppDoesNotCoverIt() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onObservation(emptyMap(), keyguardView(), nowMs = 10L)
+
+        coordinator.onObservation(mapOf(APP to true), view(APP), nowMs = 800L)
+
+        assertEquals(emptySet<String>(), windows.covered)
+    }
+
+    @Test
+    fun unreliableWindowReadAfterUnlockKeepsTheMemoryForTheNextReliableRead() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onObservation(emptyMap(), keyguardView(), nowMs = 10L)
+
+        coordinator.onObservation(emptyMap(), ForegroundWindowView.UNOBSERVED, nowMs = 700L)
+        assertEquals(emptySet<String>(), windows.covered)
+        coordinator.onObservation(emptyMap(), view(APP), nowMs = 800L)
+
+        assertEquals(setOf(APP), windows.covered)
+    }
+
+    @Test
+    fun stillLockedObservationsNeverCoverTheRememberedApp() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onObservation(emptyMap(), keyguardView(), nowMs = 10L)
+
+        coordinator.onObservation(emptyMap(), keyguardView(), nowMs = 20L)
+
+        assertEquals(emptySet<String>(), windows.covered)
+    }
+
+    @Test
     fun splitScreenNeverCoversTheAllowedApp() {
         coordinator.onObservation(
             mapOf(APP to false, OTHER_APP to true),
@@ -165,6 +233,9 @@ class BlockOverlayCoordinatorTest {
     }
 
     private fun denied(packageName: String) = mapOf(packageName to false)
+
+    private fun keyguardView() =
+        ForegroundWindowView(DisplayState.KEYGUARD, emptySet(), windowsReliable = false)
 
     private fun view(vararg packages: String) = ForegroundWindowView(
         displayState = DisplayState.UNLOCKED,

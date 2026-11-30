@@ -55,7 +55,9 @@ interface BlockOverlayWindows {
  * - Any other sign that the app left (its window is missing from a reliable read) lifts only
  *   after [liftGraceMs] without the app coming back. Cold starts show short lived windows of
  *   other packages, for example Play services, before the app's own window settles.
- * - Keyguard and screen off remove every cover. They are re-covered by the next denied verdict.
+ * - Keyguard and screen off remove every cover. After unlock, a removed app whose window is
+ *   still listed is re-covered at once, before any verdict. Later changes follow the rules above.
+ *   The memory lives only as long as this instance, so destroying the service forgets it.
  *
  * Not thread safe. Call from the main thread.
  */
@@ -67,6 +69,7 @@ class BlockOverlayCoordinator(
 ) {
     private val covered = linkedSetOf<String>()
     private val missingSinceMs = mutableMapOf<String, Long>()
+    private val coveredBeforeKeyguard = linkedSetOf<String>()
 
     fun onObservation(verdicts: Map<String, Boolean>, view: ForegroundWindowView, nowMs: Long) {
         if (view.displayState == DisplayState.SCREEN_OFF ||
@@ -75,6 +78,7 @@ class BlockOverlayCoordinator(
             clear()
             return
         }
+        recoverCoversRemovedByKeyguard(verdicts, view)
         verdicts.forEach { (packageName, allowed) ->
             if (allowed) {
                 missingSinceMs.remove(packageName)
@@ -105,9 +109,29 @@ class BlockOverlayCoordinator(
             }
     }
 
+    /** Removes every cover. Covers removed this way are remembered for the next unlock. */
     fun clear() {
         missingSinceMs.clear()
+        coveredBeforeKeyguard += covered
         covered.toList().forEach(::uncover)
+    }
+
+    /**
+     * The first unlocked observation often has no verdict yet, because the worker needs a few
+     * hundred milliseconds after unlock. Without this the denied app shows uncovered until then.
+     * A remembered app is settled once a verdict decides it or a reliable read lists or omits it.
+     */
+    private fun recoverCoversRemovedByKeyguard(
+        verdicts: Map<String, Boolean>,
+        view: ForegroundWindowView
+    ) {
+        if (coveredBeforeKeyguard.isEmpty()) return
+        coveredBeforeKeyguard.removeAll(verdicts.keys)
+        if (!view.windowsReliable) return
+        coveredBeforeKeyguard.toList().forEach { packageName ->
+            if (packageName in view.applicationPackages) cover(packageName)
+        }
+        coveredBeforeKeyguard.clear()
     }
 
     private fun cover(packageName: String) {
