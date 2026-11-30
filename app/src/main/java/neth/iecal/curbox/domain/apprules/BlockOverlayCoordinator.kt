@@ -24,7 +24,10 @@ data class ForegroundWindowView(
         fun from(facts: ForegroundFacts): ForegroundWindowView {
             val windows = facts.applicationWindows
             return ForegroundWindowView(
-                displayState = facts.displayState,
+                // Waiting for USER_PRESENT after the keyguard is already gone would leave the
+                // denied app uncovered for the extra 300ms wait plus the next worker round.
+                displayState = if (facts.keyguardLatchedAfterWake) DisplayState.UNLOCKED
+                else facts.displayState,
                 applicationPackages = windows.packages,
                 windowsReliable = windows.readState == ForegroundReadState.AVAILABLE &&
                     windows.freshness == ApplicationWindowsFreshness.FRESH &&

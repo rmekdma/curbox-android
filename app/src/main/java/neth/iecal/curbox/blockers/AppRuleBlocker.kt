@@ -4094,7 +4094,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         val normalizedFacts = if (screenOnAwaitingUserPresent &&
             facts.displayState == DisplayState.UNLOCKED
         ) {
-            facts.copy(displayState = DisplayState.KEYGUARD)
+            facts.copy(displayState = DisplayState.KEYGUARD, keyguardLatchedAfterWake = true)
         } else {
             facts
         }

@@ -171,6 +171,29 @@ class BlockOverlayCoordinatorTest {
     }
 
     @Test
+    fun keyguardGoneButUserPresentNotYetReceivedCoversTheRememberedAppAtOnce() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onObservation(emptyMap(), keyguardView(), nowMs = 10L)
+
+        coordinator.onObservation(
+            emptyMap(),
+            ForegroundWindowView.from(factsWithApp(DisplayState.KEYGUARD, keyguardLatchedAfterWake = true)),
+            nowMs = 100L
+        )
+
+        assertEquals(setOf(APP), windows.covered)
+    }
+
+    @Test
+    fun realKeyguardFactsStayKeyguardForTheOverlay() {
+        val view = ForegroundWindowView.from(
+            factsWithApp(DisplayState.KEYGUARD, keyguardLatchedAfterWake = false)
+        )
+
+        assertEquals(DisplayState.KEYGUARD, view.displayState)
+    }
+
+    @Test
     fun splitScreenNeverCoversTheAllowedApp() {
         coordinator.onObservation(
             mapOf(APP to false, OTHER_APP to true),
@@ -233,6 +256,18 @@ class BlockOverlayCoordinatorTest {
     }
 
     private fun denied(packageName: String) = mapOf(packageName to false)
+
+    private fun factsWithApp(displayState: DisplayState, keyguardLatchedAfterWake: Boolean) =
+        ForegroundFacts(
+            capturedAtWallMs = 1L,
+            capturedAtElapsedMs = 1L,
+            applicationWindows = ApplicationWindowsFact(
+                packages = setOf(APP),
+                readState = ForegroundReadState.AVAILABLE
+            ),
+            displayState = displayState,
+            keyguardLatchedAfterWake = keyguardLatchedAfterWake
+        )
 
     private fun keyguardView() =
         ForegroundWindowView(DisplayState.KEYGUARD, emptySet(), windowsReliable = false)
