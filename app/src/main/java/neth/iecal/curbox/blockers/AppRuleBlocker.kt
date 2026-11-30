@@ -1151,19 +1151,19 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     }
 
     /**
-     * Runs before the PUBLISHED gate on purpose. Launcher, Curbox and keyguard observations are
-     * DEFERRED with no package decision, and they are exactly the ones that lift the cover.
+     * Takes DEFERRED outcomes on purpose. Launcher, Curbox and keyguard observations are DEFERRED
+     * with no package decision, and they are exactly the ones that lift the cover.
      */
     private fun applyBlockOverlay(
         outcome: DecisionOutcome.EnforcementOutcome,
         workerInstanceToken: AppRuleWorkerInstanceToken
     ) {
         try {
-            if (!isCurrentWorkerOutcome(outcome, workerInstanceToken, allowDeferred = true)) return
+            if (!isCurrentWorkerOutcome(outcome, workerInstanceToken)) return
             val verdicts = outcome.overlayVerdicts()
             getHandler().post {
                 try {
-                    if (!isCurrentWorkerOutcome(outcome, workerInstanceToken, allowDeferred = true)) {
+                    if (!isCurrentWorkerOutcome(outcome, workerInstanceToken)) {
                         return@post
                     }
                     blockOverlay?.onObservation(
@@ -1205,36 +1205,18 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         return android.graphics.Rect().also { window.getBoundsInScreen(it) }
     }
 
+    /** DEFERRED outcomes count too: they carry the launcher, Curbox and keyguard observations. */
     private fun isCurrentWorkerOutcome(
         outcome: DecisionOutcome.EnforcementOutcome,
-        workerInstanceToken: AppRuleWorkerInstanceToken,
-        allowDeferred: Boolean
+        workerInstanceToken: AppRuleWorkerInstanceToken
     ): Boolean = synchronized(runtimeLock) {
         isReadyForChecks() &&
             outcome.lifecycleGeneration == currentLifecycleGeneration() &&
             workerInstanceMatchesLocked(workerInstanceToken) &&
             outcome.acceptedRuntimeRevision == latestRuntimeRevision &&
             (outcome.publicationStatus == neth.iecal.curbox.domain.apprules.PublicationStatus.PUBLISHED ||
-                (allowDeferred &&
-                    outcome.publicationStatus == neth.iecal.curbox.domain.apprules.PublicationStatus.DEFERRED))
+                outcome.publicationStatus == neth.iecal.curbox.domain.apprules.PublicationStatus.DEFERRED)
     }
-
-    private fun isCurrentWorkerOutcome(
-        outcome: DecisionOutcome.EnforcementOutcome,
-        workerInstanceToken: AppRuleWorkerInstanceToken
-    ): Boolean = synchronized(runtimeLock) {
-        isCurrentWorkerOutcomeLocked(outcome, workerInstanceToken)
-    }
-
-    private fun isCurrentWorkerOutcomeLocked(
-        outcome: DecisionOutcome.EnforcementOutcome,
-        workerInstanceToken: AppRuleWorkerInstanceToken
-    ): Boolean =
-        isReadyForChecks() &&
-            outcome.lifecycleGeneration == currentLifecycleGeneration() &&
-            workerInstanceMatchesLocked(workerInstanceToken) &&
-            outcome.acceptedRuntimeRevision == latestRuntimeRevision &&
-            outcome.publicationStatus == neth.iecal.curbox.domain.apprules.PublicationStatus.PUBLISHED
 
     private fun observeWorkerEvaluation(
         workerInstanceToken: AppRuleWorkerInstanceToken,
@@ -1844,10 +1826,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             }
         }
     }
-
-    private fun isCurrentLifecycle(expected: LifecycleGeneration): Boolean =
-        isReadyForChecks() &&
-            expected == LifecycleGeneration(lifecycleGeneration.get().coerceAtLeast(1L))
 
     private fun currentLifecycleGeneration(): LifecycleGeneration =
         LifecycleGeneration(lifecycleGeneration.get().coerceAtLeast(1L))

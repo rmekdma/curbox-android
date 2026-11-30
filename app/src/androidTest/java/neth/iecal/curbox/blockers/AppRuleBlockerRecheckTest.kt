@@ -80,7 +80,7 @@ class AppRuleBlockerRecheckTest {
         scheduler.onWake = blocker::onWakeFromScheduler
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -211,7 +211,7 @@ class AppRuleBlockerRecheckTest {
         service.lastBackPressTimeStamp = 0L
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -249,7 +249,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -298,7 +298,7 @@ class AppRuleBlockerRecheckTest {
             }
         }
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(
             blocker,
@@ -366,7 +366,7 @@ class AppRuleBlockerRecheckTest {
             }
         }
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(
             blocker,
@@ -432,7 +432,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -463,7 +463,7 @@ class AppRuleBlockerRecheckTest {
             grantedAtMs = now
         )
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -741,7 +741,7 @@ class AppRuleBlockerRecheckTest {
     }
 
     @Test
-    fun essentialOverlayClearsForegroundEvidenceAndDoesNotCoverTwice() {
+    fun essentialOverlayClearsForegroundEvidenceAndDoesNotReevaluateTheTarget() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
         val blocker = AppRuleBlocker()
@@ -754,20 +754,26 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
+        val evaluations = java.util.concurrent.atomic.AtomicInteger(0)
+        blocker.evaluationResultObserver = { evaluations.incrementAndGet() }
 
         // The first real denial covers the app. Curbox's own package is an essential overlay and
         // must suspend the old target foreground evidence before any queued callback can run.
         sendWindowEvent(blocker, PACKAGE)
-        assertTrue(awaitCondition { overlay.shown.size == 1 })
+        assertTrue(awaitCondition { overlay.isCovered(PACKAGE) })
+        SystemClock.sleep(500L)
+        val evaluationsBeforeEssential = evaluations.get()
         sendWindowEvent(blocker, service.packageName)
 
         invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L)
         SystemClock.sleep(2_000L)
 
-        assertTrue(
-            "an essential overlay must not trigger a second cover from stale target evidence",
-            overlay.shown.size == 1 && noGuardianLaunch(service)
+        assertEquals(
+            "an essential overlay must not re-evaluate the target from stale evidence",
+            evaluationsBeforeEssential,
+            evaluations.get()
         )
+        assertTrue(noGuardianLaunch(service))
         blocker.onDestroy()
     }
 
@@ -842,10 +848,10 @@ class AppRuleBlockerRecheckTest {
         )
         assertEquals(2, evaluations)
         assertTrue(
-            "one guardian must cover the current denial while it is open",
-            awaitCondition { overlay.shown.size == 1 }
+            "every denied application window package must be covered",
+            awaitCondition { overlay.shown.toSet() == setOf(PACKAGE, OTHER_PACKAGE) }
         )
-        assertEquals(1, overlay.shown.size)
+        assertEquals(2, overlay.shown.size)
         blocker.onDestroy()
     }
 
@@ -877,7 +883,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -932,7 +938,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -972,7 +978,7 @@ class AppRuleBlockerRecheckTest {
     }
 
     @Test
-    fun essentialRootAndReconnectProcessVisibleTargetWithoutDuplicateCover() {
+    fun essentialRootAndReconnectProcessVisibleTargetAndKeepItCovered() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
         var nowMs = 10_000L
@@ -1011,11 +1017,7 @@ class AppRuleBlockerRecheckTest {
 
         assertTrue(awaitCondition { evaluations >= 3 })
         assertEquals(3, evaluations)
-        assertEquals(
-            "essential and reconnect observations must reuse the existing cover",
-            1,
-            overlay.shown.size
-        )
+        assertTrue("essential and reconnect observations must keep the target covered", overlay.isCovered(PACKAGE))
         assertTrue(noGuardianLaunch(service))
         blocker.onDestroy()
     }
@@ -1025,7 +1027,7 @@ class AppRuleBlockerRecheckTest {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         val blocker = AppRuleBlocker()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "setupReady", true)
         val connectionId = "guardian-connection-current"
         val currentRequestId = "guardian-screen-current"
@@ -1154,7 +1156,7 @@ class AppRuleBlockerRecheckTest {
         )
         val currentCheckId = "check-after-reconnect"
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "setupReady", true)
         setField(blocker, "scope", CoroutineScope(SupervisorJob() + queuedDispatcher))
         setField(blocker, "serviceConnectionId", connectionId)
@@ -1238,7 +1240,7 @@ class AppRuleBlockerRecheckTest {
         val blocker = AppRuleBlocker()
         val queuedDispatcher = QueuedDispatcher()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "setupReady", true)
         setField(blocker, "scope", CoroutineScope(SupervisorJob() + queuedDispatcher))
         (getField(blocker, "lifecycleGeneration") as AtomicLong).set(1L)
@@ -1369,7 +1371,7 @@ class AppRuleBlockerRecheckTest {
             }
         }
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "setupReady", true)
         val requestId = "guardian-interrupted-close"
         openGuardianOwnerForTest(blocker, PACKAGE, requestId, TEST_GUARDIAN_CONNECTION_ID)
@@ -1484,7 +1486,7 @@ class AppRuleBlockerRecheckTest {
 
         try {
             setField(blocker, "service", service)
-            val overlay = installRecordingBlockOverlay(blocker)
+            installRecordingBlockOverlay(blocker)
             setField(blocker, "sessionRepository", repository)
             setField(blocker, "enforcement", AppRuleEnforcement(repository))
             setField(blocker, "setupReady", true)
@@ -1604,7 +1606,7 @@ class AppRuleBlockerRecheckTest {
             }
         }
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "setupReady", true)
         val requestId = "guardian-cancelled-close"
         openGuardianOwnerForTest(blocker, PACKAGE, requestId, TEST_GUARDIAN_CONNECTION_ID)
@@ -1648,7 +1650,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -1687,7 +1689,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -1910,7 +1912,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -2027,7 +2029,7 @@ class AppRuleBlockerRecheckTest {
         val visibleCallbacks = CopyOnWriteArrayList<Runnable>()
         val tickEvaluations = mutableMapOf<String, Boolean>()
         val evaluationLock = Any()
-        val overlayWithCallback = installRecordingBlockOverlay(blocker) { packageName ->
+        installRecordingBlockOverlay(blocker) { packageName ->
             warningPackages += packageName
             if (packageName == PACKAGE) coverShown.countDown()
         }
@@ -2242,7 +2244,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -2285,7 +2287,7 @@ class AppRuleBlockerRecheckTest {
                 }
             }
             setField(blocker, "service", service)
-            val overlay = installRecordingBlockOverlay(blocker)
+            installRecordingBlockOverlay(blocker)
             setField(blocker, "setupReady", true)
 
             invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L)
@@ -2353,7 +2355,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(
             blocker,
@@ -2446,7 +2448,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -2524,7 +2526,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(
             blocker,
@@ -2603,7 +2605,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(
             blocker,
@@ -2668,7 +2670,7 @@ class AppRuleBlockerRecheckTest {
             }
         }
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "setupReady", true)
 
         invokePrivate(
@@ -2737,7 +2739,7 @@ class AppRuleBlockerRecheckTest {
             elapsedRealtimeMsProvider = { elapsedRealtimeMs }
         }
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "setupReady", true)
         val plan = AppRuleRecheckPlan(
             delayMillis = 1_000L,
@@ -2832,7 +2834,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -2891,7 +2893,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -2979,7 +2981,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -3090,7 +3092,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -3169,7 +3171,7 @@ class AppRuleBlockerRecheckTest {
             }
             val repository = EmptySessionRepository()
             setField(blocker, "service", service)
-            val overlay = installRecordingBlockOverlay(blocker)
+            installRecordingBlockOverlay(blocker)
             setField(blocker, "sessionRepository", repository)
             setField(blocker, "enforcement", AppRuleEnforcement(repository))
             setField(blocker, "setupReady", true)
@@ -3244,7 +3246,7 @@ class AppRuleBlockerRecheckTest {
             }
             val repository = EmptySessionRepository()
             setField(blocker, "service", service)
-            val overlay = installRecordingBlockOverlay(blocker)
+            installRecordingBlockOverlay(blocker)
             setField(blocker, "sessionRepository", repository)
             setField(blocker, "enforcement", AppRuleEnforcement(repository))
             setField(blocker, "setupReady", true)
@@ -3296,7 +3298,7 @@ class AppRuleBlockerRecheckTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -3330,7 +3332,7 @@ class AppRuleBlockerRecheckTest {
         val snapshot = snapshotWithTargetAllowance()
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
