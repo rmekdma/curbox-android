@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.utils.AppLog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -231,7 +232,7 @@ class AppBlocker : BaseBlocker() {
         settingsJob?.cancel()
         settingsJob = CoroutineScope(Dispatchers.IO).launch {
             service.dataStoreManager.settings.collectLatest { settings ->
-                Log.d("AppBlocker", "Settings updated, groups count: ${settings.blockedAppGroups.size}")
+                AppLog.d("AppBlocker", "Settings updated, groups count: ${settings.blockedAppGroups.size}")
 
                 val newBlockedAppsList = ConcurrentHashMap<String, MutableList<AppGroupEntry>>()
                 settings.blockedAppGroups.upgradeLegacyAppGroupConfigs().forEach { group ->
@@ -258,14 +259,14 @@ class AppBlocker : BaseBlocker() {
                 blockedAppsList.clear()
                 blockedAppsList.putAll(newBlockedAppsList)
 
-                Log.d("AppBlocker", "Loaded ${blockedAppsList.size} scheduled usage apps")
+                AppLog.d("AppBlocker", "Loaded ${blockedAppsList.size} scheduled usage apps")
                 
                 // Force a check for the currently open app after settings change
                 handler.post {
                     try {
                         val currentPackage = service.rootInActiveWindow?.packageName?.toString()
                         if (currentPackage != null) {
-                            Log.d("AppBlocker", "Forcing re-check for current package: $currentPackage")
+                            AppLog.d("AppBlocker", "Forcing re-check for current package: $currentPackage")
                             lastPackage = "" // Reset lastPackage to ensure doAppBlockerCheck doesn't return early
                             // Construct a dummy event to trigger the check
                             @Suppress("DEPRECATION")
@@ -291,7 +292,7 @@ class AppBlocker : BaseBlocker() {
             appBlockerWarningScrnConfgs[groupId]?.timeInterval ?: 10L
         )
         if (durationMillis <= 0) return
-        Log.d("cooldown for ", durationMillis.toString())
+        AppLog.d("cooldown for ", durationMillis.toString())
         val currentTimeMillis = System.currentTimeMillis()
         val realTimeEndMillis = if (durationMillis > Long.MAX_VALUE - currentTimeMillis) {
             Long.MAX_VALUE
@@ -415,7 +416,7 @@ class AppBlocker : BaseBlocker() {
             // Remember the warning that was shown so the cooldown intent can read its default duration
             appBlockerWarningScrnConfgs[groupId] = warningConfig
 
-            Log.d("AppBlocker", "Showing warning screen for $packageName")
+            AppLog.d("AppBlocker", "Showing warning screen for $packageName")
             notificationManager.stopTimer()
             service.pressHome()
             lastPackage = ""

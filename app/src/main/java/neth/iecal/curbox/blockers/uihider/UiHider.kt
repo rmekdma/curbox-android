@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers.uihider
 
+import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -156,7 +157,7 @@ class UiHider : BaseBlocker() {
                     Log.w("UiHider", "Runtime error in script '${compiled.id}': ${e.message}")
                 } finally {
                     if (runtime.output.isNotEmpty()) {
-                        Log.i("UiHider", "[${compiled.id}] ${runtime.output.toString().trimEnd()}")
+                        AppLog.i("UiHider", "[${compiled.id}] ${runtime.output.toString().trimEnd()}")
                     }
                     runtime.finish()
                 }

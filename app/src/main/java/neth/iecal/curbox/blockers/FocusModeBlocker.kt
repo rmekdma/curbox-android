@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -118,14 +119,14 @@ class FocusModeBlocker : BaseBlocker() {
                         if (focusModeData!!.focusGroupData.packages.contains(packageName)) {
                             service.pressHome()
 
-                            Log.d("focus mode","home pressed $packageName")
+                            AppLog.d("focus mode","home pressed $packageName")
                             return
                         }
                     }
                     FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED -> {
                         if (!focusModeData!!.focusGroupData.packages.contains(packageName)) {
                             service.pressHome()
-                            Log.d("focus mode","home pressed $packageName")
+                            AppLog.d("focus mode","home pressed $packageName")
 
                             return
                         }
@@ -143,7 +144,7 @@ class FocusModeBlocker : BaseBlocker() {
                     if (keywordBlocker.isFocusWebsiteBlocked(packageName, focusKeywordsPatterns, focusModeData!!.focusGroupData.blockMode)) {
                         if (now - lastBlockTime > 1500) {
                             service.pressBack()
-                            Log.d("focus mode","back pressed")
+                            AppLog.d("focus mode","back pressed")
                             lastBlockTime = now
                         }
                     }
@@ -187,7 +188,7 @@ class FocusModeBlocker : BaseBlocker() {
         getCurrentKeyboardPackageName(service)?.let { essential.add(it) }
         essentialPackages = essential
 
-        Log.d("essential package", essentialPackages.toString())
+        AppLog.d("essential package", essentialPackages.toString())
         CoroutineScope(Dispatchers.IO).launch {
             val db = neth.iecal.curbox.data.db.AppDatabase.getInstance(service)
             val statsDao = db.focusStatsDao()

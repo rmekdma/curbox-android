@@ -76,11 +76,11 @@ object ZipUtils {
                     while (entry != null) {
                         val outputFile = File(sharedPrefsDir, entry.name)
 
-                        Log.d("Unzipping", entry.name + " to ${outputFile.path}")
+                        AppLog.d("Unzipping", entry.name + " to ${outputFile.path}")
                         if (outputFile.exists()) {
                             outputFile.delete()
                         }
-                        Log.d(
+                        AppLog.d(
                             "Permissions",
                             "Can read: ${sharedPrefsDir.canRead()}, Can write: ${sharedPrefsDir.canWrite()}"
                         )
@@ -98,7 +98,7 @@ object ZipUtils {
 
                             // Force a reload by accessing the preferences
                             sharedPreferences.all // This forces a read from disk
-                            Log.d("ReloadSharedPreferences", "Reloaded preferences: $prefsName")
+                            AppLog.d("ReloadSharedPreferences", "Reloaded preferences: $prefsName")
 
                         }
                         entry = zis.nextEntry

@@ -1,5 +1,6 @@
 package neth.iecal.curbox.anti_stimulants
 
+import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -88,10 +89,10 @@ class GrayScaleFilter : BaseBlocker() {
             }
 
         if (shouldGrayscale) {
-            Log.d("GrayScaleFilter", "Enabling monochrome for $currentPackageName")
+            AppLog.d("GrayScaleFilter", "Enabling monochrome for $currentPackageName")
             grayscaleControl.enableGrayscale(service)
         } else {
-            Log.d("GrayScaleFilter", "Disabling monochrome for $currentPackageName")
+            AppLog.d("GrayScaleFilter", "Disabling monochrome for $currentPackageName")
             grayscaleControl.disableGrayscale(service)
         }
     }
@@ -118,7 +119,7 @@ class GrayScaleFilter : BaseBlocker() {
         settingsJob = CoroutineScope(Dispatchers.IO).launch {
             service.dataStoreManager.settings.collectLatest { settings ->
                 grayscaleGroups = settings.grayscaleGroups
-                Log.d("GrayScaleFilter", "Grayscale Groups loaded: $grayscaleGroups")
+                AppLog.d("GrayScaleFilter", "Grayscale Groups loaded: $grayscaleGroups")
                 
                 // Force a check for the current package to apply changes immediately
                 handler.post {

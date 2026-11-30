@@ -1,5 +1,6 @@
 package neth.iecal.curbox.trackers
 
+import neth.iecal.curbox.utils.AppLog
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -94,7 +95,7 @@ class WebsiteUsageTracker {
             val delayMs = recheckTime - System.currentTimeMillis()
             if (delayMs > 0) {
                 kotlinx.coroutines.delay(delayMs)
-                Log.d("WebsiteUsageTracker", "Executing scheduled recheck")
+                AppLog.d("WebsiteUsageTracker", "Executing scheduled recheck")
                 mainHandler.post {
                     saveSession()
                     emitCurrentObservation()
@@ -106,7 +107,7 @@ class WebsiteUsageTracker {
     private fun filterOutUrlFromPlainText(inputText: String?): String? {
         if (inputText.isNullOrBlank()) return null
 
-        Log.d("website", "filtering url $inputText")
+        AppLog.d("website", "filtering url $inputText")
         val urlRegex = Regex(
             pattern = """(?:https?://|www\.)?[^\s<>\"']+""",
             option = RegexOption.IGNORE_CASE
@@ -155,7 +156,7 @@ class WebsiteUsageTracker {
         val urlBarInfo = URL_BAR_ID_LIST[packageName] ?: return
 
 
-        Log.d("w source node",event.source.toString())
+        AppLog.d("w source node",event.source.toString())
         try {
             val nodes = AccessibilityHelper.findElementById(
                 rootNode,
@@ -164,7 +165,7 @@ class WebsiteUsageTracker {
                 event.source,
                 urlBarInfo.displayUrlBarId
             ) ?: return
-            Log.d("found node",nodes.toString())
+            AppLog.d("found node",nodes.toString())
             val text = (nodes.text ?: nodes.contentDescription).toString()
 
             if (text.isNotEmpty()) {
@@ -185,7 +186,7 @@ class WebsiteUsageTracker {
     private fun observeWebsite(packageName: String, siteInfo: SiteInfo) {
         if (siteInfo.urlIdentifier == currentUrlIdentifier && packageName == currentPackage) return
 
-        Log.d("saving session", siteInfo.urlIdentifier)
+        AppLog.d("saving session", siteInfo.urlIdentifier)
         saveSession()
         currentDomain = siteInfo.domain
         currentUrlIdentifier = siteInfo.urlIdentifier
@@ -333,7 +334,7 @@ class WebsiteUsageTracker {
                         lastVisited = wallNow
                     )
                     websiteStatsDao.insertIfAbsent(entity)
-                    Log.d("saving session", entity.toString())
+                    AppLog.d("saving session", entity.toString())
                     websiteStatsDao.addTime(
                         slice.date,
                         packageName,

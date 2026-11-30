@@ -1,5 +1,6 @@
 package neth.iecal.curbox.data.sync
 
+import neth.iecal.curbox.utils.AppLog
 import android.util.Log
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -10,7 +11,7 @@ import kotlinx.coroutines.launch
 class CurboxMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
-        Log.d("fcm","turning on sync")
+        AppLog.d("fcm","turning on sync")
         SyncGateway.init(applicationContext)
         val provider = SyncGateway.provider
         if (!provider.isAvailable) return

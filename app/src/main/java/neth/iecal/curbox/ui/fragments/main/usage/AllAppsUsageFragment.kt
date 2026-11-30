@@ -1,5 +1,6 @@
 package neth.iecal.curbox.ui.fragments.main.usage
 
+import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
@@ -694,7 +695,7 @@ class AllAppsUsageFragment : Fragment() {
                     it.packageName == stats.packageName && (it.totalTime > 0L || it.reelCount > 0)
                 }
 
-                Log.d("website stats", browserWebsites.toString())
+                AppLog.d("website stats", browserWebsites.toString())
                 if (browserWebsites.isNotEmpty()) {
                     binding.threadContainer.visibility = View.VISIBLE
                     val top5 = browserWebsites.take(5)

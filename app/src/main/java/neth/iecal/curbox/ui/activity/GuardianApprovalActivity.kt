@@ -1,5 +1,6 @@
 package neth.iecal.curbox.ui.activity
 
+import neth.iecal.curbox.utils.AppLog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -1493,7 +1494,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
     }
 
     private fun testLog(message: String) {
-        if (BuildConfig.DEBUG) Log.i(TEST_LOG_TAG, message)
+        if (BuildConfig.DEBUG) AppLog.i(TEST_LOG_TAG, message)
     }
 
     private fun handleConfirmationResult(result: Intent) {

@@ -36,11 +36,11 @@ class GrayscaleControl {
 
     private val commandListener = object : ShizukuRunner.CommandResultListener {
         override fun onCommandResult(output: String, done: Boolean) {
-            Log.d("monochrome output: ", output)
+            AppLog.d("monochrome output: ", output)
         }
 
         override fun onCommandError(error: String) {
-            Log.d("monochrome error: ", error)
+            AppLog.d("monochrome error: ", error)
         }
     }
 

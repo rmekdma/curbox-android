@@ -1,5 +1,6 @@
 package neth.iecal.curbox.anti_stimulants
 
+import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.content.Context.RECEIVER_EXPORTED
 import android.content.IntentFilter
@@ -41,7 +42,7 @@ class MindfulMessage {
                 val text = intent.getStringExtra("intent_text") ?: return
                 val duration = intent.getLongExtra("duration_ms", 0)
                 activeIntents[pkg] = Pair(text, System.currentTimeMillis() + duration)
-                Log.d("active intent", activeIntents.toString())
+                AppLog.d("active intent", activeIntents.toString())
             }
         }
     }

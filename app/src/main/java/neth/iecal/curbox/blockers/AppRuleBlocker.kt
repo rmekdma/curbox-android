@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.utils.AppLog
 import neth.iecal.curbox.domain.apprules.AtomicRestCycleStore
 
 import android.app.AlarmManager
@@ -325,7 +326,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                         )
                     )
                 }.onSuccess {
-                    Log.i(
+                    AppLog.i(
                         GUARDIAN_APPROVAL_TEST_LOG_TAG,
                         "test_live_screen_started screen=$screenRequestId package=$targetPackage"
                     )
@@ -346,7 +347,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                         id = gateId,
                         acknowledgementPackage = acknowledgementPackage
                     )
-                    Log.i(
+                    AppLog.i(
                         GUARDIAN_APPROVAL_TEST_LOG_TAG,
                         "service_gate_armed id=$gateId accepted=$armed pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this@AppRuleBlocker)}"
                     )
@@ -360,7 +361,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE -> {
                     val gate = GuardianApprovalEvaluationTestGates.release(gateId) ?: return
                     gate.released.complete(Unit)
-                    Log.i(
+                    AppLog.i(
                         GUARDIAN_APPROVAL_TEST_LOG_TAG,
                         "service_gate_released id=$gateId accepted=true consumed=${gate.consumed} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this@AppRuleBlocker)}"
                     )
@@ -2671,13 +2672,13 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         if (!registered) return
         if (BuildConfig.DEBUG) {
             replacedOwnerRequestId?.let { previousRequestId ->
-                Log.i(
+                AppLog.i(
                     GUARDIAN_APPROVAL_TEST_LOG_TAG,
                     "screen_replaced previous=$previousRequestId current=$requestId " +
                         "package=$packageName connection=$serviceConnectionId"
                 )
             }
-            Log.i(
+            AppLog.i(
                 GUARDIAN_APPROVAL_TEST_LOG_TAG,
                 "screen_registered screen=$requestId package=$packageName " +
                     "connection=$serviceConnectionId generation=${lifecycleGeneration.get()} " +
@@ -2742,7 +2743,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             guardianConfirmationTimeoutJob?.cancel()
             guardianConfirmationTimeoutJob = null
             if (BuildConfig.DEBUG) {
-                Log.i(
+                AppLog.i(
                     GUARDIAN_APPROVAL_TEST_LOG_TAG,
                     "screen_closed screen=$requestId package=$packageName reason=$closeReason"
                 )
@@ -2768,7 +2769,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     ) {
         if (!BuildConfig.DEBUG) return
         val owner = guardianApprovalCoordinator.currentOwner()
-        Log.i(
+        AppLog.i(
             GUARDIAN_APPROVAL_TEST_LOG_TAG,
             "screen_close_ignored screen=$requestId package=$packageName " +
                 "owner_screen=${owner?.screenRequestId.orEmpty()} reason=$reason"
@@ -2794,14 +2795,14 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
         val receipt = parseGuardianApprovalReceipt(intent)
         if (BuildConfig.DEBUG) {
-            Log.i(
+            AppLog.i(
                 GUARDIAN_APPROVAL_TEST_LOG_TAG,
                 "service_check_received action=${intent.action} retry=$isRetry operation=$operationId check=$checkId receipt_valid=${receipt != null} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this)}"
             )
         }
         if (receipt == null) {
             if (BuildConfig.DEBUG) {
-                Log.i(
+                AppLog.i(
                     GUARDIAN_APPROVAL_TEST_LOG_TAG,
                     "service_check_rejected operation=$operationId check=$checkId reason=invalid_receipt"
                 )
@@ -2880,7 +2881,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 return
             }
             if (BuildConfig.DEBUG) {
-                Log.i(
+                AppLog.i(
                     GUARDIAN_APPROVAL_TEST_LOG_TAG,
                     "service_check_accepted operation=$operationId check=$checkId " +
                         "retry=$isRetry recovery=$isRecovery connection=$serviceConnectionId " +
@@ -3010,7 +3011,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         reason: String
     ) {
         if (!BuildConfig.DEBUG) return
-        Log.i(
+        AppLog.i(
             GUARDIAN_APPROVAL_TEST_LOG_TAG,
             "service_check_rejected operation=$operationId check=$checkId reason=$reason pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this)}"
         )
@@ -3237,13 +3238,13 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             outcome.request.checkId
         )
         if (gate == null) {
-            Log.i(
+            AppLog.i(
                 GUARDIAN_APPROVAL_TEST_LOG_TAG,
                 "service_outcome_gate id=none operation=${outcome.request.operationId} check=${outcome.request.checkId} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this)}"
             )
             return
         }
-        Log.i(
+        AppLog.i(
             GUARDIAN_APPROVAL_TEST_LOG_TAG,
             "service_gate_waiting id=${gate.id} operation=${outcome.request.operationId} check=${outcome.request.checkId} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this)}"
         )
@@ -3307,7 +3308,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         if (!isCurrentGuardianApprovalCheck(request)) {
             if (BuildConfig.DEBUG) {
                 val currentCheck = guardianApprovalCoordinator.currentOwner()?.confirmation
-                Log.i(
+                AppLog.i(
                     GUARDIAN_APPROVAL_TEST_LOG_TAG,
                     "service_outcome_ignored operation=${request.operationId} " +
                         "check=${request.checkId} current_check=${currentCheck?.checkId.orEmpty()} " +
