@@ -2087,6 +2087,8 @@ class SerializedDecisionWorkerTest {
             },
             scheduleCheck = {},
             onError = { throw it },
+            sendHome = {},
+            scheduleOpenFallback = {},
             openGuardianScreen = {}
         )
         try {
@@ -2135,6 +2137,8 @@ class SerializedDecisionWorkerTest {
             },
             scheduleCheck = {},
             onError = { throw it },
+            sendHome = {},
+            scheduleOpenFallback = {},
             openGuardianScreen = {}
         )
         try {

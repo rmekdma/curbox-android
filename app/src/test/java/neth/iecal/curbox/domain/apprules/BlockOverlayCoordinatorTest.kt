@@ -13,10 +13,14 @@ class BlockOverlayCoordinatorTest {
         windows = windows,
         scheduleCheck = { scheduledChecks += it },
         onError = { errors += it },
-        openGuardianScreen = { opened += it },
+        sendHome = { events += "home" },
+        scheduleOpenFallback = { scheduledFallbacks += it },
+        openGuardianScreen = { events += "open $it" },
         liftGraceMs = 500L
     )
-    private val opened = mutableListOf<String>()
+    /** Order matters: the guardian screen must start after Home. */
+    private val events = mutableListOf<String>()
+    private val scheduledFallbacks = mutableListOf<Long>()
 
     @Test
     fun deniedAppIsCoveredAndStaysCoveredWhileItsWindowIsStillListed() {
@@ -259,27 +263,196 @@ class BlockOverlayCoordinatorTest {
 
 
     @Test
-    fun tappingTheCoverOpensTheGuardianScreenOnceForThatApp() {
+    fun tapSendsHomeFirstAndStartsTheGuardianScreenOnlyOnceTheAppIsGone() {
         coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
 
         coordinator.onOpenGuardianRequested(APP)
+        assertEquals(listOf("home"), events)
 
-        assertEquals(listOf(APP), opened)
+        // Home has not taken effect yet: the denied app is still in front.
+        coordinator.onObservation(emptyMap(), view(APP), nowMs = 50L)
+        assertEquals(listOf("home"), events)
+
+        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 120L)
+        assertEquals(listOf("home", "open $APP"), events)
     }
 
     @Test
-    fun tapOnAppThatIsNotCoveredOpensNothing() {
+    fun unreliableWindowReadNeverStartsTheGuardianScreen() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onOpenGuardianRequested(APP)
+
+        coordinator.onObservation(
+            emptyMap(),
+            ForegroundWindowView(DisplayState.UNLOCKED, emptySet(), windowsReliable = false),
+            nowMs = 50L
+        )
+
+        assertEquals(listOf("home"), events)
+    }
+
+    @Test
+    fun fallbackStartsTheGuardianScreenWhenNoObservationArrives() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onOpenGuardianRequested(APP)
+        assertEquals(listOf(BlockOverlayCoordinator.OPEN_FALLBACK_MS), scheduledFallbacks)
+
+        coordinator.onOpenFallback()
+
+        assertEquals(listOf("home", "open $APP"), events)
+    }
+
+    @Test
+    fun fallbackAfterAnObservationAlreadyStartedTheScreenStartsNothingMore() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onOpenGuardianRequested(APP)
+        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
+
+        coordinator.onOpenFallback()
+        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 200L)
+
+        assertEquals(listOf("home", "open $APP"), events)
+    }
+
+    @Test
+    fun secondTapWhileOneIsPendingStartsOnlyOneScreen() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+
+        coordinator.onOpenGuardianRequested(APP)
+        coordinator.onOpenGuardianRequested(APP)
+        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
+        coordinator.onOpenFallback()
+
+        assertEquals(listOf("home", "open $APP"), events)
+    }
+
+    @Test
+    fun tapOverTheCoverAfterTheScreenStartedDoesNotSendHomeAgain() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onOpenGuardianRequested(APP)
+        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
+
+        // The cover is still up for the grace period while the guardian screen is in front.
+        coordinator.onOpenGuardianRequested(APP)
+        coordinator.onOpenFallback()
+
+        assertEquals(listOf("home", "open $APP"), events)
+    }
+
+    @Test
+    fun tapWorksAgainWhenTheScreenNeverCameAndTheAppIsStillInFront() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onOpenGuardianRequested(APP)
+        coordinator.onOpenFallback()
+
+        coordinator.onObservation(emptyMap(), view(APP), nowMs = 1_000L)
+        coordinator.onOpenGuardianRequested(APP)
+
+        assertEquals(listOf("home", "open $APP", "home"), events)
+    }
+
+    @Test
+    fun appAlreadyLeavingAtTheTapIsStartedByTheFallbackNotByTheNextRead() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
+
+        coordinator.onOpenGuardianRequested(APP)
+        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 150L)
+        assertEquals("a read that predates Home proves nothing", listOf("home"), events)
+
+        coordinator.onOpenFallback()
+        assertEquals(listOf("home", "open $APP"), events)
+    }
+
+    @Test
+    fun tapAfterThePreviousOneFinishedWorksAgain() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onOpenGuardianRequested(APP)
+        coordinator.onOpenFallback()
+        // The OEM pushed the guardian screen away and the cover is back.
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 5_000L)
+
+        coordinator.onOpenGuardianRequested(APP)
+        coordinator.onOpenFallback()
+
+        assertEquals(listOf("home", "open $APP", "home", "open $APP"), events)
+    }
+
+    @Test
+    fun clearCancelsAPendingStart() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onOpenGuardianRequested(APP)
+
+        coordinator.clear()
+        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
+        coordinator.onOpenFallback()
+
+        assertEquals(listOf("home"), events)
+    }
+
+    @Test
+    fun screenOffObservationCancelsAPendingStart() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onOpenGuardianRequested(APP)
+
+        coordinator.onObservation(
+            emptyMap(),
+            ForegroundWindowView(DisplayState.SCREEN_OFF, emptySet(), windowsReliable = false),
+            nowMs = 50L
+        )
+        coordinator.onOpenFallback()
+        coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 100L)
+
+        assertEquals(listOf("home"), events)
+    }
+
+    @Test
+    fun allowedVerdictForThePendingAppCancelsTheStart() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        coordinator.onOpenGuardianRequested(APP)
+
+        coordinator.onObservation(mapOf(APP to true), view(APP), nowMs = 50L)
+        coordinator.onOpenFallback()
+
+        assertEquals(listOf("home"), events)
+    }
+
+    @Test
+    fun tapOnAppThatIsNotCoveredDoesNothingAtAll() {
         coordinator.onObservation(mapOf(APP to true), view(APP), nowMs = 0L)
 
         coordinator.onOpenGuardianRequested(APP)
+        coordinator.onOpenFallback()
 
-        assertTrue(opened.isEmpty())
+        assertTrue(events.isEmpty())
+        assertTrue(scheduledFallbacks.isEmpty())
+    }
+
+    @Test
+    fun failureSendingHomeIsReportedAndNothingIsStarted() {
+        val failing = BlockOverlayCoordinator(
+            windows = windows,
+            scheduleCheck = {},
+            onError = { errors += it },
+            sendHome = { throw IllegalStateException("no home") },
+            scheduleOpenFallback = {},
+            openGuardianScreen = { events += "open $it" }
+        )
+        failing.onObservation(denied(APP), view(APP), nowMs = 0L)
+
+        failing.onOpenGuardianRequested(APP)
+        failing.onOpenFallback()
+
+        assertEquals(1, errors.size)
+        assertTrue(events.isEmpty())
+        assertEquals(setOf(APP), windows.covered)
     }
 
     @Test
     fun appStaysCoveredWhenTheGuardianScreenNeverReportsAnything() {
         coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
         coordinator.onOpenGuardianRequested(APP)
+        coordinator.onOpenFallback()
 
         // No acknowledgement of any kind arrives. The app window is still listed.
         coordinator.onObservation(emptyMap(), view(APP), nowMs = 2_000L)
@@ -325,7 +498,7 @@ class BlockOverlayCoordinatorTest {
             coordinator.onCheck(nowMs = i * 1_000L + 700)
         }
 
-        assertTrue(opened.isEmpty())
+        assertTrue(events.isEmpty())
     }
 
     @Test
@@ -334,11 +507,14 @@ class BlockOverlayCoordinatorTest {
             windows = windows,
             scheduleCheck = {},
             onError = { errors += it },
+            sendHome = {},
+            scheduleOpenFallback = {},
             openGuardianScreen = { throw IllegalStateException("no activity") }
         )
         failing.onObservation(denied(APP), view(APP), nowMs = 0L)
 
         failing.onOpenGuardianRequested(APP)
+        failing.onOpenFallback()
 
         assertEquals(1, errors.size)
         assertEquals(setOf(APP), windows.covered)

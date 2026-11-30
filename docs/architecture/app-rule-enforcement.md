@@ -143,11 +143,11 @@ R7, R8, R12, R13의 결정 열이 가리키는 가림막 규칙은 §5에 있습
 
 서비스는 보호자 화면을 직접 실행하지 않습니다. 앱 규칙 거부는 차단 가림막(§5)만으로 막습니다. `GuardianApprovalCoordinator`가 아는 화면은 Activity가 `OPENED`를 보낸 화면뿐이며, 보낸 시점에 소유자가 됩니다. 실행 대기나 확인 기한 같은 "열리는 중" 상태는 없습니다. 소유자가 없으면 `OPENED`가 새 소유자를 만듭니다(서비스 연결 id가 현재 연결과 같을 때). 소유자가 있으면 같은 요청의 `OPENED`만 받아들이고, 다른 요청은 현재 소유자를 이전 요청으로 밝히고 현재 연결에서 온 경우에만 소유자를 교체합니다. 이전 요청의 `CLOSED`는 새 소유자를 닫지 못합니다.
 
-보호자 화면은 아이가 차단 가림막의 버튼을 누를 때만 열립니다(`BlockOverlayCoordinator.onOpenGuardianRequested`). 열기는 보내고 잊는 방식입니다. 가림막은 `OPENED`를 기다리지 않으므로 화면이 한 번도 열리지 않아도 앱은 계속 덮입니다. 보호자 화면이 앞으로 와서 앱 창이 창 목록에서 사라지면 기존 유예 규칙(§5)으로 걷히고, 화면이 밀려나 거부된 앱이 다시 앞에 오면 다음 거부 판정이 다시 덮습니다. 탭 말고는 열기 경로가 없어서 다시 열기 loop가 생기지 않습니다. 탭은 task `${applicationId}.guardian_approval`(Activity의 taskAffinity)에 `NEW_TASK | SINGLE_TOP`으로 엽니다.
+보호자 화면은 아이가 차단 가림막의 버튼을 누를 때만 열립니다(`BlockOverlayCoordinator.onOpenGuardianRequested`). 탭은 먼저 Home으로 거부된 앱을 보내고, 그 뒤에 보호자 화면을 엽니다. 덮인 앱 위에 바로 열면 앱이 pause되었다가 약 0.5초 뒤 스스로 다시 떠서(`BAL_ALLOW_GRACE_PERIOD`) 보호자 화면을 밀어냈습니다. Home 직후에 바로 열면 보호자 화면의 START가 HOME보다 먼저 기록되어 launcher가 화면을 덮었습니다. 그래서 열기는 신뢰할 수 있는 창 읽기에서 앱이 목록에서 사라진 것이 보일 때 일어나고, 그런 읽기가 없으면 탭 뒤 `OPEN_FALLBACK_MS`(300ms)에 일어납니다. 탭 때 앱이 이미 떠나는 중(유예 대기)이었다면 그 뒤의 읽기는 Home을 증명하지 못하므로 fallback만 시작합니다. 대기 중인 열기는 하나뿐이고, 화면을 시작한 뒤에는 신뢰할 수 있는 읽기가 그 앱을 다시 목록에서 볼 때까지 같은 가림막의 탭을 무시해서(가림막이 유예 동안 화면 위에 남아 있어도 Home이 화면을 밀어내지 않습니다) 연타해도 화면은 하나만 뜨고, `clear()`, 화면 꺼짐, 잠금 화면, 그 앱의 허용 판정, 서비스 destroy가 대기를 취소합니다. 보호자 화면에서 Back을 누르면 launcher로 가고 앱으로의 복귀는 승인 흐름의 몫입니다. 열기는 보내고 잊는 방식입니다. 가림막은 `OPENED`를 기다리지 않으므로 화면이 한 번도 열리지 않아도 앱은 계속 덮입니다. 보호자 화면이 앞으로 와서 앱 창이 창 목록에서 사라지면 기존 유예 규칙(§5)으로 걷히고, 화면이 밀려나 거부된 앱이 다시 앞에 오면 다음 거부 판정이 다시 덮습니다. 탭 말고는 열기 경로가 없어서 다시 열기 loop가 생기지 않습니다. 탭은 task `${applicationId}.guardian_approval`(Activity의 taskAffinity)에 `NEW_TASK | SINGLE_TOP`으로 엽니다.
 
 ## 5. 차단 가림막 (Block Overlay)
 
-앱 규칙이 전면 앱을 거부하면 `BlockOverlayCoordinator`가 그 앱의 창 위에 `TYPE_ACCESSIBILITY_OVERLAY` 창(차단 가림막)을 그립니다. 가림막은 task가 없으므로 OEM 창 관리자가 다시 전면으로 올릴 대상이 없습니다. 가림막이 앱 규칙 거부를 막는 유일한 수단입니다. 서비스는 거부 판정 때문에 보호자 화면을 실행하지 않습니다. 가림막에서 보호자 화면으로 가는 길은 아직 없고, 가림막에서 화면을 여는 티켓(05)이 그 길을 더합니다. 그 전까지의 통합 브랜치는 보호자 승인을 쓸 수 없는 중간 상태이며 release로 나가지 않습니다.
+앱 규칙이 전면 앱을 거부하면 `BlockOverlayCoordinator`가 그 앱의 창 위에 `TYPE_ACCESSIBILITY_OVERLAY` 창(차단 가림막)을 그립니다. 가림막은 task가 없으므로 OEM 창 관리자가 다시 전면으로 올릴 대상이 없습니다. 가림막이 앱 규칙 거부를 막는 유일한 수단입니다. 서비스는 거부 판정 때문에 보호자 화면을 실행하지 않습니다. 가림막에서 보호자 화면으로 가는 길은 아이의 탭 하나뿐이며 §4에 있습니다.
 
 **입력**: `DecisionOutcome.EnforcementOutcome`의 패키지별 허용 여부(`overlayVerdicts()`)와 `windowView`. `windowView`는 같은 관측의 표시 상태, 응용 창 패키지 집합, 창 읽기 신뢰 여부입니다. 신뢰는 `AVAILABLE`, `FRESH`, 알 수 없는 슬롯 0, stale 패키지 0일 때만 참입니다. 가림막은 `PublicationStatus.DEFERRED` 결과도 받습니다. 홈이나 Curbox로 갈 때의 관측이 바로 `DEFERRED`이기 때문입니다.
 

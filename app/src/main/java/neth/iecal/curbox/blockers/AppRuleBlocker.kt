@@ -285,6 +285,13 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             logNonFatal(error)
         }
     }
+    private val blockOverlayOpenFallback = Runnable {
+        try {
+            blockOverlay?.onOpenFallback()
+        } catch (error: Throwable) {
+            logNonFatal(error)
+        }
+    }
     private val pluginSettlementWake = Channel<Unit>(Channel.CONFLATED)
     private var pluginSettlementJob: Job? = null
     private var settingsJob: kotlinx.coroutines.Job? = null
@@ -687,6 +694,11 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                     getHandler().postDelayed(blockOverlayCheck, delayMs)
                 },
                 onError = ::logNonFatal,
+                sendHome = { service.pressHome() },
+                scheduleOpenFallback = { delayMs ->
+                    getHandler().removeCallbacks(blockOverlayOpenFallback)
+                    getHandler().postDelayed(blockOverlayOpenFallback, delayMs)
+                },
                 openGuardianScreen = ::openGuardianScreenFromOverlay
             )
         } catch (error: Throwable) {
@@ -1201,7 +1213,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     }
 
     /**
-     * Runs on the child's tap. The only place that opens the guardian screen for a denial. It does
+     * Runs after the tap has sent Home. The only place that opens the guardian screen for a denial. It does
      * not reserve a coordinator owner: the Activity reports OPENED itself, and a screen that never
      * opens must not block the next tap.
      */
@@ -1214,6 +1226,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         overlayDenials.clear()
         try {
             handlerInstance?.removeCallbacks(blockOverlayCheck)
+            handlerInstance?.removeCallbacks(blockOverlayOpenFallback)
             blockOverlay?.clear()
         } catch (error: Throwable) {
             logNonFatal(error)

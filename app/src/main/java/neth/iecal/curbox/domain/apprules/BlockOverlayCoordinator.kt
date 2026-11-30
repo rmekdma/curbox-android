@@ -62,12 +62,19 @@ interface BlockOverlayWindows {
  *   still listed is re-covered at once, before any verdict. Later changes follow the rules above.
  *   The memory lives only as long as this instance, so destroying the service forgets it.
  *
- * - The child can tap a cover to open the guardian screen. Opening is fire and forget: the cover
- *   never waits for the screen to report that it opened, so a screen that never appears leaves
- *   the app covered. The existing rules do the rest. While the screen is in front the app window
- *   is gone from the list and the cover lifts after the grace period. If the screen is pushed
- *   away and the app is denied again, the next verdict covers it. Nothing here opens the screen
- *   except a tap, so there is no relaunch loop.
+ * - The child can tap a cover to open the guardian screen. A tap first sends the app away with
+ *   Home, then starts the screen. Starting it over the covered app instead lets the app pause,
+ *   relaunch itself half a second later, and push the screen away. Starting it together with
+ *   Home loses the race, because the screen can be recorded before Home and the launcher then
+ *   covers it. So the start waits until a reliable window read no longer lists the app, with
+ *   [OPEN_FALLBACK_MS] as the upper bound when no such read arrives. One start is pending at a
+ *   time, and clear, screen off, keyguard, and an allowed verdict for the app cancel it.
+ *
+ *   Opening is fire and forget: the cover never waits for the screen to report that it opened,
+ *   so a screen that never appears leaves the app covered. The existing rules do the rest. While
+ *   the screen is in front the app window is gone from the list and the cover lifts after the
+ *   grace period. If the screen is pushed away and the app is denied again, the next verdict
+ *   covers it. Nothing here opens the screen except a tap, so there is no relaunch loop.
  *
  * Not thread safe. Call from the main thread.
  */
@@ -75,12 +82,24 @@ class BlockOverlayCoordinator(
     private val windows: BlockOverlayWindows,
     private val scheduleCheck: (delayMs: Long) -> Unit,
     private val onError: (Throwable) -> Unit,
+    private val sendHome: () -> Unit,
+    /** Arms the [onOpenFallback] call. A new call replaces the previous one. */
+    private val scheduleOpenFallback: (delayMs: Long) -> Unit,
     private val openGuardianScreen: (packageName: String) -> Unit,
     private val liftGraceMs: Long = LIFT_GRACE_MS
 ) {
     private val covered = linkedSetOf<String>()
     private val missingSinceMs = mutableMapOf<String, Long>()
     private val coveredBeforeKeyguard = linkedSetOf<String>()
+    private var pendingOpen: String? = null
+    /** False when the app was already leaving at the tap, so a window read cannot prove Home. */
+    private var pendingOpenMayStartOnObservation = false
+    /**
+     * Apps whose guardian screen was started for the current cover. A second tap would send Home
+     * and push that screen away while the cover still shows over it. Cleared once a reliable
+     * read lists the app again (the screen never came, or it was pushed away) or the cover lifts.
+     */
+    private val startedFor = linkedSetOf<String>()
 
     fun onObservation(verdicts: Map<String, Boolean>, view: ForegroundWindowView, nowMs: Long) {
         if (view.displayState == DisplayState.SCREEN_OFF ||
@@ -90,8 +109,10 @@ class BlockOverlayCoordinator(
             return
         }
         recoverCoversRemovedByKeyguard(verdicts, view)
+        if (view.windowsReliable) startedFor.removeAll(view.applicationPackages)
         verdicts.forEach { (packageName, allowed) ->
             if (allowed) {
+                if (pendingOpen == packageName) pendingOpen = null
                 missingSinceMs.remove(packageName)
                 uncover(packageName)
             } else {
@@ -108,15 +129,47 @@ class BlockOverlayCoordinator(
             }
         }
         if (newlyMissing) scheduleCheck(liftGraceMs)
+        pendingOpen?.let { packageName ->
+            // Only a reliable read proves the app is gone. Anything else waits for the fallback.
+            if (pendingOpenMayStartOnObservation && packageName !in verdicts &&
+                view.windowsReliable &&
+                packageName !in view.applicationPackages
+            ) {
+                startPendingOpen()
+            }
+        }
     }
 
-    /** Called when the child taps the cover of [packageName]. Ignored if it is not covered. */
+    /**
+     * Called when the child taps the cover of [packageName]. Ignored if it is not covered or if
+     * a start is already pending. Sends Home now and starts the guardian screen later.
+     */
     fun onOpenGuardianRequested(packageName: String) {
-        if (packageName !in covered) return
+        if (packageName !in covered || pendingOpen != null || packageName in startedFor) return
+        pendingOpen = packageName
+        pendingOpenMayStartOnObservation = packageName !in missingSinceMs
+        try {
+            sendHome()
+            scheduleOpenFallback(OPEN_FALLBACK_MS)
+        } catch (error: Throwable) {
+            // The cover stays; the child can tap again. Never take the service down.
+            pendingOpen = null
+            onError(error)
+        }
+    }
+
+    /** The bound on waiting for Home to show in a window read. Starts the pending screen. */
+    fun onOpenFallback() {
+        startPendingOpen()
+    }
+
+    private fun startPendingOpen() {
+        val packageName = pendingOpen ?: return
+        pendingOpen = null
+        startedFor += packageName
         try {
             openGuardianScreen(packageName)
         } catch (error: Throwable) {
-            // The cover stays; the child can tap again. Never take the service down.
             onError(error)
         }
     }
@@ -134,6 +187,8 @@ class BlockOverlayCoordinator(
     /** Removes every cover. Covers removed this way are remembered for the next unlock. */
     fun clear() {
         missingSinceMs.clear()
+        pendingOpen = null
+        startedFor.clear()
         coveredBeforeKeyguard += covered
         covered.toList().forEach(::uncover)
     }
@@ -167,6 +222,7 @@ class BlockOverlayCoordinator(
     }
 
     private fun uncover(packageName: String) {
+        startedFor.remove(packageName)
         if (!covered.remove(packageName)) return
         try {
             windows.hide(packageName)
@@ -177,5 +233,8 @@ class BlockOverlayCoordinator(
 
     companion object {
         const val LIFT_GRACE_MS = 500L
+
+        /** Device runs started the screen 50 to 300ms after Home without losing it. */
+        const val OPEN_FALLBACK_MS = 300L
     }
 }
