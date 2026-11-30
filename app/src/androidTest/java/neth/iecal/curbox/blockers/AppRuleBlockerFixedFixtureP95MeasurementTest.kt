@@ -600,7 +600,6 @@ class AppRuleBlockerFixedFixtureP95MeasurementTest {
             assertEquals("Sanity deny must have 1 denying rule", 1, sanityDeny.denyingRuleIds.size)
 
             blocker.closeGuardianForInstrumentation(PACKAGE_DENY)
-            setField(blocker, "lastShownAt", 0L)
             service.capturedLaunches.clear()
             runBlocking {
                 sessionRepository.finishOpenSessions(PACKAGE_ALLOW, System.currentTimeMillis())
@@ -767,7 +766,6 @@ class AppRuleBlockerFixedFixtureP95MeasurementTest {
             if (fixtureLabel == FIXTURE_DENY) {
                 val guardianClosed = blocker.closeGuardianForInstrumentation(PACKAGE_DENY)
                 if (!guardianClosed) quiescenceSuccessful = false
-                setField(blocker, "lastShownAt", 0L)
             }
             service.capturedLaunches.clear()
 

@@ -326,96 +326,17 @@ class GuardianApprovalCoordinatorTest {
     }
 
     @Test
-    fun launchThatIsNeverAcknowledgedStopsSuppressingANewLaunchAfterTheDeadline() {
-        var nowMs = 1_000L
-        val coordinator = GuardianApprovalCoordinator { nowMs }
+    fun aNewScreenRequestReplacesTheOwnerAndTheOldRequestCannotCloseIt() {
+        val coordinator = GuardianApprovalCoordinator()
         assertTrue(coordinator.openScreen("screen-1", TARGET_PACKAGE, LifecycleGeneration(1L)))
-        nowMs += GuardianApprovalCoordinator.LAUNCH_ACK_TIMEOUT_MS - 1L
-        assertTrue(coordinator.isActiveFor(TARGET_PACKAGE))
-
-        nowMs += 1L
-        assertFalse(coordinator.isActiveFor(TARGET_PACKAGE))
-        assertNull(coordinator.currentOwner())
-
-        assertTrue(coordinator.openScreen("screen-2", TARGET_PACKAGE, LifecycleGeneration(1L)))
-        assertEquals("screen-2", coordinator.currentOwner()?.screenRequestId)
-        assertTrue(coordinator.isActiveFor(TARGET_PACKAGE))
-    }
-
-    @Test
-    fun acknowledgedLaunchKeepsSuppressingDuplicatesForAsLongAsTheScreenIsOpen() {
-        var nowMs = 1_000L
-        val coordinator = GuardianApprovalCoordinator { nowMs }
-        assertTrue(coordinator.openScreen("screen-1", TARGET_PACKAGE, LifecycleGeneration(1L)))
-        assertTrue(coordinator.markOpened("screen-1"))
-
-        nowMs += 10 * GuardianApprovalCoordinator.LAUNCH_ACK_TIMEOUT_MS
-        assertTrue(coordinator.isActiveFor(TARGET_PACKAGE))
-        assertEquals("screen-1", coordinator.currentOwner()?.screenRequestId)
-
-        assertTrue(coordinator.closeScreen("screen-1"))
-        assertFalse(coordinator.isActiveFor(TARGET_PACKAGE))
-    }
-
-    @Test
-    fun lateOpenedForASupersededRequestDoesNotReownTheScreen() {
-        var nowMs = 1_000L
-        val coordinator = GuardianApprovalCoordinator { nowMs }
-        assertTrue(coordinator.openScreen("screen-1", TARGET_PACKAGE, LifecycleGeneration(1L)))
-        nowMs += GuardianApprovalCoordinator.LAUNCH_ACK_TIMEOUT_MS
         assertTrue(coordinator.openScreen("screen-2", TARGET_PACKAGE, LifecycleGeneration(1L)))
 
-        assertFalse(coordinator.markOpened("screen-1"))
-        assertEquals("screen-2", coordinator.currentOwner()?.screenRequestId)
         assertFalse(coordinator.closeScreen("screen-1"))
-        assertTrue(coordinator.isActiveFor(TARGET_PACKAGE))
-    }
-
-    @Test
-    fun wakeExpiresOnlyALaunchThatIsStillWaitingForAcknowledgement() {
-        var nowMs = 1_000L
-        val coordinator = GuardianApprovalCoordinator { nowMs }
-        assertTrue(coordinator.openScreen("screen-1", TARGET_PACKAGE, LifecycleGeneration(1L)))
-        nowMs += GuardianApprovalCoordinator.LAUNCH_ACK_TIMEOUT_MS
-        assertFalse(coordinator.expireUnacknowledgedLaunch("other-screen"))
-        assertTrue(coordinator.expireUnacknowledgedLaunch("screen-1"))
-        assertFalse(coordinator.expireUnacknowledgedLaunch("screen-1"))
-        assertNull(coordinator.currentOwner())
-
-        assertTrue(coordinator.openScreen("screen-2", TARGET_PACKAGE, LifecycleGeneration(1L)))
-        assertTrue(coordinator.markOpened("screen-2"))
-        assertFalse(coordinator.expireUnacknowledgedLaunch("screen-2"))
         assertEquals("screen-2", coordinator.currentOwner()?.screenRequestId)
-    }
-
-    @Test
-    fun lateOpenedForTheCurrentRequestPromotesItPastTheDeadline() {
-        var nowMs = 1_000L
-        val coordinator = GuardianApprovalCoordinator { nowMs }
-        assertTrue(coordinator.openScreen("screen-1", TARGET_PACKAGE, LifecycleGeneration(1L)))
-        nowMs += 3_100L
-
-        assertTrue(coordinator.markOpened("screen-1"))
-
         assertTrue(coordinator.isActiveFor(TARGET_PACKAGE))
-        assertEquals(
-            GuardianApprovalCoordinator.ScreenPhase.OPEN,
-            coordinator.currentOwner()?.phase
-        )
-        assertFalse(coordinator.expireUnacknowledgedLaunch("screen-1"))
-    }
 
-    @Test
-    fun wakeBeforeTheDeadlineKeepsTheLaunchAndReportsTheRemainder() {
-        var nowMs = 1_000L
-        val coordinator = GuardianApprovalCoordinator { nowMs }
-        assertTrue(coordinator.openScreen("screen-1", TARGET_PACKAGE, LifecycleGeneration(1L)))
-        nowMs += 1_000L
-
-        assertFalse(coordinator.expireUnacknowledgedLaunch("screen-1"))
-        assertEquals("screen-1", coordinator.currentOwner()?.screenRequestId)
-        assertEquals(2_000L, coordinator.launchAckRemainingMs("screen-1"))
-        assertNull(coordinator.launchAckRemainingMs("other-screen"))
+        assertTrue(coordinator.closeScreen("screen-2"))
+        assertFalse(coordinator.isActiveFor(TARGET_PACKAGE))
     }
 
     companion object {

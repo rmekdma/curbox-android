@@ -75,6 +75,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
         val sourceOrderSequencer = AtomicConnectionScopedSourceOrderSequencer()
 
         setField(blocker, "service", service)
+        installRecordingBlockOverlay(blocker) { service.covers += it }
         setField(blocker, "sessionRepository", repository)
         setField(
             blocker,
@@ -175,7 +176,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
             )
             timeline += "visible reconciliation allowed=" +
                 visibleChecks.singleOrNull()?.isAllowed +
-                " warningActivities=${service.startedActivities.size}"
+                " warningActivities=${service.covers.size}"
 
             val failures = mutableListOf<String>()
             if (finalSnapshot != latestSnapshot.normalized()) {
@@ -194,8 +195,8 @@ class AppRuleBlockerRefreshOrderingRedTest {
             if (visibleChecks.singleOrNull()?.isAllowed != true) {
                 failures += "visible reconciliation used stale denial instead of latest allow"
             }
-            if (service.startedActivities.isNotEmpty()) {
-                failures += "visible user outcome launched ${service.startedActivities.size} " +
+            if (service.covers.isNotEmpty()) {
+                failures += "visible user outcome launched ${service.covers.size} " +
                     "warning activity instead of allowing the latest snapshot"
             }
 
@@ -269,7 +270,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
 
             assertTrue(
                 "accepted no-op revision lost the visible replacement evaluation: " +
-                    "observed=${visibleChecks.size}, activities=${service.startedActivities.size}, " +
+                    "observed=${visibleChecks.size}, activities=${service.covers.size}, " +
                     "timeline=$timeline",
                 awaitCondition { visibleChecks.size == 1 }
             )
@@ -290,7 +291,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
             )
             assertTrue(
                 "a no-op superseding revision must not show a warning",
-                service.startedActivities.isEmpty()
+                service.covers.isEmpty()
             )
         } finally {
             releaseStaleEmission.complete(Unit)
@@ -360,7 +361,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
             if (evaluation?.isAllowed != true) {
                 failures += "visible evaluation was ${evaluation?.isAllowed}, expected allow"
             }
-            if (fixture.service.startedActivities.isNotEmpty()) {
+            if (fixture.service.covers.isNotEmpty()) {
                 failures += "allow result launched a warning activity"
             }
             if (failures.isNotEmpty()) {
@@ -514,8 +515,8 @@ class AppRuleBlockerRefreshOrderingRedTest {
             if (fixture.visibleChecks.size != 3 || fixture.visibleChecks.any { !it.isAllowed }) {
                 failures += "visible results were ${fixture.visibleChecks.map { it.isAllowed }}"
             }
-            if (fixture.service.startedActivities.isNotEmpty()) {
-                failures += "stale revision launched ${fixture.service.startedActivities.size} warning activities"
+            if (fixture.service.covers.isNotEmpty()) {
+                failures += "stale revision launched ${fixture.service.covers.size} warning activities"
             }
             if (failures.isNotEmpty()) {
                 throw AssertionError(
@@ -647,8 +648,8 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 if (fixture.visibleChecks.lastOrNull()?.isAllowed != true) {
                     failures += "final visible result was ${fixture.visibleChecks.lastOrNull()?.isAllowed}"
                 }
-                if (fixture.service.startedActivities.isNotEmpty()) {
-                    failures += "final allow result launched ${fixture.service.startedActivities.size} warning activities"
+                if (fixture.service.covers.isNotEmpty()) {
+                    failures += "final allow result launched ${fixture.service.covers.size} warning activities"
                 }
                 if (failures.isNotEmpty()) {
                     throw AssertionError(
@@ -733,6 +734,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
         val timeline = CopyOnWriteArrayList<String>()
 
         setField(blocker, "service", service)
+        installRecordingBlockOverlay(blocker) { service.covers += it }
         setField(blocker, "sessionRepository", repository)
         setField(
             blocker,
@@ -840,6 +842,8 @@ class AppRuleBlockerRefreshOrderingRedTest {
         snapshot.appRules.singleOrNull()?.name ?: "<empty>"
 
     private class RecordingService : BaseBlockingService() {
+        /** Apps the block overlay covered, one entry per cover. */
+        val covers = CopyOnWriteArrayList<String>()
         val startedActivities = CopyOnWriteArrayList<Intent>()
 
         fun attach(context: Context) {

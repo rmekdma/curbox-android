@@ -20,7 +20,6 @@ import neth.iecal.curbox.domain.apprules.AppRulesEvaluation
 import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
-import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -93,6 +92,7 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
         }
 
         setField(blocker, "service", service)
+        installRecordingBlockOverlay(blocker) { service.recordCover(it) }
         setField(blocker, "sessionRepository", repository)
         setField(
             blocker,
@@ -142,7 +142,7 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
             assertEquals(INITIAL_SCHEDULER_CLOCK_MS, clock.schedulerClockMs)
             assertEquals(readsBeforeSleep, repository.readHistory.size)
             assertEquals(1, decisions.size)
-            assertTrue("doze must not launch a guardian without a wake recovery", service.startedActivities.isEmpty())
+            assertTrue("doze must not cover the app without a wake recovery", service.covers.isEmpty())
             assertTrue(repository.mutationHistory.all { it <= sleepStartedWallClockMs })
 
             val wakeWallClockMs = clock.wallClockMs
@@ -153,13 +153,13 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
             screenInteractive = true
             keyguardLocked = keyguardAtWake
             val decisionsBeforeWake = decisions.size
-            val activitiesBeforeWake = service.startedActivities.size
+            val activitiesBeforeWake = service.covers.size
             sendScreenAction(blocker, Intent.ACTION_SCREEN_ON)
             scheduler.advanceBy(USER_PRESENT_RECOVERY_DELAY_MS)
 
             if (keyguardAtWake) {
                 assertEquals("keyguard must defer decisions", decisionsBeforeWake, decisions.size)
-                assertEquals("keyguard must not launch a guardian", activitiesBeforeWake, service.startedActivities.size)
+                assertEquals("keyguard must not cover the app", activitiesBeforeWake, service.covers.size)
                 keyguardLocked = false
                 sendScreenAction(blocker, Intent.ACTION_USER_PRESENT)
                 scheduler.advanceBy(USER_PRESENT_RECOVERY_DELAY_MS)
@@ -170,8 +170,8 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
                 awaitCondition { decisions.size > decisionsBeforeWake }
             )
             assertTrue(
-                "wake recovery must publish the denial activity",
-                awaitCondition { service.startedActivities.size > activitiesBeforeWake }
+                "wake recovery must cover the denied app",
+                awaitCondition { service.covers.size > activitiesBeforeWake }
             )
             val recovery = decisions.last()
             assertEquals(wakeWallClockMs, recovery.wallClockMs)
@@ -182,10 +182,8 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
             if (recovery.evaluation.denyingRules.none { it.ruleId == TARGET_RULE_ID }) {
                 failures += "wake recovery did not name the target rule"
             }
-            val denialPayload = service.startedActivities.last().intent
-                .getStringExtra(GuardianApprovalActivity.EXTRA_DENIALS).orEmpty()
-            if (TARGET_RULE_ID !in denialPayload) {
-                failures += "the wake guardian did not contain the target denial"
+            if (service.covers.last().packageName != TARGET_PACKAGE) {
+                failures += "the wake cover did not cover the target app"
             }
 
             // A post-wake session may start at the wake wall time. Only mutations strictly inside
@@ -417,23 +415,25 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
     )
 
     private class RecordingService(private val clock: VirtualClock) : BaseBlockingService() {
-        val startedActivities = mutableListOf<StartedActivity>()
+        val covers = mutableListOf<CoverEvent>()
+        val launchedActivities = mutableListOf<Intent>()
 
         fun attach(context: Context) {
             attachBaseContext(context)
         }
 
+        fun recordCover(packageName: String) {
+            covers += CoverEvent(wallClockMs = clock.wallClockMs, packageName = packageName)
+        }
+
         override fun startActivity(intent: Intent) {
-            startedActivities += StartedActivity(
-                wallClockMs = clock.wallClockMs,
-                intent = intent
-            )
+            launchedActivities += intent
         }
     }
 
-    private data class StartedActivity(
+    private data class CoverEvent(
         val wallClockMs: Long,
-        val intent: Intent
+        val packageName: String
     )
 
     private fun setField(target: Any, name: String, value: Any?) {
