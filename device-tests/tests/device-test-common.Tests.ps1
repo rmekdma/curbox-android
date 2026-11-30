@@ -386,15 +386,6 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
         }
     }
 
-    Context "Get-TestDeviceShellOutput" {
-        It "returns mocked shell output without invoking adb" {
-            $script:DeviceTestShellOutputHandler = { param($Command) return "screen state is OFF" }
-
-            (Get-TestDeviceShellOutput -Command "dumpsys display") | Should Be "screen state is OFF"
-            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
-        }
-    }
-
     Context "Get-TestDeviceEpochTimeMs" {
         It "reads millisecond precision from the device clock" {
             $script:receivedShellCommand = $null

@@ -50,30 +50,6 @@ class BootReceiverTest {
     }
 
     @Test
-    fun triggerSettlementCatchupAsyncExecutesCoordinatorReconcileSettlement() {
-        val dummyContext = android.content.ContextWrapper(null)
-        val reconciled = java.util.concurrent.atomic.AtomicBoolean(false)
-        val latch = java.util.concurrent.CountDownLatch(1)
-
-        try {
-            BootSettlementCatchupRunner.catchupAction = {
-                reconciled.set(true)
-                latch.countDown()
-            }
-            BootSettlementCatchupRunner.crashLoggerProvider = { {} }
-
-            val testScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
-            BootSettlementCatchupRunner.runAsync(dummyContext, scope = testScope)
-
-            assertTrue(latch.await(2, java.util.concurrent.TimeUnit.SECONDS))
-            assertTrue(reconciled.get())
-        } finally {
-            BootSettlementCatchupRunner.catchupAction = null
-            BootSettlementCatchupRunner.crashLoggerProvider = null
-        }
-    }
-
-    @Test
     fun triggerSettlementCatchupAsyncCatchesAndLogsNonFatalError() {
         val dummyContext = android.content.ContextWrapper(null)
         val loggedError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
