@@ -137,7 +137,21 @@ class AppRuleBlockerRecheckTest {
     fun deniedAppIsCoveredAndTheServiceNeverLaunchesTheGuardianScreen() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
-        val blocker = AppRuleBlocker()
+        // The device screen state must not decide the outcome: a sleeping device defers every check.
+        val blocker = AppRuleBlocker().apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+            activeWindowSnapshotProvider = {
+                AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE)
+            }
+            applicationWindowSnapshotProvider = {
+                AppRuleBlocker.ApplicationWindowSnapshot(
+                    packages = setOf(PACKAGE),
+                    hasApplicationWindow = true,
+                    hasUnknownApplicationWindow = false
+                )
+            }
+        }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
         val overlay = installRecordingBlockOverlay(blocker)
