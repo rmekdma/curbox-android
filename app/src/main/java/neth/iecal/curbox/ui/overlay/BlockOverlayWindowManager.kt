@@ -48,12 +48,16 @@ internal object BlockOverlaySpec {
  *
  * [reasonFor] returns why the app is denied, or null for none. It is read on every show, so a
  * refreshed cover follows the latest denial. A throwing provider costs the text, never the cover.
+ *
+ * [onHidden] runs after a cover is hidden, even if removing its window failed.
+ * A [show] that fails while refreshing drops the old window and rethrows, so the next [show] adds a new one.
  * Main thread only.
  */
 class BlockOverlayWindowManager(
     private val context: Context,
     private val boundsFor: (String) -> Rect?,
-    private val reasonFor: (String) -> CharSequence?
+    private val reasonFor: (String) -> CharSequence?,
+    private val onHidden: (String) -> Unit = {}
 ) : BlockOverlayWindows {
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -64,8 +68,19 @@ class BlockOverlayWindowManager(
         val reason = reasonFor(packageName)
         val existing = views[packageName]
         if (existing != null) {
-            existing.setReason(reason)
-            windowManager.updateViewLayout(existing, params)
+            try {
+                existing.setReason(reason)
+                windowManager.updateViewLayout(existing, params)
+            } catch (error: Throwable) {
+                // The window may be gone already. Keeping the entry would make every later show
+                // refresh a view that is not on screen, so the cover would never come back.
+                views.remove(packageName)
+                try {
+                    windowManager.removeView(existing)
+                } catch (_: Throwable) {
+                }
+                throw error
+            }
             return
         }
         val view = BlockOverlayView(context)
@@ -76,7 +91,11 @@ class BlockOverlayWindowManager(
 
     override fun hide(packageName: String) {
         val view = views.remove(packageName) ?: return
-        windowManager.removeView(view)
+        try {
+            windowManager.removeView(view)
+        } finally {
+            onHidden(packageName)
+        }
     }
 
     private fun layoutParams(bounds: Rect?): WindowManager.LayoutParams {
@@ -103,9 +122,11 @@ private class BlockOverlayView(context: Context) : FrameLayout(context) {
         textSize = 18f
         setTextColor(Color.WHITE)
         gravity = Gravity.START
-        setPadding(0, 32, 0, 0)
+        setPadding(0, dp(12), 0, 0)
         visibility = View.GONE
     }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     fun setReason(reason: CharSequence?) {
         reasonView.text = reason
@@ -119,7 +140,7 @@ private class BlockOverlayView(context: Context) : FrameLayout(context) {
             LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(48, 48, 48, 48)
+                setPadding(dp(16), dp(16), dp(16), dp(16))
                 addView(
                     TextView(context).apply {
                         setText(R.string.block_overlay_message)

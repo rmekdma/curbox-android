@@ -62,26 +62,15 @@ interface BlockOverlayWindows {
  *   still listed is re-covered at once, before any verdict. Later changes follow the rules above.
  *   The memory lives only as long as this instance, so destroying the service forgets it.
  *
- * - A denied verdict also sends the app away with Home and starts the guardian screen later,
- *   with no tap. Home stops the app's sound and, afterwards, Android blocks the app from
- *   relaunching itself over the screen. Starting the screen over the covered app instead lets
- *   the app pause, relaunch half a second later, and push the screen away. Starting it together
- *   with Home loses the race, because the screen can be recorded before Home and the launcher
- *   then covers it. So the start waits a fixed [OPEN_DELAY_MS] after Home, and no window read
- *   shortens that wait. One start is pending at a time. Clear, screen off, keyguard, and an
- *   allowed verdict for the app cancel it. The cover lifting because Home worked does not.
- *   When the wait ends and [canOpenNow] is false, the start is dropped.
- *
- *   One start per denial: after it, the app is remembered until its cover lifts, so later
- *   verdicts do not send Home again, even ones read before Home that still list the app. A child
- *   who reopens the app after the cover lifted gets Home and the screen again; nothing repeats
- *   on its own. If Home does not move the app, it stays covered and no second Home is sent.
- *
- *   Opening is fire and forget: the cover never waits for the screen to report that it opened,
- *   so a screen that never appears leaves the app covered. The existing rules do the rest. While
- *   the screen is in front the app window is gone from the list and the cover lifts after the
- *   grace period. If the screen is pushed away and the app is denied again, the next verdict
- *   covers it and starts the flow again.
+ * A denied verdict also sends the app Home and, after a fixed [OPEN_DELAY_MS], opens the
+ * guardian screen through the injected callbacks. The reasons for this order and delay are in
+ * docs/architecture/app-rule-enforcement.md section 4.
+ * - One start per denial: the app is remembered until its cover lifts, so later verdicts do
+ *   not send Home again. A reopen after the cover lifted starts the flow again.
+ * - One start is pending at a time. [clear], screen off, keyguard, and an allowed verdict for
+ *   the app cancel it. The cover lifting after Home does not. If [canOpenNow] is false when
+ *   the wait ends, the start is dropped and not remembered.
+ * - Fire and forget: the cover never waits for the screen to report that it opened.
  *
  * Not thread safe. Call from the main thread.
  */

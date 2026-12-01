@@ -13,12 +13,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import com.google.gson.Gson
@@ -74,6 +76,7 @@ import neth.iecal.curbox.domain.apprules.ApplicationWindowsFreshness
 import neth.iecal.curbox.domain.apprules.ApplicationWindowsFact
 import neth.iecal.curbox.domain.apprules.AtomicConnectionScopedSourceOrderSequencer
 import neth.iecal.curbox.domain.apprules.DisplayState
+import neth.iecal.curbox.domain.apprules.PublicationStatus
 import neth.iecal.curbox.domain.apprules.ForegroundEvidenceModule
 import neth.iecal.curbox.domain.apprules.ForegroundEvidenceOutcome
 import neth.iecal.curbox.domain.apprules.ForegroundEvidencePolicySnapshot
@@ -277,7 +280,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     }
     /** Main thread only. Created in [setup] and cleared in [destroyInternal]. */
     private var blockOverlay: BlockOverlayCoordinator? = null
-    /** Denial rows the cover's tap hands to the guardian screen. */
+    /** Denial rows of each covered app. The guardian screen opens with them after Home. */
     private val overlayDenials = java.util.concurrent.ConcurrentHashMap<String, List<AppRuleGuardianDenial>>()
     private val blockOverlayCheck = Runnable {
         try {
@@ -688,7 +691,9 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 windows = BlockOverlayWindowManager(
                     service,
                     ::overlayBoundsFor,
-                    ::overlayReasonFor
+                    ::overlayReasonFor,
+                    // A later cover must not show an old reason.
+                    onHidden = { packageName -> overlayDenials.remove(packageName) }
                 ),
                 scheduleCheck = { delayMs ->
                     getHandler().removeCallbacks(blockOverlayCheck)
@@ -976,7 +981,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                         decisionOutcomeSinkObserver?.invoke(outcome)
                         when (outcome) {
                             is DecisionOutcome.EnforcementOutcome -> {
-                                publishDecisionOutcome(outcome, workerInstanceToken)
+                                applyBlockOverlay(outcome, workerInstanceToken)
                             }
                             is DecisionOutcome.EvaluationReady -> {
                                 observeWorkerEvaluation(
@@ -1164,17 +1169,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     }
 
     /**
-     * An app rule denial is enforced only by the block overlay. The guardian screen opens when the
-     * user asks for it, never because of a denial.
-     */
-    private fun publishDecisionOutcome(
-        outcome: DecisionOutcome.EnforcementOutcome,
-        workerInstanceToken: AppRuleWorkerInstanceToken
-    ) {
-        applyBlockOverlay(outcome, workerInstanceToken)
-    }
-
-    /**
      * Takes DEFERRED outcomes on purpose. Launcher, Curbox and keyguard observations are DEFERRED
      * with no package decision, and they are exactly the ones that lift the cover.
      */
@@ -1218,12 +1212,17 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     }
 
     /**
-     * Runs after the tap has sent Home. The only place that opens the guardian screen for a denial. It does
-     * not reserve a coordinator owner: the Activity reports OPENED itself, and a screen that never
-     * opens must not block the next tap.
+     * Runs after the overlay has sent Home. The only place that opens the guardian screen for a
+     * denial. It does not reserve a coordinator owner: the Activity reports OPENED itself, and a
+     * screen that never opens must not block the next denial.
      */
     private fun openGuardianScreenFromOverlay(packageName: String) {
-        val denials = overlayDenials[packageName]?.takeIf { it.isNotEmpty() } ?: return
+        val denials = overlayDenials[packageName]?.takeIf { it.isNotEmpty() }
+        if (denials == null) {
+            // The app stays denied without a guardian screen, so make that visible.
+            logNonFatal(IllegalStateException("No denial rows to open the guardian screen for $packageName"))
+            return
+        }
         service.startActivity(createGuardianApprovalIntent(service, packageName, denials))
     }
 
@@ -1254,14 +1253,14 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
      * Bounds of the denied app's own window, or null to cover the whole screen. Only a split
      * screen needs bounds; a lone app window fills the display.
      */
-    private fun overlayBoundsFor(packageName: String): android.graphics.Rect? {
+    private fun overlayBoundsFor(packageName: String): Rect? {
         val applicationWindows = service.windows
-            ?.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             .orEmpty()
         if (applicationWindows.size <= 1) return null
         val window = applicationWindows.firstOrNull { packageNameForWindow(it) == packageName }
             ?: return null
-        return android.graphics.Rect().also { window.getBoundsInScreen(it) }
+        return Rect().also { window.getBoundsInScreen(it) }
     }
 
     /** DEFERRED outcomes count too: they carry the launcher, Curbox and keyguard observations. */
@@ -1273,8 +1272,8 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             outcome.lifecycleGeneration == currentLifecycleGeneration() &&
             workerInstanceMatchesLocked(workerInstanceToken) &&
             outcome.acceptedRuntimeRevision == latestRuntimeRevision &&
-            (outcome.publicationStatus == neth.iecal.curbox.domain.apprules.PublicationStatus.PUBLISHED ||
-                outcome.publicationStatus == neth.iecal.curbox.domain.apprules.PublicationStatus.DEFERRED)
+            (outcome.publicationStatus == PublicationStatus.PUBLISHED ||
+                outcome.publicationStatus == PublicationStatus.DEFERRED)
     }
 
     private fun observeWorkerEvaluation(
@@ -4446,7 +4445,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         try {
             for (window in windows) {
                 val isApplicationWindow = try {
-                    window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+                    window.type == AccessibilityWindowInfo.TYPE_APPLICATION
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
@@ -4867,7 +4866,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
 
     @Suppress("DEPRECATION")
     private fun packageNameForWindow(
-        window: android.view.accessibility.AccessibilityWindowInfo
+        window: AccessibilityWindowInfo
     ): String? {
         val root = try {
             window.root

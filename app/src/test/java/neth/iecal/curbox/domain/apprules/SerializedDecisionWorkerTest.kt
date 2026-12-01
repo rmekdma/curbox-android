@@ -2237,7 +2237,7 @@ class SerializedDecisionWorkerTest {
      * the guardian approves (the new runtime is published), and the app is launched again. The
      * guardian screen only launches the app after the service reports the approval as effective,
      * so the relaunch observation is evaluated with the new runtime. Returns what is covered
-     * after that observation. [homeFirst] is the normal path (the tap sent Home and the cover
+     * after that observation. [homeFirst] is the normal path (Home was sent and the cover
      * lifted); false is the fastest path where the cover is still up when the app returns.
      */
     private fun relaunchAfterApproval(
