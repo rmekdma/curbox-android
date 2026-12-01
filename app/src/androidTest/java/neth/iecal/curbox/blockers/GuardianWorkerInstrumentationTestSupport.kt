@@ -390,7 +390,7 @@ internal fun installRecordingBlockOverlay(
     return windows
 }
 
-/** True when the service has not started the guardian screen. A denial must never start it. */
+/** True when the service has not started the guardian screen. Tests that swap in the recording overlay start no screen on denial. */
 internal fun noGuardianLaunch(service: RecordingService): Boolean =
     service.startedActivities.none {
         it.component?.className == GuardianApprovalActivity::class.java.name

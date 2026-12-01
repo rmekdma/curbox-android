@@ -8,7 +8,6 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -54,8 +53,7 @@ internal object BlockOverlaySpec {
 class BlockOverlayWindowManager(
     private val context: Context,
     private val boundsFor: (String) -> Rect?,
-    private val reasonFor: (String) -> CharSequence?,
-    private val onOpenRequested: (String) -> Unit
+    private val reasonFor: (String) -> CharSequence?
 ) : BlockOverlayWindows {
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -70,7 +68,7 @@ class BlockOverlayWindowManager(
             windowManager.updateViewLayout(existing, params)
             return
         }
-        val view = BlockOverlayView(context) { onOpenRequested(packageName) }
+        val view = BlockOverlayView(context)
         view.setReason(reason)
         windowManager.addView(view, params)
         views[packageName] = view
@@ -100,7 +98,7 @@ class BlockOverlayWindowManager(
     }
 }
 
-private class BlockOverlayView(context: Context, onOpenTap: () -> Unit) : FrameLayout(context) {
+private class BlockOverlayView(context: Context) : FrameLayout(context) {
     private val reasonView = TextView(context).apply {
         textSize = 18f
         setTextColor(Color.WHITE)
@@ -133,17 +131,6 @@ private class BlockOverlayView(context: Context, onOpenTap: () -> Unit) : FrameL
                 addView(reasonView)
             },
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
-        )
-        addView(
-            Button(context).apply {
-                setText(R.string.block_overlay_open_guardian)
-                setOnClickListener { onOpenTap() }
-            },
-            LayoutParams(
-                LayoutParams.WRAP_CONTENT,
-                LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply { bottomMargin = 160 }
         )
     }
 

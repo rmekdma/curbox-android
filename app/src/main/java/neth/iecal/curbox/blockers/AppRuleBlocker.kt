@@ -688,8 +688,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 windows = BlockOverlayWindowManager(
                     service,
                     ::overlayBoundsFor,
-                    ::overlayReasonFor,
-                    onOpenRequested = { blockOverlay?.onOpenGuardianRequested(it) }
+                    ::overlayReasonFor
                 ),
                 scheduleCheck = { delayMs ->
                     getHandler().removeCallbacks(blockOverlayCheck)
@@ -1182,7 +1181,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         try {
             if (!isCurrentWorkerOutcome(outcome, workerInstanceToken)) return
             val verdicts = outcome.overlayVerdicts()
-            // Built on its own guard: a failure here may cost the tap its payload, never the cover.
+            // Built on its own guard: a failure here may cost the guardian screen its payload, never the cover.
             val denials = try {
                 outcome.packageDecisions
                     .filter { !it.isAllowed }
@@ -1225,7 +1224,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     }
 
     /**
-     * Text for the cover, from the same denial snapshot the tap hands to the guardian screen. A
+     * Text for the cover, from the same denial snapshot the guardian screen opens with. A
      * formatting failure is logged and the cover shows without text.
      */
     private fun overlayReasonFor(packageName: String): CharSequence? = try {

@@ -51,5 +51,4 @@
     <string name="app_rules_change_accumulated_time">누적 시간 변경</string>
     <string name="app_rules_invalid_accumulated_minutes">0분 이상의 유효한 숫자를 입력해 주세요.</string>
     <string name="block_overlay_message">지금은 이 앱을 쓸 수 없어요.</string>
-    <string name="block_overlay_open_guardian">보호자에게 물어보기</string>
 </resources>

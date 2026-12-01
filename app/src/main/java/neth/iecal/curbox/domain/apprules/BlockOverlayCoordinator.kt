@@ -62,19 +62,25 @@ interface BlockOverlayWindows {
  *   still listed is re-covered at once, before any verdict. Later changes follow the rules above.
  *   The memory lives only as long as this instance, so destroying the service forgets it.
  *
- * - The child can tap a cover to open the guardian screen. A tap first sends the app away with
- *   Home, then starts the screen. Starting it over the covered app instead lets the app pause,
- *   relaunch itself half a second later, and push the screen away. Starting it together with
- *   Home loses the race, because the screen can be recorded before Home and the launcher then
- *   covers it. So the start waits a fixed [OPEN_DELAY_MS] after Home, and no window read
- *   shortens that wait. One start is pending at a time, and clear, screen off, keyguard, and an
- *   allowed verdict for the app cancel it.
+ * - A denied verdict also sends the app away with Home and starts the guardian screen later,
+ *   with no tap. Home stops the app's sound and, afterwards, Android blocks the app from
+ *   relaunching itself over the screen. Starting the screen over the covered app instead lets
+ *   the app pause, relaunch half a second later, and push the screen away. Starting it together
+ *   with Home loses the race, because the screen can be recorded before Home and the launcher
+ *   then covers it. So the start waits a fixed [OPEN_DELAY_MS] after Home, and no window read
+ *   shortens that wait. One start is pending at a time. Clear, screen off, keyguard, and an
+ *   allowed verdict for the app cancel it. The cover lifting because Home worked does not.
+ *
+ *   One start per denial: after it, the app is remembered until its cover lifts, so later
+ *   verdicts do not send Home again, even ones read before Home that still list the app. A child
+ *   who reopens the app after the cover lifted gets Home and the screen again; nothing repeats
+ *   on its own. If Home does not move the app, it stays covered and no second Home is sent.
  *
  *   Opening is fire and forget: the cover never waits for the screen to report that it opened,
  *   so a screen that never appears leaves the app covered. The existing rules do the rest. While
  *   the screen is in front the app window is gone from the list and the cover lifts after the
  *   grace period. If the screen is pushed away and the app is denied again, the next verdict
- *   covers it. Nothing here opens the screen except a tap, so there is no relaunch loop.
+ *   covers it and starts the flow again.
  *
  * Not thread safe. Call from the main thread.
  */
@@ -93,9 +99,9 @@ class BlockOverlayCoordinator(
     private val coveredBeforeKeyguard = linkedSetOf<String>()
     private var pendingOpen: String? = null
     /**
-     * Apps whose guardian screen was started for the current cover. A second tap would send Home
-     * and push that screen away while the cover still shows over it. Cleared once a reliable
-     * read lists the app again (the screen never came, or it was pushed away) or the cover lifts.
+     * Apps whose guardian screen was started for the current cover. A second Home would push that
+     * screen away, and late outcomes read before Home can still list the app as denied. Cleared
+     * only when the cover lifts or is cleared, so one denial starts one screen.
      */
     private val startedFor = linkedSetOf<String>()
 
@@ -107,7 +113,6 @@ class BlockOverlayCoordinator(
             return
         }
         recoverCoversRemovedByKeyguard(verdicts, view)
-        if (view.windowsReliable) startedFor.removeAll(view.applicationPackages)
         verdicts.forEach { (packageName, allowed) ->
             if (allowed) {
                 if (pendingOpen == packageName) pendingOpen = null
@@ -116,6 +121,7 @@ class BlockOverlayCoordinator(
             } else {
                 missingSinceMs.remove(packageName)
                 cover(packageName)
+                if (packageName in covered) startOpen(packageName)
             }
         }
         var newlyMissing = false
@@ -130,23 +136,23 @@ class BlockOverlayCoordinator(
     }
 
     /**
-     * Called when the child taps the cover of [packageName]. Ignored if it is not covered or if
-     * a start is already pending. Sends Home now and starts the guardian screen later.
+     * Sends Home now and starts the guardian screen later, for a denied app that is covered.
+     * Ignored while a start is pending or already done for this cover.
      */
-    fun onOpenGuardianRequested(packageName: String) {
-        if (packageName !in covered || pendingOpen != null || packageName in startedFor) return
+    private fun startOpen(packageName: String) {
+        if (pendingOpen != null || packageName in startedFor) return
         pendingOpen = packageName
         try {
             sendHome()
             scheduleOpen(OPEN_DELAY_MS)
         } catch (error: Throwable) {
-            // The cover stays; the child can tap again. Never take the service down.
+            // The next denied verdict retries. Never take the service down.
             pendingOpen = null
             onError(error)
         }
     }
 
-    /** Called [OPEN_DELAY_MS] after the tap. Starts the pending screen, if it is still pending. */
+    /** Called [OPEN_DELAY_MS] after Home. Starts the pending screen, if it is still pending. */
     fun onOpenDelayElapsed() {
         val packageName = pendingOpen ?: return
         pendingOpen = null
