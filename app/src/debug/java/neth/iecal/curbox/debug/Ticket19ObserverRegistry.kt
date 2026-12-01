@@ -73,7 +73,6 @@ internal object Ticket19ObserverRegistry {
     private var evaluationCount = 0L
     private var allowedEvaluationCount = 0L
     private var deniedEvaluationCount = 0L
-    private var warningFrameworkBoundaryCount = 0L
     private var refreshContinuationCompletionCount = 0L
     private var lastEvaluatedPackage = ""
     private var externalOutcomeToken = ""
@@ -83,7 +82,6 @@ internal object Ticket19ObserverRegistry {
     private var externalOutcomeRequestAccepted = false
     private var externalOutcomeEvaluationDenied = false
     private var externalOutcomeDeniedPublished = false
-    private var externalOutcomeWarningCalled = false
     private var temporaryRulePresent = false
     private var temporaryRuleEffectivePresent = false
     private var temporaryRulePendingPresent = false
@@ -562,27 +560,6 @@ internal object Ticket19ObserverRegistry {
                     "evaluation_completed",
                     "package=$lastEvaluatedPackage allowed=${evaluation.isAllowed}"
                 )
-            }
-        }
-        val previousWarningObserver = blocker.warningBeforeFrameworkCallObserver
-        blocker.warningBeforeFrameworkCallObserver = { packageName ->
-            previousWarningObserver?.invoke(packageName)
-            synchronized(lock) {
-                warningFrameworkBoundaryCount += 1L
-                val sourceIdentity = externalOutcomeSourceIdentity
-                if (externalOutcomeWindowState == "CONSUMED" &&
-                    externalOutcomeDeniedPublished &&
-                    packageName == CALCULATOR_PACKAGE &&
-                    sourceIdentity != null
-                ) {
-                    externalOutcomeWarningCalled = true
-                    recordEventLocked(
-                        "causal_warning_framework_call",
-                        "token=$externalOutcomeToken package=$packageName " +
-                            "sourceIdentity=$sourceIdentity"
-                    )
-                }
-                recordEventLocked("warning_framework_boundary", packageName)
             }
         }
     }
@@ -1294,7 +1271,6 @@ internal object Ticket19ObserverRegistry {
             externalOutcomeRequestAccepted = false
             externalOutcomeEvaluationDenied = false
             externalOutcomeDeniedPublished = false
-            externalOutcomeWarningCalled = false
             recordEventLocked("external_outcome_armed", "token=$token")
         }
     }
@@ -1597,7 +1573,6 @@ internal object Ticket19ObserverRegistry {
                 put("evaluationCount", evaluationCount)
                 put("allowedEvaluationCount", allowedEvaluationCount)
                 put("deniedEvaluationCount", deniedEvaluationCount)
-                put("warningFrameworkBoundaryCount", warningFrameworkBoundaryCount)
                 put("lastEvaluatedPackage", lastEvaluatedPackage)
                 put("externalOutcomeToken", externalOutcomeToken)
                 put(
@@ -1612,7 +1587,6 @@ internal object Ticket19ObserverRegistry {
                 put("externalOutcomeRequestAccepted", externalOutcomeRequestAccepted)
                 put("externalOutcomeEvaluationDenied", externalOutcomeEvaluationDenied)
                 put("externalOutcomeDeniedPublished", externalOutcomeDeniedPublished)
-                put("externalOutcomeWarningCalled", externalOutcomeWarningCalled)
                 put("temporaryRulePresent", temporaryRulePresent)
                 put("temporaryRuleEffectivePresent", temporaryRuleEffectivePresent)
                 put("temporaryRulePendingPresent", temporaryRulePendingPresent)
@@ -1859,7 +1833,6 @@ internal object Ticket19ObserverRegistry {
         evaluationCount = 0L
         allowedEvaluationCount = 0L
         deniedEvaluationCount = 0L
-        warningFrameworkBoundaryCount = 0L
         refreshContinuationCompletionCount = 0L
         lastEvaluatedPackage = ""
         externalOutcomeToken = ""
@@ -1869,7 +1842,6 @@ internal object Ticket19ObserverRegistry {
         externalOutcomeRequestAccepted = false
         externalOutcomeEvaluationDenied = false
         externalOutcomeDeniedPublished = false
-        externalOutcomeWarningCalled = false
         failNextRuntimePublication = false
         failNextMutationReceiverUnregister = false
         forceImmediatePublicationBeforeReady = false

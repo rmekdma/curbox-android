@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.utils.AppLog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -167,7 +168,7 @@ class KeywordBlocker : BaseBlocker() {
                     markSnapshotAsObserved(latest)
                 ) {
                     evaluateAndBlock(latest.packageName, latest.urlIdentifier)
-                    Log.d("KeywordBlocker", "Evaluated $latest")
+                    AppLog.d("KeywordBlocker", "Evaluated $latest")
                 }
             }
         }

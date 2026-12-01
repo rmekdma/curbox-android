@@ -6,8 +6,9 @@ import android.os.Build
 import android.util.Log
 import neth.iecal.curbox.ui.activity.CrashLogActivity
 import java.io.File
-import java.io.FileWriter
 import java.io.PrintWriter
+import java.io.StringWriter
+import neth.iecal.curbox.utils.CrashLogFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -15,6 +16,7 @@ import java.util.Locale
 class CrashLogger(private val context: Context) : Thread.UncaughtExceptionHandler {
 
     private val logFile = File(context.filesDir, "crash_log.txt")
+    private val cappedLog = CrashLogFile(logFile)
     private val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
 
     override fun uncaughtException(thread: Thread, throwable: Throwable) {
@@ -22,13 +24,11 @@ class CrashLogger(private val context: Context) : Thread.UncaughtExceptionHandle
             Log.e("Crash", throwable.printStackTrace().toString())
             val timeStamp =
                 SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-            val writer = FileWriter(logFile, true) // Append mode
-            writer.append("\n--- Crash at $timeStamp ---\n")
-            writer.append("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})\n")
-            val printWriter = PrintWriter(writer)
-            throwable.printStackTrace(printWriter)
-            printWriter.flush()
-            printWriter.close()
+            val entry = StringWriter()
+            entry.append("\n--- Crash at $timeStamp ---\n")
+            entry.append("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})\n")
+            PrintWriter(entry).use { throwable.printStackTrace(it) }
+            cappedLog.append(entry.toString())
 
             val intent = Intent(context, CrashLogActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -45,12 +45,10 @@ class CrashLogger(private val context: Context) : Thread.UncaughtExceptionHandle
     fun logNonFatalError(exception: Exception) {
         try {
             val timeStamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-            val writer = FileWriter(logFile, true) // Append mode
-            writer.append("\n--- Non-Fatal Error (Caught) at $timeStamp ---\n")
-            val printWriter = PrintWriter(writer)
-            exception.printStackTrace(printWriter)
-            printWriter.flush()
-            printWriter.close()
+            val entry = StringWriter()
+            entry.append("\n--- Non-Fatal Error (Caught) at $timeStamp ---\n")
+            PrintWriter(entry).use { exception.printStackTrace(it) }
+            cappedLog.append(entry.toString())
         } catch (e: Exception) {
             e.printStackTrace()
         }

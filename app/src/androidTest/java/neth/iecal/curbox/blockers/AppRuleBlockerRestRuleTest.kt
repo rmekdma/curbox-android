@@ -199,6 +199,7 @@ class AppRuleBlockerRestRuleTest {
         private val storageDirectory = java.io.File(service.cacheDir, "rest-rule-test-${System.nanoTime()}").apply { mkdirs() }
         private val clock = FakeWakeScheduler(initialWallClockMs = System.currentTimeMillis())
         private val processed = AtomicInteger()
+        private val screens = AtomicInteger()
         @Volatile private var rootPackage = READER
         @Volatile private var interactive = true
 
@@ -222,8 +223,17 @@ class AppRuleBlockerRestRuleTest {
         init {
             val repository = EmptySessions()
             service.lastBackPressTimeStamp = 0L
-            service.startActivityObserver = { intent -> approval.compareAndSet(null, intent) }
             setField(blocker, "service", service)
+            // The first denied observation after the screen is gone stands for the guardian screen
+            // the Activity would report, so the tests can keep driving its OPENED and CLOSED signals.
+            installRecordingBlockOverlay(blocker, onShow = { packageName ->
+                approval.compareAndSet(
+                    null,
+                    Intent()
+                        .putExtra(GuardianApprovalActivity.EXTRA_PACKAGE, packageName)
+                        .putExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID, "screen-${screens.incrementAndGet()}")
+                )
+            })
             setField(blocker, "sessionRepository", repository)
             setField(blocker, "enforcement", AppRuleEnforcement(repository))
             setField(blocker, "setupReady", true)
@@ -276,7 +286,7 @@ class AppRuleBlockerRestRuleTest {
         }
 
         fun awaitApproval(packageName: String): Intent {
-            await("guardian approval for $packageName") { approval.get() != null }
+            await("cover for $packageName") { approval.get() != null }
             return checkNotNull(approval.get()).also {
                 assertEquals(packageName, it.getStringExtra(GuardianApprovalActivity.EXTRA_PACKAGE))
             }

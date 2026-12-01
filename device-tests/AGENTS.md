@@ -63,6 +63,14 @@ An existing blocking activity (`GuardianApprovalActivity` or `WarningActivity`) 
 - When verifying re-interception (e.g. after service recovery or rule re-evaluation), bring the target app back with `am start` (do NOT `force-stop`).
 - Confirm that the active service genuinely intercepts the foreground transition and displays a fresh blocking screen.
 
+> App rule denials cover the app with the block overlay (`TYPE_ACCESSIBILITY_OVERLAY`, no task), send Home, and open `GuardianApprovalActivity` after a fixed 300ms delay (overlay ticket 13). The denied app is already in the background when the guardian screen is in front, and a Home sent by BACK or by the harness before the launch is not part of the flow.
+>
+> - Wait for a denial with `Wait-ForDenialFlow -TargetPackage $pkg -SinceMs $sinceMs`. Take `$sinceMs = Get-TestDeviceEpochTimeMs` right before the launch. It needs the order target START, Home START, guardian START in `logcat` (`Get-DenialFlowSummary`) and guardian focus, so a guardian screen left over from an earlier step cannot pass. Do not use a fixed `Start-Sleep` plus one `Assert-WindowFocus`.
+> - Never assert that the denied app is in front after a denial. After an approval (`GuardianApprovalOfferLaunchWorkflow`) the app is started again, so waiting for the target focus there is still right.
+> - Block overlay windows are counted with `Get-TestDeviceBlockOverlayCount` (any accessibility overlay counts; the debug device prints `ty=ACCESSIBILITY_OVERLAY`, the test device prints `ty=2032`).
+> - The two overlay scenarios are `test-device-overlay-repeat-denial.ps1` (repeated launches go Home, one guardian screen per flow, the app does not come back, no reopen after BACK) and `test-device-overlay-approval-return.ps1` (extra time approval returns to the app with no overlay, no new Home or guardian screen).
+> - The scripts that used to assume the denied app stays in front (`test-device-apprules`, `-guardian-*`, `-limit-exhaustion`, `-timerange-interception`, `-deep-sleep`, `-service-recovery`, `-rollover-guardian-extra-time`, `-main-app-extra-time`, `-contributor-flow`) now use `Wait-ForDenialFlow`. They were changed offline and still need a run on the test device. A step that sends Home and relaunches right away races the 300ms timer, so those steps wait 1 second after Home.
+
 ### 3. Time-based scheduling & minute rollover drift
 Scheduling future time boundaries (time ranges, wake scheduler alarms, bedtime rules) requires a 5 to 10 second execution margin for ADB rule injection and app launch. If device clock seconds are near the boundary ($\ge 45$s), setup will bleed into the target minute.
 ```powershell

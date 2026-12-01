@@ -94,6 +94,8 @@ try {
     }
 
     Write-Step "5. Safely waiting until scheduled time arrives (minute ${startMinute}:00)..."
+    # Taken before the wait: the denial flow can finish within the minute rollover.
+    $timeRangeSinceMs = Get-TestDeviceEpochTimeMs
     Wait-DeviceMinute -TargetMinute $startMinute
 
     Write-Step "6. Monitoring for real-time GuardianApprovalActivity interception (polling up to ${MaxPollSeconds}s)..."
@@ -108,6 +110,15 @@ try {
             $intercepted = $true
             $elapsed = [math]::Round($pollSw.Elapsed.TotalSeconds, 1)
             Write-Success "GuardianApprovalActivity successfully intercepted screen after ${elapsed}s! Focus: $lastFocus"
+
+            # The denied app must have been sent Home before the guardian screen opened.
+            $timeRangeFlow = Wait-ForDenialFlow -TargetPackage $TargetPackage -SinceMs $timeRangeSinceMs -TimeoutSeconds 5
+            if ($timeRangeFlow.Success -and $timeRangeFlow.Summary.Violations -eq 0) {
+                Write-Success "Denial flow verified: Home, then GuardianApprovalActivity (gap $($timeRangeFlow.Summary.HomeToGuardianGapsMs -join ',') ms)."
+            } else {
+                Write-Fail "Denial flow not observed after the time range began (flows=$($timeRangeFlow.Summary.Flows), violations=$($timeRangeFlow.Summary.Violations))."
+                $passedAll = $false
+            }
             break
         }
         Start-Sleep -Milliseconds 500

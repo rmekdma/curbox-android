@@ -1,5 +1,6 @@
 package neth.iecal.curbox.ui.widgets
 
+import neth.iecal.curbox.utils.AppLog
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -48,7 +49,7 @@ class ScreentimeWidgetProvider : AppWidgetProvider() {
         try {
             when (intent.action) {
                 ACTION_WIDGET_REFRESH -> handleRefresh(context, intent)
-                else -> Log.d(TAG, "Received unhandled action: ${intent.action}")
+                else -> AppLog.d(TAG, "Received unhandled action: ${intent.action}")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error handling widget receive", e)

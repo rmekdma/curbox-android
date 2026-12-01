@@ -59,6 +59,7 @@ android {
         versionName = "v4.3.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resValue("string", "app_name", "Curbox")
+        resValue("string", "app_blocker_service_label", "Curbox App Blocker")
 
         // Full includes all blocker features.
         buildConfigField("Boolean", "SUPPORTS_UI_HIDER", "true")
@@ -113,6 +114,7 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             resValue("string", "app_name", "Debug Curbox")
+            resValue("string", "app_blocker_service_label", "Debug Curbox App Blocker")
         }
     }
     compileOptions {

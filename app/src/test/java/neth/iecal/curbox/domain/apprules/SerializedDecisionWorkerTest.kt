@@ -2065,6 +2065,275 @@ class SerializedDecisionWorkerTest {
         }
     }
 
+    @Test
+    fun blockOverlayStaysOverDeniedAppThroughLauncherEvidenceThenLiftsWhenTheAppLeavesTheWindowList() {
+        val launcher = "com.android.launcher3"
+        val outcomes = RecordingOutcomeSink()
+        val worker = worker(
+            repository = RecordingRepository(),
+            sink = outcomes,
+            acceptedRuntime = AcceptedRuleRuntimeSnapshot(
+                runtime = runtime(allowedMinutes = 0L).copy(
+                    evidencePolicy = ForegroundEvidencePolicySnapshot(setOf(launcher))
+                ),
+                runtimeRevision = RuntimeRevision(1L)
+            )
+        )
+        val covered = linkedSetOf<String>()
+        val coordinator = BlockOverlayCoordinator(
+            windows = object : BlockOverlayWindows {
+                override fun show(packageName: String) { covered += packageName }
+                override fun hide(packageName: String) { covered -= packageName }
+            },
+            scheduleCheck = {},
+            onError = { throw it },
+            sendHome = {},
+            scheduleOpen = {},
+            openGuardianScreen = {},
+            canOpenNow = { true }
+        )
+        try {
+            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            assertTrue(outcomes.awaitCount(1))
+            coordinator.onObservation(
+                outcomes.enforcementOutcomes.last().overlayVerdicts(),
+                outcomes.enforcementOutcomes.last().windowView,
+                nowMs = 1_000L
+            )
+            assertEquals(setOf(TARGET_PACKAGE), covered)
+
+            // Home: the launcher is the active root, the denied app's window is gone. The
+            // evidence module defers this, so there is no package decision at all.
+            worker.submit(launcherRequest(2L, launcher, windows = setOf(launcher), capturedAtMs = 2_000L))
+            assertTrue(outcomes.awaitCount(2))
+            val home = outcomes.enforcementOutcomes.last()
+            assertTrue("launcher evidence yields no package verdict", home.packageDecisions.isEmpty())
+            coordinator.onObservation(home.overlayVerdicts(), home.windowView, nowMs = 2_000L)
+            coordinator.onCheck(nowMs = 2_000L + BlockOverlayCoordinator.LIFT_GRACE_MS)
+            assertEquals(emptySet<String>(), covered)
+        } finally {
+            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+        }
+    }
+
+    @Test
+    fun blockOverlayStaysWhenKeyboardIsActiveRootAndDeniedWindowIsStillListed() {
+        val keyboard = "com.google.android.inputmethod.latin"
+        val outcomes = RecordingOutcomeSink()
+        val worker = worker(
+            repository = RecordingRepository(),
+            sink = outcomes,
+            acceptedRuntime = AcceptedRuleRuntimeSnapshot(
+                runtime = runtime(allowedMinutes = 0L).copy(
+                    evidencePolicy = ForegroundEvidencePolicySnapshot(setOf(keyboard))
+                ),
+                runtimeRevision = RuntimeRevision(1L)
+            )
+        )
+        val covered = linkedSetOf<String>()
+        val coordinator = BlockOverlayCoordinator(
+            windows = object : BlockOverlayWindows {
+                override fun show(packageName: String) { covered += packageName }
+                override fun hide(packageName: String) { covered -= packageName }
+            },
+            scheduleCheck = {},
+            onError = { throw it },
+            sendHome = {},
+            scheduleOpen = {},
+            openGuardianScreen = {},
+            canOpenNow = { true }
+        )
+        try {
+            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            assertTrue(outcomes.awaitCount(1))
+            val first = outcomes.enforcementOutcomes.last()
+            coordinator.onObservation(first.overlayVerdicts(), first.windowView, nowMs = 1_000L)
+
+            // The keyboard opens over the denied app: it is the active root, but the app's own
+            // window is still listed.
+            worker.submit(
+                launcherRequest(2L, keyboard, windows = setOf(keyboard, TARGET_PACKAGE), capturedAtMs = 2_000L)
+            )
+            assertTrue(outcomes.awaitCount(2))
+            val withKeyboard = outcomes.enforcementOutcomes.last()
+            coordinator.onObservation(withKeyboard.overlayVerdicts(), withKeyboard.windowView, nowMs = 2_000L)
+            coordinator.onCheck(nowMs = 60_000L)
+
+            assertEquals(setOf(TARGET_PACKAGE), covered)
+        } finally {
+            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+        }
+    }
+
+    @Test
+    fun appRelaunchedAfterEachKindOfApprovalIsNeverCoveredWhenNothingElseDeniesIt() {
+        for (approval in approvalsUnderTest()) {
+            for (homeFirst in listOf(true, false)) {
+                val covered = relaunchAfterApproval(approval, nightAllowedMinutes = 1_440L, homeFirst = homeFirst)
+                assertEquals(
+                    "${approval.name} homeFirst=$homeFirst must leave the relaunched app uncovered",
+                    emptySet<String>(),
+                    covered
+                )
+            }
+        }
+    }
+
+    @Test
+    fun appRelaunchedAfterEachKindOfApprovalIsCoveredAgainWhileAnotherRuleStillDeniesIt() {
+        for (approval in approvalsUnderTest()) {
+            for (homeFirst in listOf(true, false)) {
+                val covered = relaunchAfterApproval(approval, nightAllowedMinutes = 0L, homeFirst = homeFirst)
+                assertEquals(
+                    "${approval.name} homeFirst=$homeFirst must cover the app another rule still denies",
+                    setOf(TARGET_PACKAGE),
+                    covered
+                )
+            }
+        }
+    }
+
+    @Test
+    fun appRelaunchedWithoutAnyApprovalStaysCovered() {
+        val covered = relaunchAfterApproval(approval = null, nightAllowedMinutes = 1_440L, homeFirst = true)
+        assertEquals(setOf(TARGET_PACKAGE), covered)
+    }
+
+    private class ApprovalUnderTest(val name: String, val receipt: GuardianApprovalWorkReceipt)
+
+    private val approvalCapturedAtMs: Long = ZonedDateTime.now(ZoneId.systemDefault())
+        .withHour(10).withMinute(30).withSecond(0).withNano(0).toInstant().toEpochMilli()
+
+    private fun approvalsUnderTest(): List<ApprovalUnderTest> {
+        val useDayId = ConfigurableUseDayCalculator().idAt(approvalCapturedAtMs)
+        fun grant(origin: GuardianApprovalGrantOrigin) = GuardianApprovalWorkReceipt.Grant(
+            GuardianApprovalGrantReceipt(
+                ruleId = "usage",
+                useDayId = useDayId,
+                grantedAtMs = approvalCapturedAtMs - 1_000L,
+                grantedMillis = 15 * 60_000L
+            ),
+            origin,
+            0L
+        )
+        return listOf(
+            ApprovalUnderTest("extra time", grant(GuardianApprovalGrantOrigin.DIRECT)),
+            ApprovalUnderTest("accumulated time", grant(GuardianApprovalGrantOrigin.ACCUMULATED_POOL)),
+            ApprovalUnderTest(
+                "limit skip",
+                GuardianApprovalWorkReceipt.RuleSkip(
+                    ruleId = "usage",
+                    useDayId = useDayId,
+                    skipFromMs = approvalCapturedAtMs - 1_000L,
+                    skipUntilMs = approvalCapturedAtMs + 15 * 60_000L,
+                    useDayGenerationStartedAtMs = 0L
+                )
+            )
+        )
+    }
+
+    /**
+     * Plays the child's path through the real worker and overlay: the app is denied and covered,
+     * the guardian approves (the new runtime is published), and the app is launched again. The
+     * guardian screen only launches the app after the service reports the approval as effective,
+     * so the relaunch observation is evaluated with the new runtime. Returns what is covered
+     * after that observation. [homeFirst] is the normal path (Home was sent and the cover
+     * lifted); false is the fastest path where the cover is still up when the app returns.
+     */
+    private fun relaunchAfterApproval(
+        approval: ApprovalUnderTest?,
+        nightAllowedMinutes: Long,
+        homeFirst: Boolean
+    ): Set<String> {
+        val launcher = "com.android.launcher3"
+        val useDayId = ConfigurableUseDayCalculator().idAt(approvalCapturedAtMs)
+        val before = approvalRuntime(RuntimeRevision(1L), useDayId, null, nightAllowedMinutes = nightAllowedMinutes)
+        val outcomes = RecordingOutcomeSink()
+        val worker = worker(
+            repository = RecordingRepository(),
+            sink = outcomes,
+            acceptedRuntime = before.copy(
+                runtime = before.runtime.copy(evidencePolicy = ForegroundEvidencePolicySnapshot(setOf(launcher)))
+            )
+        )
+        val covered = linkedSetOf<String>()
+        val coordinator = BlockOverlayCoordinator(
+            windows = object : BlockOverlayWindows {
+                override fun show(packageName: String) { covered += packageName }
+                override fun hide(packageName: String) { covered -= packageName }
+            },
+            scheduleCheck = {},
+            onError = { throw it },
+            sendHome = {},
+            scheduleOpen = {},
+            openGuardianScreen = {},
+            canOpenNow = { true }
+        )
+        fun observe(nowMs: Long) {
+            val outcome = outcomes.enforcementOutcomes.last()
+            coordinator.onObservation(outcome.overlayVerdicts(), outcome.windowView, nowMs)
+        }
+        try {
+            val t0 = approvalCapturedAtMs
+            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = t0))
+            assertTrue(outcomes.awaitCount(1))
+            observe(t0)
+            assertEquals("the unapproved app must be covered first", setOf(TARGET_PACKAGE), covered)
+            var count = 1
+            if (homeFirst) {
+                worker.submit(launcherRequest(2L, launcher, setOf(launcher), t0 + 1_000L))
+                assertTrue(outcomes.awaitCount(++count))
+                observe(t0 + 1_000L)
+                coordinator.onCheck(t0 + 1_000L + BlockOverlayCoordinator.LIFT_GRACE_MS)
+                assertEquals("the cover lifts once the app is gone", emptySet<String>(), covered)
+            }
+            val publication = approval?.let {
+                RuntimePublication(
+                    runtimeRevision = RuntimeRevision(2L),
+                    candidateRuntime = approvalRuntime(
+                        RuntimeRevision(2L), useDayId, it.receipt, nightAllowedMinutes = nightAllowedMinutes
+                    ).runtime.copy(evidencePolicy = ForegroundEvidencePolicySnapshot(setOf(launcher)))
+                )
+            }
+            worker.submit(request(3L, 1L, TARGET_PACKAGE, capturedAtMs = t0 + 60_000L, runtimePublication = publication))
+            assertTrue(outcomes.awaitCount(++count))
+            observe(t0 + 60_000L)
+            return covered.toSet()
+        } finally {
+            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+        }
+    }
+
+    private fun launcherRequest(
+        sourceOrder: Long,
+        activeRoot: String,
+        windows: Set<String>,
+        capturedAtMs: Long
+    ): DecisionRequest = DecisionRequest(
+        sourceOrderIdentity = SourceOrderIdentity(sourceOrder),
+        lifecycleGeneration = LifecycleGeneration(1L),
+        reason = ObservationKind.REAL_EVENT,
+        observation = ForegroundFacts(
+            capturedAtWallMs = capturedAtMs,
+            capturedAtElapsedMs = capturedAtMs,
+            signal = SignalFact(
+                kind = ObservationKind.REAL_EVENT,
+                eventPackage = activeRoot,
+                eventWallMs = capturedAtMs,
+                eventElapsedMs = capturedAtMs
+            ),
+            activeRoot = ActiveRootFact(
+                packageName = activeRoot,
+                readState = ForegroundReadState.AVAILABLE
+            ),
+            applicationWindows = ApplicationWindowsFact(
+                packages = windows,
+                readState = ForegroundReadState.AVAILABLE
+            ),
+            displayState = DisplayState.UNLOCKED
+        )
+    )
+
     private fun worker(
         repository: RecordingRepository,
         sink: DecisionOutcomeSink,

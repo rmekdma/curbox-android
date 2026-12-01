@@ -44,25 +44,13 @@ if (-not (Test-Path $tmpDir)) {
 $backupFile = Join-Path $tmpDir "settings_backup.json"
 $passedAll = $true
 
-function Assert-TargetBlocked([int]$TimeoutSeconds = 10) {
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $lastFocus = ""
-    while ($sw.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
-        $focusCheck = Assert-WindowFocus -ExpectedActivity "GuardianApprovalActivity|WarningActivity" -PassThru
-        $lastFocus = $focusCheck.RawFocus
-        if ($focusCheck.Success) {
-            return @{
-                Blocked = $true
-                Focus = $lastFocus
-                ElapsedSeconds = [math]::Round($sw.Elapsed.TotalSeconds, 1)
-            }
-        }
-        Start-Sleep -Milliseconds 500
-    }
+# Pass SinceMs taken before the launch so a guardian screen from an earlier step cannot pass.
+function Assert-TargetBlocked([long]$SinceMs, [int]$TimeoutSeconds = 10) {
+    $flow = Wait-ForDenialFlow -TargetPackage $TargetPackage -SinceMs $SinceMs -TimeoutSeconds $TimeoutSeconds
     return @{
-        Blocked = $false
-        Focus = $lastFocus
-        ElapsedSeconds = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+        Blocked = $flow.Success
+        Focus = "$($flow.Focus.RawFocus) (flows=$($flow.Summary.Flows), violations=$($flow.Summary.Violations))"
+        ElapsedSeconds = $flow.ElapsedSeconds
     }
 }
 
@@ -114,9 +102,10 @@ try {
     Write-Step "3. Launching Target App ($TargetPackage) and verifying initial blocking..."
     adb shell "am force-stop $TargetPackage" | Out-Null
     Start-Sleep -Milliseconds 500
+    $initialSinceMs = Get-TestDeviceEpochTimeMs
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
 
-    $initialCheck = Assert-TargetBlocked -TimeoutSeconds 10
+    $initialCheck = Assert-TargetBlocked -SinceMs $initialSinceMs -TimeoutSeconds 10
     if ($initialCheck.Blocked) {
         Write-Success "Initial blocking screen verified on top after $($initialCheck.ElapsedSeconds)s! Focus: $($initialCheck.Focus)"
     } else {
@@ -193,9 +182,10 @@ try {
 
     Write-Step "7. Bringing Target App back to foreground and verifying immediate re-blocking..."
     # Do NOT force-stop: bring existing background task back to foreground
+    $reblockSinceMs = Get-TestDeviceEpochTimeMs
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
 
-    $reblockCheck = Assert-TargetBlocked -TimeoutSeconds 8
+    $reblockCheck = Assert-TargetBlocked -SinceMs $reblockSinceMs -TimeoutSeconds 8
     if ($reblockCheck.Blocked) {
         Write-Success "Immediate re-blocking confirmed after $($reblockCheck.ElapsedSeconds)s! Focus: $($reblockCheck.Focus)"
         Write-Success "Target app is completely covered; no screen leak detected."

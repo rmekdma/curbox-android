@@ -6,13 +6,9 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
-import neth.iecal.curbox.R
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.RoomUsageResetRepository
 import neth.iecal.curbox.data.models.AppRule
-import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.ForegroundSession
 import neth.iecal.curbox.domain.apprules.AppRuleEnforcement
@@ -22,18 +18,16 @@ import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
-import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.lang.reflect.Type
 import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(AndroidJUnit4::class)
 class AppRuleBlockerCoherentOutcomeTest {
     @Test
-    fun guardianDenialUsesRuleDetailsFromTheEnforcementSnapshot() {
+    fun enforcementOutcomeUsesRuleDetailsFromTheEvaluatedSnapshot() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val service = RecordingService().also {
             it.attach(context)
@@ -58,6 +52,7 @@ class AppRuleBlockerCoherentOutcomeTest {
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
+        val overlay = installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -99,29 +94,8 @@ class AppRuleBlockerCoherentOutcomeTest {
             assertEquals("Enforced rule name", packageDecision.denyingRuleNames[RULE_ID])
             assertEquals(RULE_ID, evaluatedDenial.ruleId)
 
-            assertTrue("the blocker must launch the guardian", awaitCondition {
-                service.startedActivities.any {
-                    it.component?.className == GuardianApprovalActivity::class.java.name
-                }
-            })
-            val intent = service.startedActivities.last {
-                it.component?.className == GuardianApprovalActivity::class.java.name
-            }
-            val denial = Gson().fromJson<List<AppRuleGuardianDenial>>(
-                intent.getStringExtra(GuardianApprovalActivity.EXTRA_DENIALS),
-                DENIAL_LIST_TYPE
-            ).single()
-
-            assertEquals("Enforced rule name", denial.ruleName)
-            assertEquals(packageDecision.denyingRuleNames[RULE_ID], denial.ruleName)
-            assertEquals(evaluatedDenial.ruleId, denial.ruleId)
-            val expectedReason = service.getString(
-                R.string.app_rules_warning_status_no_condition,
-                evaluatedDenial.earnedAllowanceMillis / 60_000L,
-                evaluatedDenial.directAllowanceMillis / 60_000L,
-                (evaluatedDenial.remainingMillis / 60_000L).coerceAtLeast(0L)
-            )
-            assertEquals(expectedReason, denial.reason)
+            assertTrue("the denied app must be covered", awaitCondition { overlay.isCovered(TARGET_PACKAGE) })
+            assertTrue("a denial must not launch the guardian screen", service.startedActivities.isEmpty())
         } finally {
             blocker.onDestroy()
         }
@@ -192,6 +166,5 @@ class AppRuleBlockerCoherentOutcomeTest {
     private companion object {
         const val TARGET_PACKAGE = "com.example.coherent"
         const val RULE_ID = "denial"
-        val DENIAL_LIST_TYPE: Type = object : TypeToken<List<AppRuleGuardianDenial>>() {}.type
     }
 }

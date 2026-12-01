@@ -1,6 +1,10 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.utils.AppLog
 import neth.iecal.curbox.domain.apprules.AtomicRestCycleStore
+import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
+import neth.iecal.curbox.domain.apprules.overlayVerdicts
+import neth.iecal.curbox.ui.overlay.BlockOverlayWindowManager
 
 import android.app.AlarmManager
 import android.app.KeyguardManager
@@ -9,12 +13,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import com.google.gson.Gson
@@ -54,7 +60,6 @@ import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.AppRuleEvaluation
 import neth.iecal.curbox.domain.apprules.AppRuleEnforcement
 import neth.iecal.curbox.domain.apprules.AppRuleMembershipResolver
-import neth.iecal.curbox.domain.apprules.AppRuleReevaluationGate
 import neth.iecal.curbox.domain.apprules.AppRulesEvaluation
 import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
@@ -71,6 +76,7 @@ import neth.iecal.curbox.domain.apprules.ApplicationWindowsFreshness
 import neth.iecal.curbox.domain.apprules.ApplicationWindowsFact
 import neth.iecal.curbox.domain.apprules.AtomicConnectionScopedSourceOrderSequencer
 import neth.iecal.curbox.domain.apprules.DisplayState
+import neth.iecal.curbox.domain.apprules.PublicationStatus
 import neth.iecal.curbox.domain.apprules.ForegroundEvidenceModule
 import neth.iecal.curbox.domain.apprules.ForegroundEvidenceOutcome
 import neth.iecal.curbox.domain.apprules.ForegroundEvidencePolicySnapshot
@@ -112,6 +118,7 @@ import neth.iecal.curbox.domain.apprules.LiveRuleNotificationModel
 import neth.iecal.curbox.domain.apprules.LiveRuleNotificationStateCalculator
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
+import neth.iecal.curbox.ui.activity.GuardianApprovalTextFormatter
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.UseDayResetTime
 import neth.iecal.curbox.utils.UsageResetManager
@@ -271,12 +278,29 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
         return h
     }
+    /** Main thread only. Created in [setup] and cleared in [destroyInternal]. */
+    private var blockOverlay: BlockOverlayCoordinator? = null
+    /** Denial rows of each covered app. The guardian screen opens with them after Home. */
+    private val overlayDenials = java.util.concurrent.ConcurrentHashMap<String, List<AppRuleGuardianDenial>>()
+    private val blockOverlayCheck = Runnable {
+        try {
+            blockOverlay?.onCheck(observationElapsedRealtimeMs())
+        } catch (error: Throwable) {
+            logNonFatal(error)
+        }
+    }
+    private val blockOverlayOpenDelay = Runnable {
+        try {
+            blockOverlay?.onOpenDelayElapsed()
+        } catch (error: Throwable) {
+            logNonFatal(error)
+        }
+    }
     private val pluginSettlementWake = Channel<Unit>(Channel.CONFLATED)
     private var pluginSettlementJob: Job? = null
     private var settingsJob: kotlinx.coroutines.Job? = null
     private var notificationTickJob: kotlinx.coroutines.Job? = null
     private var liveNotificationJob: kotlinx.coroutines.Job? = null
-    private var lastShownAt = 0L
     private val guardianApprovalCoordinator = GuardianApprovalCoordinator()
     @Volatile private var guardianConfirmationTimeoutJob: Job? = null
     @Volatile private var guardianConfirmationDeadlineElapsedRealtimeMs = 0L
@@ -321,7 +345,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                         )
                     )
                 }.onSuccess {
-                    Log.i(
+                    AppLog.i(
                         GUARDIAN_APPROVAL_TEST_LOG_TAG,
                         "test_live_screen_started screen=$screenRequestId package=$targetPackage"
                     )
@@ -342,7 +366,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                         id = gateId,
                         acknowledgementPackage = acknowledgementPackage
                     )
-                    Log.i(
+                    AppLog.i(
                         GUARDIAN_APPROVAL_TEST_LOG_TAG,
                         "service_gate_armed id=$gateId accepted=$armed pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this@AppRuleBlocker)}"
                     )
@@ -356,7 +380,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE -> {
                     val gate = GuardianApprovalEvaluationTestGates.release(gateId) ?: return
                     gate.released.complete(Unit)
-                    Log.i(
+                    AppLog.i(
                         GUARDIAN_APPROVAL_TEST_LOG_TAG,
                         "service_gate_released id=$gateId accepted=true consumed=${gate.consumed} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this@AppRuleBlocker)}"
                     )
@@ -386,7 +410,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         statisticsTrackingEnabled = true,
         hasActiveTimeBasedRules = true
     )
-    private val reevaluationGate = AppRuleReevaluationGate()
     @Volatile private var lastPostedNotificationModel: LiveRuleNotificationModel? = null
     private data class PendingNotificationPublication(
         val token: Long,
@@ -394,7 +417,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     )
     private val notificationPublicationSequence = AtomicLong(0L)
     private var pendingNotificationPublication: PendingNotificationPublication? = null
-    @Volatile private var activeGuardianPackage: String? = null
     @Volatile private var currentForegroundPackage: String? = null
     @Volatile private var lastNonessentialForegroundPackage: String? = null
     @Volatile private var currentForegroundEvidenceAtElapsedMs = 0L
@@ -566,8 +588,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     internal var usageResetBroadcastObserver: ((Intent) -> Unit)? = null
     /** Deterministic seam after the final completion recheck and before Context.sendBroadcast. */
     internal var usageResetBeforeFrameworkCallObserver: ((Intent) -> Unit)? = null
-    /** Deterministic seam after warning validation and before Activity.startActivity. */
-    internal var warningBeforeFrameworkCallObserver: ((String) -> Unit)? = null
     /** Deterministic seam immediately before scheduler Handler/alarm publication. */
     internal var recheckBeforeFrameworkPostObserver: ((String) -> Unit)? = null
     /** Deterministic seam immediately before AlarmManager publication. */
@@ -653,9 +673,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
         guardianConfirmationTimeoutJob?.cancel()
         guardianConfirmationTimeoutJob = null
-        activeGuardianPackage = null
         pendingSchedulerWakeGeneration = null
-        lastShownAt = 0L
         this.service = service
         if (wakeScheduler == null || isDefaultWakeScheduler) {
             isDefaultWakeScheduler = true
@@ -667,6 +685,36 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             )
         }
         crashLogger = CrashLogger(service)
+        clearBlockOverlay()
+        blockOverlay = try {
+            BlockOverlayCoordinator(
+                windows = BlockOverlayWindowManager(
+                    service,
+                    ::overlayBoundsFor,
+                    ::overlayReasonFor,
+                    // A later cover must not show an old reason.
+                    onHidden = { packageName -> overlayDenials.remove(packageName) }
+                ),
+                scheduleCheck = { delayMs ->
+                    getHandler().removeCallbacks(blockOverlayCheck)
+                    getHandler().postDelayed(blockOverlayCheck, delayMs)
+                },
+                onError = ::logNonFatal,
+                sendHome = { service.pressHome() },
+                scheduleOpen = { delayMs ->
+                    getHandler().removeCallbacks(blockOverlayOpenDelay)
+                    getHandler().postDelayed(blockOverlayOpenDelay, delayMs)
+                },
+                openGuardianScreen = ::openGuardianScreenFromOverlay,
+                // Unknown state (null) allows the start, as before.
+                canOpenNow = {
+                    isScreenInteractive() != false && isDeviceKeyguardLocked() != true
+                }
+            )
+        } catch (error: Throwable) {
+            logNonFatal(error)
+            null
+        }
         foregroundEvidenceModule = ForegroundEvidenceModule()
         sourceOrderSequencer = AtomicConnectionScopedSourceOrderSequencer()
         foregroundObservationSource = AndroidForegroundObservationSource(
@@ -933,7 +981,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                         decisionOutcomeSinkObserver?.invoke(outcome)
                         when (outcome) {
                             is DecisionOutcome.EnforcementOutcome -> {
-                                publishDecisionOutcome(outcome, workerInstanceToken)
+                                applyBlockOverlay(outcome, workerInstanceToken)
                             }
                             is DecisionOutcome.EvaluationReady -> {
                                 observeWorkerEvaluation(
@@ -1120,86 +1168,113 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         )
     }
 
-    private fun publishDecisionOutcome(
+    /**
+     * Takes DEFERRED outcomes on purpose. Launcher, Curbox and keyguard observations are DEFERRED
+     * with no package decision, and they are exactly the ones that lift the cover.
+     */
+    private fun applyBlockOverlay(
         outcome: DecisionOutcome.EnforcementOutcome,
         workerInstanceToken: AppRuleWorkerInstanceToken
     ) {
-        val permit = synchronized(runtimeLock) {
-            reserveExternalEffectLocked {
-                isCurrentWorkerOutcomeLocked(outcome, workerInstanceToken)
+        try {
+            if (!isCurrentWorkerOutcome(outcome, workerInstanceToken)) return
+            val verdicts = outcome.overlayVerdicts()
+            // Built on its own guard: a failure here may cost the guardian screen its payload, never the cover.
+            val denials = try {
+                outcome.packageDecisions
+                    .filter { !it.isAllowed }
+                    .associate { it.packageName to guardianDenialRows(it.evaluation, it.denyingRuleNames) }
+            } catch (error: Throwable) {
+                logNonFatal(error)
+                emptyMap()
             }
-        } ?: return
-        if (!startExternalEffect(permit) {
-            isCurrentWorkerOutcomeLocked(outcome, workerInstanceToken)
-        }) return
-        val posted = try {
-            handlerBeforeFrameworkPostObserver?.invoke()
-            if (!beginExternalEffectCall(permit) {
-                    isCurrentWorkerOutcomeLocked(outcome, workerInstanceToken)
-                }
-            ) return
             getHandler().post {
-                if (!enterPostedEffect(permit)) return@post
                 try {
-                    if (!isCurrentWorkerOutcome(outcome, workerInstanceToken)) return@post
-                    val denied = outcome.packageDecisions.firstOrNull { !it.isAllowed }
-                    if (denied == null) {
-                        synchronized(runtimeLock) {
-                            outcome.packageDecisions.firstOrNull()?.packageName?.let { packageName ->
-                                if (activeGuardianPackage == packageName) {
-                                    activeGuardianPackage = null
-                                }
-                            }
-                        }
+                    if (!isCurrentWorkerOutcome(outcome, workerInstanceToken)) {
                         return@post
                     }
-                    val now = observationWallClockMs()
-                    val bypassThrottle = reevaluationGate.consumeIfApplicable(
-                        denied.evaluation.evaluations.isNotEmpty()
+                    verdicts.keys.forEach { overlayDenials.remove(it) }
+                    overlayDenials += denials
+                    blockOverlay?.onObservation(
+                        verdicts,
+                        outcome.windowView,
+                        observationElapsedRealtimeMs()
                     )
-                    if (bypassThrottle || now - lastShownAt >= 1_000L) {
-                        showWarning(
-                            packageName = denied.packageName,
-                            evaluation = denied.evaluation,
-                            denialRuleNames = denied.denyingRuleNames,
-                            generation = recheckGeneration.get(),
-                            expectedLifecycleGeneration = outcome.lifecycleGeneration,
-                            workerInstanceToken = workerInstanceToken
-                        )
-                    }
-                } finally {
-                    finishExternalEffect(permit)
+                } catch (error: Throwable) {
+                    logNonFatal(error)
                 }
             }
         } catch (error: CancellationException) {
-            finishExternalEffect(permit)
             throw error
         } catch (error: Throwable) {
             logNonFatal(error)
-            finishExternalEffect(permit)
-            return
-        }
-        armPostedEffect(permit, posted) {
-            isCurrentWorkerOutcomeLocked(outcome, workerInstanceToken)
         }
     }
 
+    /**
+     * Runs after the overlay has sent Home. The only place that opens the guardian screen for a
+     * denial. It does not reserve a coordinator owner: the Activity reports OPENED itself, and a
+     * screen that never opens must not block the next denial.
+     */
+    private fun openGuardianScreenFromOverlay(packageName: String) {
+        val denials = overlayDenials[packageName]?.takeIf { it.isNotEmpty() }
+        if (denials == null) {
+            // The app stays denied without a guardian screen, so make that visible.
+            logNonFatal(IllegalStateException("No denial rows to open the guardian screen for $packageName"))
+            return
+        }
+        service.startActivity(createGuardianApprovalIntent(service, packageName, denials))
+    }
+
+    /**
+     * Text for the cover, from the same denial snapshot the guardian screen opens with. A
+     * formatting failure is logged and the cover shows without text.
+     */
+    private fun overlayReasonFor(packageName: String): CharSequence? = try {
+        overlayDenials[packageName]?.takeIf { it.isNotEmpty() }
+            ?.let { GuardianApprovalTextFormatter.formatDenials(service, it, includeStatus = false) }
+    } catch (error: Throwable) {
+        logNonFatal(error)
+        null
+    }
+
+    private fun clearBlockOverlay() {
+        overlayDenials.clear()
+        try {
+            handlerInstance?.removeCallbacks(blockOverlayCheck)
+            handlerInstance?.removeCallbacks(blockOverlayOpenDelay)
+            blockOverlay?.clear()
+        } catch (error: Throwable) {
+            logNonFatal(error)
+        }
+    }
+
+    /**
+     * Bounds of the denied app's own window, or null to cover the whole screen. Only a split
+     * screen needs bounds; a lone app window fills the display.
+     */
+    private fun overlayBoundsFor(packageName: String): Rect? {
+        val applicationWindows = service.windows
+            ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .orEmpty()
+        if (applicationWindows.size <= 1) return null
+        val window = applicationWindows.firstOrNull { packageNameForWindow(it) == packageName }
+            ?: return null
+        return Rect().also { window.getBoundsInScreen(it) }
+    }
+
+    /** DEFERRED outcomes count too: they carry the launcher, Curbox and keyguard observations. */
     private fun isCurrentWorkerOutcome(
         outcome: DecisionOutcome.EnforcementOutcome,
         workerInstanceToken: AppRuleWorkerInstanceToken
     ): Boolean = synchronized(runtimeLock) {
-        isCurrentWorkerOutcomeLocked(outcome, workerInstanceToken)
-    }
-
-    private fun isCurrentWorkerOutcomeLocked(
-        outcome: DecisionOutcome.EnforcementOutcome,
-        workerInstanceToken: AppRuleWorkerInstanceToken
-    ): Boolean =
         isReadyForChecks() &&
             outcome.lifecycleGeneration == currentLifecycleGeneration() &&
             workerInstanceMatchesLocked(workerInstanceToken) &&
             outcome.acceptedRuntimeRevision == latestRuntimeRevision &&
-            outcome.publicationStatus == neth.iecal.curbox.domain.apprules.PublicationStatus.PUBLISHED
+            (outcome.publicationStatus == PublicationStatus.PUBLISHED ||
+                outcome.publicationStatus == PublicationStatus.DEFERRED)
+    }
 
     private fun observeWorkerEvaluation(
         workerInstanceToken: AppRuleWorkerInstanceToken,
@@ -1810,119 +1885,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
     }
 
-    private fun showWarning(
-        packageName: String,
-        evaluation: neth.iecal.curbox.domain.apprules.AppRulesEvaluation,
-        denialRuleNames: Map<String, String>,
-        generation: Long,
-        expectedLifecycleGeneration: LifecycleGeneration,
-        workerInstanceToken: AppRuleWorkerInstanceToken? = null
-    ) {
-        if (!isCurrentLifecycle(expectedLifecycleGeneration) ||
-            recheckGeneration.get() != generation
-        ) return
-        val screenRequestId = UUID.randomUUID().toString()
-        try {
-            if (!service.isDelayOver(1_000)) return
-            val denialRows = evaluation.denyingRules.map { denial ->
-                val effectiveAllowanceMillis = denial.effectiveAllowanceMillis
-                AppRuleGuardianDenial(
-                    ruleId = denial.ruleId,
-                    ruleName = denialRuleNames[denial.ruleId] ?: denial.ruleId,
-                    reason = warningStatus(denial),
-                    conditionProgresses = denial.conditionProgresses,
-                    isAllowanceExhausted = denial.isAllowanceExhausted,
-                    usedMinutes = (denial.usedMillis / MILLIS_PER_MINUTE).coerceAtLeast(0L),
-                    totalAllowedMinutes = (effectiveAllowanceMillis / MILLIS_PER_MINUTE).coerceAtLeast(0L),
-                    earnedAllowanceEnabled = denial.earnedAllowanceEnabled
-                )
-            }
-            val permit = synchronized(runtimeLock) {
-                if (activeGuardianPackage == packageName) {
-                    null
-                } else {
-                    reserveExternalEffectLocked {
-                        isReadyForChecks() &&
-                            expectedLifecycleGeneration == currentLifecycleGeneration() &&
-                            recheckGeneration.get() == generation &&
-                            (workerInstanceToken == null ||
-                                workerInstanceMatchesLocked(workerInstanceToken)) &&
-                            activeGuardianPackage == null
-                    }?.also {
-                        guardianApprovalCoordinator.openScreen(
-                            screenRequestId = screenRequestId,
-                            packageName = packageName,
-                            lifecycleGeneration = expectedLifecycleGeneration
-                        )
-                        activeGuardianPackage = packageName
-                    }
-                }
-            } ?: return
-            if (!startExternalEffect(permit) {
-                    isReadyForChecks() &&
-                        expectedLifecycleGeneration == currentLifecycleGeneration() &&
-                        recheckGeneration.get() == generation &&
-                        (workerInstanceToken == null ||
-                            workerInstanceMatchesLocked(workerInstanceToken))
-                }
-            ) {
-                synchronized(runtimeLock) {
-                    if (activeGuardianPackage == packageName &&
-                        expectedLifecycleGeneration == currentLifecycleGeneration() &&
-                        recheckGeneration.get() == generation
-                    ) {
-                        guardianApprovalCoordinator.closeScreen(screenRequestId)
-                        activeGuardianPackage = null
-                    }
-                }
-                return
-            }
-            try {
-                warningBeforeFrameworkCallObserver?.invoke(packageName)
-                if (!beginExternalEffectCall(permit) {
-                        isReadyForChecks() &&
-                            expectedLifecycleGeneration == currentLifecycleGeneration() &&
-                            recheckGeneration.get() == generation &&
-                            (workerInstanceToken == null ||
-                                workerInstanceMatchesLocked(workerInstanceToken))
-                    }
-                ) {
-                    synchronized(runtimeLock) {
-                        guardianApprovalCoordinator.closeScreen(screenRequestId)
-                        if (activeGuardianPackage == packageName) {
-                            activeGuardianPackage = null
-                        }
-                    }
-                    return
-                }
-                service.startActivity(
-                    createGuardianApprovalIntent(
-                        service,
-                        packageName,
-                        denialRows,
-                        screenRequestId
-                    )
-                )
-                lastShownAt = observationWallClockMs()
-            } finally {
-                completeExternalEffectCall(permit)
-                finishExternalEffect(permit)
-            }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            guardianApprovalCoordinator.closeScreen(screenRequestId)
-            synchronized(runtimeLock) {
-                if (activeGuardianPackage == packageName) activeGuardianPackage = null
-            }
-            logNonFatal(error)
-        }
-    }
-
-    private fun isCurrentLifecycle(expected: LifecycleGeneration): Boolean =
-        isReadyForChecks() &&
-            expected == LifecycleGeneration(lifecycleGeneration.get().coerceAtLeast(1L))
-
     private fun currentLifecycleGeneration(): LifecycleGeneration =
         LifecycleGeneration(lifecycleGeneration.get().coerceAtLeast(1L))
 
@@ -1971,7 +1933,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             recheckGeneration.incrementAndGet()
             currentForegroundPackage = null
             lastNonessentialForegroundPackage = null
-            activeGuardianPackage = null
             guardianApprovalCoordinator.currentOwner()?.let {
                 guardianApprovalCoordinator.closeScreen(it.screenRequestId)
             }
@@ -1987,6 +1948,9 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             cancelPendingExternalEffectsLocked()
         }
         repeat(cancelledExternalEffects) { finishDrainWork() }
+        // Window removal is synchronous so no cover outlives the service.
+        clearBlockOverlay()
+        blockOverlay = null
         val workAtInvalidation = drainWorkSnapshot()
         if (deadline == null) {
             settingsJob?.cancel()
@@ -2531,15 +2495,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
     }
 
-    private fun applyGuardianLifecycleTransition(action: String, packageName: String) {
-        if (action == GuardianApprovalActivity.INTENT_ACTION_OPENED) {
-            activeGuardianPackage = packageName
-        } else if (activeGuardianPackage == packageName) {
-            activeGuardianPackage = null
-            lastShownAt = 0L
-        }
-    }
-
     private fun receiveGuardianScreenOpened(intent: Intent, packageName: String) {
         val requestId = guardianScreenRequestId(intent) ?: return
         val incomingConnectionId = guardianServiceConnectionId(intent)
@@ -2586,7 +2541,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 else -> false
             }
             if (accepted) {
-                activeGuardianPackage = packageName
                 if (replacedOwnerRequestId != null) {
                     guardianConfirmationTimeoutJob?.cancel()
                     guardianConfirmationTimeoutJob = null
@@ -2601,13 +2555,13 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         if (!registered) return
         if (BuildConfig.DEBUG) {
             replacedOwnerRequestId?.let { previousRequestId ->
-                Log.i(
+                AppLog.i(
                     GUARDIAN_APPROVAL_TEST_LOG_TAG,
                     "screen_replaced previous=$previousRequestId current=$requestId " +
                         "package=$packageName connection=$serviceConnectionId"
                 )
             }
-            Log.i(
+            AppLog.i(
                 GUARDIAN_APPROVAL_TEST_LOG_TAG,
                 "screen_registered screen=$requestId package=$packageName " +
                     "connection=$serviceConnectionId generation=${lifecycleGeneration.get()} " +
@@ -2668,14 +2622,10 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             }
             guardianApprovalCoordinator.closeScreen(requestId)
             cancelScheduledRecheck(GUARDIAN_DISMISSAL_WAKE_KEY)
-            if (activeGuardianPackage == packageName) {
-                activeGuardianPackage = null
-                lastShownAt = 0L
-            }
             guardianConfirmationTimeoutJob?.cancel()
             guardianConfirmationTimeoutJob = null
             if (BuildConfig.DEBUG) {
-                Log.i(
+                AppLog.i(
                     GUARDIAN_APPROVAL_TEST_LOG_TAG,
                     "screen_closed screen=$requestId package=$packageName reason=$closeReason"
                 )
@@ -2701,7 +2651,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     ) {
         if (!BuildConfig.DEBUG) return
         val owner = guardianApprovalCoordinator.currentOwner()
-        Log.i(
+        AppLog.i(
             GUARDIAN_APPROVAL_TEST_LOG_TAG,
             "screen_close_ignored screen=$requestId package=$packageName " +
                 "owner_screen=${owner?.screenRequestId.orEmpty()} reason=$reason"
@@ -2727,14 +2677,14 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
         val receipt = parseGuardianApprovalReceipt(intent)
         if (BuildConfig.DEBUG) {
-            Log.i(
+            AppLog.i(
                 GUARDIAN_APPROVAL_TEST_LOG_TAG,
                 "service_check_received action=${intent.action} retry=$isRetry operation=$operationId check=$checkId receipt_valid=${receipt != null} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this)}"
             )
         }
         if (receipt == null) {
             if (BuildConfig.DEBUG) {
-                Log.i(
+                AppLog.i(
                     GUARDIAN_APPROVAL_TEST_LOG_TAG,
                     "service_check_rejected operation=$operationId check=$checkId reason=invalid_receipt"
                 )
@@ -2759,11 +2709,11 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 logGuardianCheckTestRejection(operationId, checkId, "not_ready")
                 return
             }
-            if (activeGuardianPackage != packageName) {
+            if (!guardianApprovalCoordinator.isActiveFor(packageName)) {
                 logGuardianCheckTestRejection(
                     operationId,
                     checkId,
-                    "inactive_package:${activeGuardianPackage.orEmpty()}"
+                    "inactive_package:${guardianApprovalCoordinator.currentOwner()?.packageName.orEmpty()}"
                 )
                 return
             }
@@ -2813,7 +2763,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 return
             }
             if (BuildConfig.DEBUG) {
-                Log.i(
+                AppLog.i(
                     GUARDIAN_APPROVAL_TEST_LOG_TAG,
                     "service_check_accepted operation=$operationId check=$checkId " +
                         "retry=$isRetry recovery=$isRecovery connection=$serviceConnectionId " +
@@ -2885,7 +2835,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         val reopened = synchronized(runtimeLock) {
             val owner = guardianApprovalCoordinator.currentOwner() ?: return
             isReadyForChecks() &&
-                activeGuardianPackage == packageName &&
+                guardianApprovalCoordinator.isActiveFor(packageName) &&
                 owner.screenRequestId == screenRequestId &&
                 owner.packageName == packageName &&
                 owner.lifecycleGeneration == identity.lifecycleGeneration &&
@@ -2925,7 +2875,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             val owner = guardianApprovalCoordinator.currentOwner() ?: return
             val confirmation = owner.confirmation ?: return
             isReadyForChecks() &&
-                activeGuardianPackage == packageName &&
+                guardianApprovalCoordinator.isActiveFor(packageName) &&
                 owner.screenRequestId == screenRequestId &&
                 owner.packageName == packageName &&
                 owner.lifecycleGeneration == identity.lifecycleGeneration &&
@@ -2943,7 +2893,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         reason: String
     ) {
         if (!BuildConfig.DEBUG) return
-        Log.i(
+        AppLog.i(
             GUARDIAN_APPROVAL_TEST_LOG_TAG,
             "service_check_rejected operation=$operationId check=$checkId reason=$reason pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this)}"
         )
@@ -3105,7 +3055,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             val confirmation = current.confirmation ?: return
             if (current.lifecycleGeneration != LifecycleGeneration(connectionGeneration) ||
                 confirmation.phase != GuardianApprovalCoordinator.ConfirmationPhase.CHECKING ||
-                activeGuardianPackage != current.packageName
+                !guardianApprovalCoordinator.isActiveFor(current.packageName)
             ) return
             current
         }
@@ -3170,13 +3120,13 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             outcome.request.checkId
         )
         if (gate == null) {
-            Log.i(
+            AppLog.i(
                 GUARDIAN_APPROVAL_TEST_LOG_TAG,
                 "service_outcome_gate id=none operation=${outcome.request.operationId} check=${outcome.request.checkId} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this)}"
             )
             return
         }
-        Log.i(
+        AppLog.i(
             GUARDIAN_APPROVAL_TEST_LOG_TAG,
             "service_gate_waiting id=${gate.id} operation=${outcome.request.operationId} check=${outcome.request.checkId} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this)}"
         )
@@ -3240,7 +3190,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         if (!isCurrentGuardianApprovalCheck(request)) {
             if (BuildConfig.DEBUG) {
                 val currentCheck = guardianApprovalCoordinator.currentOwner()?.confirmation
-                Log.i(
+                AppLog.i(
                     GUARDIAN_APPROVAL_TEST_LOG_TAG,
                     "service_outcome_ignored operation=${request.operationId} " +
                         "check=${request.checkId} current_check=${currentCheck?.checkId.orEmpty()} " +
@@ -3495,7 +3445,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     ): Boolean {
         if (!isReadyForChecks() ||
             request.lifecycleGeneration != currentLifecycleGeneration() ||
-            activeGuardianPackage != request.packageName
+            !guardianApprovalCoordinator.isActiveFor(request.packageName)
         ) return false
         val owner = guardianApprovalCoordinator.currentOwner() ?: return false
         val confirmation = owner.confirmation ?: return false
@@ -3666,8 +3616,10 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     @VisibleForTesting
     internal fun closeGuardianForInstrumentation(packageName: String): Boolean =
         synchronized(runtimeLock) {
-            applyGuardianLifecycleTransition(GuardianApprovalActivity.INTENT_ACTION_CLOSED, packageName)
-            activeGuardianPackage == null && lastShownAt == 0L
+            guardianApprovalCoordinator.currentOwner()
+                ?.takeIf { it.packageName == packageName }
+                ?.let { guardianApprovalCoordinator.closeScreen(it.screenRequestId) }
+            guardianApprovalCoordinator.currentOwner() == null
         }
 
     private fun handleScreenOff() {
@@ -3690,6 +3642,9 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
         cancelScheduledRechecks()
         scheduleNextSettlementAlarm()
+        // The worker's SCREEN_OFF outcome also clears the cover, but it is skipped when the
+        // session write fails. A cover must never be left on a screen that wakes into keyguard.
+        getHandler().post { clearBlockOverlay() }
         submitForegroundDecision(
             event = null,
             kind = ObservationKind.SCREEN_OFF,
@@ -3850,9 +3805,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 nextUsageTrackingDecision != usageTrackingDecision
             if (!changed) return@synchronized false
 
-            if (settings.appRuleOverrideState != overrideState) {
-                reevaluationGate.markOverrideChanged()
-            }
             resetTime = nextReset
             useDayGenerationStartedAtMs = settings.useDayGenerationStartedAtMs
             overrideState = settings.appRuleOverrideState
@@ -3917,7 +3869,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         val normalizedFacts = if (screenOnAwaitingUserPresent &&
             facts.displayState == DisplayState.UNLOCKED
         ) {
-            facts.copy(displayState = DisplayState.KEYGUARD)
+            facts.copy(displayState = DisplayState.KEYGUARD, keyguardLatchedAfterWake = true)
         } else {
             facts
         }
@@ -4493,7 +4445,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         try {
             for (window in windows) {
                 val isApplicationWindow = try {
-                    window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+                    window.type == AccessibilityWindowInfo.TYPE_APPLICATION
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
@@ -4914,7 +4866,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
 
     @Suppress("DEPRECATION")
     private fun packageNameForWindow(
-        window: android.view.accessibility.AccessibilityWindowInfo
+        window: AccessibilityWindowInfo
     ): String? {
         val root = try {
             window.root

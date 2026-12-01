@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.utils.AppLog
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
@@ -51,7 +52,7 @@ class BrowserBlocker(val service: AccessibilityService) : BaseBlocker() {
         // MATCH_DEFAULT_ONLY is usually safer/faster than 0
         val activities = pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
 
-        Log.d("packages",activities.toString())
+        AppLog.d("packages",activities.toString())
         return activities.isNotEmpty()
     }
 }

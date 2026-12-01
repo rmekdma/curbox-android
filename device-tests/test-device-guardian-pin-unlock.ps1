@@ -125,16 +125,13 @@ try {
     Write-Step "5. Launching Target App ($TargetPackage) to trigger Lock Screen..."
     adb shell "am force-stop $TargetPackage" | Out-Null
     Start-Sleep -Seconds 1
+    $denialSinceMs = Get-TestDeviceEpochTimeMs
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
 
     Write-Step "6. Verifying GuardianApprovalActivity is displayed..."
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $focusResult = $null
-    while ($sw.Elapsed.TotalSeconds -lt 10) {
-        $focusResult = Assert-WindowFocus -ExpectedActivity "GuardianApprovalActivity" -PassThru
-        if ($focusResult.Success) { break }
-        Start-Sleep -Milliseconds 500
-    }
+    # The denied app goes Home first; the guardian screen opens about 300ms later.
+    $denialFlow = Wait-ForDenialFlow -TargetPackage $TargetPackage -SinceMs $denialSinceMs -TimeoutSeconds 10
+    $focusResult = @{ Success = $denialFlow.Success; RawFocus = "$($denialFlow.Focus.RawFocus) (flows=$($denialFlow.Summary.Flows), violations=$($denialFlow.Summary.Violations))" }
 
     if ($focusResult -and $focusResult.Success) {
         Write-Success "GuardianApprovalActivity is on top!"

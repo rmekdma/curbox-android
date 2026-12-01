@@ -1,5 +1,6 @@
 package neth.iecal.curbox.receivers
 
+import neth.iecal.curbox.utils.AppLog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -39,7 +40,7 @@ class BootReceiver : BroadcastReceiver() {
                         try {
                             val dataStore = DataStoreManager(context.applicationContext)
                             dataStore.updateAppRuleSnapshot(snapshot)
-                            Log.i(TAG, "Applied test app rules: ${snapshot.appRules.size} rules")
+                            AppLog.i(TAG, "Applied test app rules: ${snapshot.appRules.size} rules")
                         } catch (e: Exception) {
                             Log.e(TAG, "Failed to apply test app rules", e)
                         } finally {
@@ -54,7 +55,7 @@ class BootReceiver : BroadcastReceiver() {
                     try {
                         val dataStore = DataStoreManager(context.applicationContext)
                         dataStore.writeAppRuleOverrideState("", AppRuleOverrideState())
-                        Log.i(TAG, "Cleared test app rule overrides")
+                        AppLog.i(TAG, "Cleared test app rule overrides")
                     } catch (e: Exception) {
                         Log.e(TAG, "Failed to clear test app rule overrides", e)
                     } finally {

@@ -104,7 +104,7 @@ object ServiceProtectionManager {
             "settings put secure enabled_accessibility_services '$merged'; " +
                 "settings put secure accessibility_enabled 1"
         )
-        Log.i(TAG, "Re enabled accessibility service via Shizuku")
+        AppLog.i(TAG, "Re enabled accessibility service via Shizuku")
     }
 
     /** Keeps the app out of doze and lets it run freely in the background. Needs Shizuku. */

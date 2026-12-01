@@ -325,6 +325,20 @@ class GuardianApprovalCoordinatorTest {
         assertFalse(coordinator.completeConfirmation(check))
     }
 
+    @Test
+    fun aNewScreenRequestReplacesTheOwnerAndTheOldRequestCannotCloseIt() {
+        val coordinator = GuardianApprovalCoordinator()
+        assertTrue(coordinator.openScreen("screen-1", TARGET_PACKAGE, LifecycleGeneration(1L)))
+        assertTrue(coordinator.openScreen("screen-2", TARGET_PACKAGE, LifecycleGeneration(1L)))
+
+        assertFalse(coordinator.closeScreen("screen-1"))
+        assertEquals("screen-2", coordinator.currentOwner()?.screenRequestId)
+        assertTrue(coordinator.isActiveFor(TARGET_PACKAGE))
+
+        assertTrue(coordinator.closeScreen("screen-2"))
+        assertFalse(coordinator.isActiveFor(TARGET_PACKAGE))
+    }
+
     companion object {
         private const val TARGET_PACKAGE = "neth.iecal.curbox.test.target"
     }

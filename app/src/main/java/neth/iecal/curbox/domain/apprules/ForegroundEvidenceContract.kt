@@ -221,7 +221,13 @@ data class ForegroundFacts(
     val signal: SignalFact = SignalFact(),
     val activeRoot: ActiveRootFact = ActiveRootFact(),
     val applicationWindows: ApplicationWindowsFact = ApplicationWindowsFact(),
-    val displayState: DisplayState = DisplayState.UNLOCKED
+    val displayState: DisplayState = DisplayState.UNLOCKED,
+    /**
+     * True when [displayState] was raised to KEYGUARD only because the screen woke and
+     * USER_PRESENT has not arrived yet, although the keyguard manager already reports unlocked.
+     * Rule evaluation keeps waiting for USER_PRESENT; the block overlay does not need to.
+     */
+    val keyguardLatchedAfterWake: Boolean = false
 ) {
     init {
         require(capturedAtWallMs >= 0L) { "capture wall time must not be negative" }

@@ -98,6 +98,7 @@ try {
     Write-Host "Allowed time: ${AllowedMinutes} minute(s). Expecting GuardianApprovalActivity around 60~75 seconds." -ForegroundColor Cyan
 
     $pollSw = [System.Diagnostics.Stopwatch]::StartNew()
+    $limitSinceMs = Get-TestDeviceEpochTimeMs
     $intercepted = $false
     $lastFocus = ""
 
@@ -108,6 +109,15 @@ try {
             $intercepted = $true
             $elapsed = [math]::Round($pollSw.Elapsed.TotalSeconds, 1)
             Write-Success "GuardianApprovalActivity successfully intercepted screen after ${elapsed}s! Focus: $lastFocus"
+
+            # The denied app must have been sent Home before the guardian screen opened.
+            $limitFlow = Wait-ForDenialFlow -TargetPackage $TargetPackage -SinceMs $limitSinceMs -TimeoutSeconds 5
+            if ($limitFlow.Success -and $limitFlow.Summary.Violations -eq 0) {
+                Write-Success "Denial flow verified: Home, then GuardianApprovalActivity (gap $($limitFlow.Summary.HomeToGuardianGapsMs -join ',') ms)."
+            } else {
+                Write-Fail "Denial flow not observed after the limit ended (flows=$($limitFlow.Summary.Flows), violations=$($limitFlow.Summary.Violations))."
+                $passedAll = $false
+            }
 
             # Verify that usage accumulation was sustained for at least 55 seconds (lower bound)
             if ($elapsed -lt 55) {

@@ -1,5 +1,6 @@
 package neth.iecal.curbox.ui.activity
 
+import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
@@ -114,7 +115,7 @@ class SelectAppsActivity : AppCompatActivity() {
         }
         val strictLaunchableOnly = intent.getBooleanExtra(EXTRA_STRICT_LAUNCHABLE_APPS, false)
 
-        Log.d("pre-selected-apps", selectedAppList.toString())
+        AppLog.d("pre-selected-apps", selectedAppList.toString())
 
         binding.selectAppsMagic.visibility = if (
             intent.getBooleanExtra("ALLOW_CUSTOM_APPS", true)

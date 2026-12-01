@@ -403,15 +403,6 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
         }
     }
 
-    Context "Get-TestDeviceShellOutput" {
-        It "returns mocked shell output without invoking adb" {
-            $script:DeviceTestShellOutputHandler = { param($Command) return "screen state is OFF" }
-
-            (Get-TestDeviceShellOutput -Command "dumpsys display") | Should Be "screen state is OFF"
-            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
-        }
-    }
-
     Context "Get-TestDeviceEpochTimeMs" {
         It "reads millisecond precision from the device clock" {
             $script:receivedShellCommand = $null
@@ -1382,6 +1373,154 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
             ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.appblocker -p neth.iecal.curbox.debug") | Should Be $true
             ($script:settingsCommands -contains "rm -f /data/local/tmp/settings_app_rules.json") | Should Be $true
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
+        }
+    }
+
+    Context "Denial flow after an app rule denial (overlay ticket 13)" {
+        # Real ActivityTaskManager lines from a debug device run (logcat -v epoch).
+        # A denied app start is followed by the service's Home, then the guardian screen.
+        BeforeEach {
+            $script:coco = 'com.kigle.cocobi.playone'
+            $script:launchLine = '         1796131104.871  1130  1921 I ActivityTaskManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10200000 cmp=com.kigle.cocobi.playone/com.unity3d.player.UnityPlayerActivity} with LAUNCH_SINGLE_TASK from uid 2000 (startActivityAsUser) (BAL_ALLOW_PERMISSION) result code=0'
+            $script:serviceHomeLine = '         1796131105.449  1130  1157 I ActivityTaskManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10000100 cmp=com.zui.launcher/.drawer.DrawerLauncher (has extras)} with LAUNCH_SINGLE_TASK from uid 0 (startHomeActivity: startDockOrHome:0:0:0) (BAL_ALLOW_ALLOWLISTED_UID) result code=2'
+            $script:guardianLine = '         1796131105.697  1130  4297 I ActivityTaskManager: START u0 {flg=0x30000000 xflg=0x4 cmp=neth.iecal.curbox.debug/neth.iecal.curbox.ui.activity.GuardianApprovalActivity (has extras)} with LAUNCH_SINGLE_TOP from uid 10266 (startActivityAsUser) (BAL_ALLOW_NON_APP_VISIBLE_WINDOW) result code=0'
+            $script:backHomeLine = '         1796131117.020  1130  3537 I ActivityTaskManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10000000 xflg=0x4 cmp=com.zui.launcher/.drawer.DrawerLauncher} with LAUNCH_SINGLE_TASK from uid 10266 (startActivityAsUser) (sr=107423371) (BAL_ALLOW_VISIBLE_WINDOW) result code=2'
+            $script:relaunchLine = '         1796131123.308  1130 12972 I ActivityTaskManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10200000 cmp=com.kigle.cocobi.playone/com.unity3d.player.UnityPlayerActivity} with LAUNCH_SINGLE_TASK from uid 2000 (startActivityAsUser) (BAL_ALLOW_PERMISSION) result code=2'
+            $script:serviceHome2Line = '         1796131123.571  1130  1157 I ActivityTaskManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10000100 cmp=com.zui.launcher/.drawer.DrawerLauncher (has extras)} with LAUNCH_SINGLE_TASK from uid 0 (startHomeActivity: startDockOrHome:0:0:0) (BAL_ALLOW_ALLOWLISTED_UID) result code=2'
+            $script:guardian2Line = '         1796131123.887  1130  4297 I ActivityTaskManager: START u0 {flg=0x30000000 xflg=0x4 cmp=neth.iecal.curbox.debug/neth.iecal.curbox.ui.activity.GuardianApprovalActivity (has extras)} with LAUNCH_SINGLE_TOP from uid 10266 (startActivityAsUser) (BAL_ALLOW_NON_APP_VISIBLE_WINDOW) result code=0'
+            $script:noiseLine = '         1796131105.100  1130  1157 I ActivityTaskManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=neth.iecal.curbox.debug/neth.iecal.curbox.ui.activity.FragmentActivity} with LAUNCH_SINGLE_TOP from uid 2000 result code=0'
+            $script:guardianFocus = 'mCurrentFocus=Window{23cfc8a u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.activity.GuardianApprovalActivity}'
+            $script:targetFocus = 'mCurrentFocus=Window{594a1a4 u0 com.kigle.cocobi.playone/com.unity3d.player.UnityPlayerActivity}'
+        }
+
+        It "counts one flow when Home precedes the guardian screen" {
+            $log = @($script:launchLine, $script:noiseLine, $script:serviceHomeLine, $script:guardianLine) -join "`n"
+
+            $summary = Get-DenialFlowSummary -LogcatText $log -TargetPackage $script:coco
+
+            $summary.Flows | Should Be 1
+            $summary.TargetStartCount | Should Be 1
+            $summary.GuardianStartCount | Should Be 1
+            $summary.Violations | Should Be 0
+            ($summary.HomeToGuardianGapsMs -join ',') | Should Be '248'
+        }
+
+        It "counts a second flow after BACK and a relaunch, ignoring the Home that BACK sends" {
+            $log = @(
+                $script:launchLine, $script:serviceHomeLine, $script:guardianLine,
+                $script:backHomeLine, $script:relaunchLine, $script:serviceHome2Line, $script:guardian2Line
+            ) -join "`n"
+
+            $summary = Get-DenialFlowSummary -LogcatText $log -TargetPackage $script:coco
+
+            $summary.Flows | Should Be 2
+            $summary.TargetStartCount | Should Be 2
+            $summary.GuardianStartCount | Should Be 2
+            $summary.Violations | Should Be 0
+            ($summary.HomeToGuardianGapsMs -join ',') | Should Be '248,316'
+        }
+
+        It "flags a second guardian screen start inside one flow" {
+            $log = @($script:launchLine, $script:serviceHomeLine, $script:guardianLine, $script:guardian2Line) -join "`n"
+
+            $summary = Get-DenialFlowSummary -LogcatText $log -TargetPackage $script:coco
+
+            $summary.Flows | Should Be 1
+            $summary.GuardianStartCount | Should Be 2
+            $summary.Violations | Should Be 1
+        }
+
+        It "flags a guardian screen that opens without Home after the app start" {
+            # A Home sent before the app start (for example by the harness) must not count.
+            $log = @($script:serviceHomeLine, $script:launchLine, $script:guardianLine) -join "`n"
+
+            $summary = Get-DenialFlowSummary -LogcatText $log -TargetPackage $script:coco
+
+            $summary.Flows | Should Be 0
+            $summary.Violations | Should Be 1
+        }
+
+        It "accepts a denial of an app that was already in front (no app start line)" {
+            $log = @($script:serviceHomeLine, $script:guardianLine) -join "`n"
+
+            $summary = Get-DenialFlowSummary -LogcatText $log -TargetPackage $script:coco
+
+            $summary.Flows | Should Be 1
+            $summary.TargetStartCount | Should Be 0
+            $summary.Violations | Should Be 0
+        }
+
+        It "ignores lines at or before the since time" {
+            $log = @($script:launchLine, $script:serviceHomeLine, $script:guardianLine) -join "`n"
+
+            $summary = Get-DenialFlowSummary -LogcatText $log -TargetPackage $script:coco -SinceMs 1796131105449
+
+            $summary.HomeStartCount | Should Be 0
+            $summary.Flows | Should Be 0
+            $summary.GuardianStartCount | Should Be 1
+            $summary.Violations | Should Be 1
+        }
+
+        It "returns an empty summary for empty logcat text" {
+            $summary = Get-DenialFlowSummary -LogcatText "" -TargetPackage $script:coco
+
+            $summary.Flows | Should Be 0
+            $summary.GuardianStartCount | Should Be 0
+            $summary.Violations | Should Be 0
+        }
+
+        It "counts only the block overlay window type from a window dump" {
+            # Debug device dumps print the type name, the test device prints the number.
+            $named = "    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=ACCESSIBILITY_OVERLAY`n  mCurrentFocus=Window{850fd59 u0 neth.iecal.curbox.debug}"
+            $numeric = "    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=2032`n    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER ty=2032"
+            $otherTypes = "    mAttrs={(0,0)(1200x80) ty=APPLICATION_OVERLAY`n    mAttrs={(0,0)(fillxfill) ty=20320"
+
+            (Get-BlockOverlayWindowCount -WindowDump $named) | Should Be 1
+            (Get-BlockOverlayWindowCount -WindowDump $numeric) | Should Be 2
+            (Get-BlockOverlayWindowCount -WindowDump $otherTypes) | Should Be 0
+            (Get-BlockOverlayWindowCount -WindowDump "") | Should Be 0
+        }
+
+        It "waits for a complete flow and guardian focus" {
+            $script:waitLog = @($script:launchLine, $script:serviceHomeLine, $script:guardianLine) -join "`n"
+            $script:DeviceTestShellOutputHandler = {
+                param($Command)
+                if ($Command -match 'logcat') { return $script:waitLog }
+                return $script:guardianFocus
+            }
+
+            $result = Wait-ForDenialFlow -TargetPackage $script:coco -SinceMs 1796131104000 -TimeoutSeconds 1 -PollIntervalMilliseconds 1
+
+            $result.Success | Should Be $true
+            $result.Summary.Flows | Should Be 1
+            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
+        }
+
+        It "does not pass on a guardian screen left over from before the launch" {
+            $script:waitLog = @($script:launchLine, $script:serviceHomeLine, $script:guardianLine) -join "`n"
+            $script:DeviceTestShellOutputHandler = {
+                param($Command)
+                if ($Command -match 'logcat') { return $script:waitLog }
+                return $script:guardianFocus
+            }
+
+            $result = Wait-ForDenialFlow -TargetPackage $script:coco -SinceMs 1796131200000 -TimeoutSeconds 1 -PollIntervalMilliseconds 1
+
+            $result.Success | Should Be $false
+        }
+
+        It "does not pass while the denied app is still in front" {
+            $script:waitLog = @($script:launchLine, $script:serviceHomeLine, $script:guardianLine) -join "`n"
+            $script:DeviceTestShellOutputHandler = {
+                param($Command)
+                if ($Command -match 'logcat') { return $script:waitLog }
+                return $script:targetFocus
+            }
+
+            $result = Wait-ForDenialFlow -TargetPackage $script:coco -SinceMs 1796131104000 -TimeoutSeconds 1 -PollIntervalMilliseconds 1
+
+            $result.Success | Should Be $false
+            $result.Focus.RawFocus | Should Match 'cocobi'
         }
     }
 }

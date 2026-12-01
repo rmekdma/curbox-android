@@ -19,6 +19,8 @@ import neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.AppRuleEvaluation
+import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
+import neth.iecal.curbox.domain.apprules.BlockOverlayWindows
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.GuardianApprovalCoordinator
 import neth.iecal.curbox.domain.apprules.LifecycleGeneration
@@ -337,6 +339,62 @@ internal fun guardianLifecycleIntent(
         previousScreenRequestId?.let {
             putExtra(GuardianApprovalActivity.EXTRA_PREVIOUS_SCREEN_REQUEST_ID, it)
         }
+    }
+
+/**
+ * Stands in for the Android windows of the block overlay. [shown] gets one entry per cover that
+ * appears, not per refresh of an already covered app, so a test can count how many times a denial
+ * produced a visible effect. [onShow] sees every show call, including refreshes.
+ */
+internal class RecordingBlockOverlayWindows(
+    private val onCover: (String) -> Unit = {},
+    private val onShow: (String) -> Unit = {}
+) : BlockOverlayWindows {
+    val shown = CopyOnWriteArrayList<String>()
+    private val covered = ConcurrentHashMap.newKeySet<String>()
+
+    override fun show(packageName: String) {
+        onShow(packageName)
+        if (covered.add(packageName)) {
+            shown += packageName
+            onCover(packageName)
+        }
+    }
+
+    override fun hide(packageName: String) {
+        covered.remove(packageName)
+    }
+
+    fun isCovered(packageName: String): Boolean = packageName in covered
+}
+
+/** Replaces the blocker's overlay, which only `setup` creates, with a recording one. */
+internal fun installRecordingBlockOverlay(
+    blocker: AppRuleBlocker,
+    onCover: (String) -> Unit = {},
+    onShow: (String) -> Unit = {}
+): RecordingBlockOverlayWindows {
+    val windows = RecordingBlockOverlayWindows(onCover, onShow)
+    setField(
+        blocker,
+        "blockOverlay",
+        BlockOverlayCoordinator(
+            windows = windows,
+            scheduleCheck = {},
+            onError = { throw it },
+            sendHome = {},
+            scheduleOpen = {},
+            openGuardianScreen = {},
+            canOpenNow = { true }
+        )
+    )
+    return windows
+}
+
+/** True when the service has not started the guardian screen. Tests that swap in the recording overlay start no screen on denial. */
+internal fun noGuardianLaunch(service: RecordingService): Boolean =
+    service.startedActivities.none {
+        it.component?.className == GuardianApprovalActivity::class.java.name
     }
 
 internal class RecordingService : BaseBlockingService() {

@@ -2,7 +2,12 @@ package neth.iecal.curbox.domain.apprules
 
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 
-/** Owns one guardian screen request and its current confirmation. */
+/**
+ * Owns the one guardian screen and its current confirmation.
+ *
+ * A screen exists only after the Activity reports OPENED; the service never launches it, so
+ * there is no pending launch state. Closing the screen drops its confirmation with it.
+ */
 class GuardianApprovalCoordinator {
     enum class ConfirmationPhase {
         CHECKING,
@@ -36,6 +41,10 @@ class GuardianApprovalCoordinator {
     private val lock = Any()
     private var owner: Owner? = null
 
+    /**
+     * Registers an open screen. Registering the current request again is accepted when its
+     * package and generation match, and a different request replaces the owner.
+     */
     fun openScreen(
         screenRequestId: String,
         packageName: String,
@@ -48,11 +57,19 @@ class GuardianApprovalCoordinator {
                 return current.packageName == packageName &&
                     current.lifecycleGeneration == lifecycleGeneration
             }
-            owner = Owner(screenRequestId, packageName, lifecycleGeneration)
+            owner = Owner(
+                screenRequestId = screenRequestId,
+                packageName = packageName,
+                lifecycleGeneration = lifecycleGeneration
+            )
             return true
         }
     }
 
+    /** True while an open screen exists for [packageName]. */
+    fun isActiveFor(packageName: String): Boolean = synchronized(lock) {
+        owner?.packageName == packageName
+    }
     fun beginConfirmation(
         screenRequestId: String,
         operationId: String,

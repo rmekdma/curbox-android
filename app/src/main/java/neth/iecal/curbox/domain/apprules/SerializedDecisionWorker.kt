@@ -163,7 +163,9 @@ sealed class DecisionOutcome {
         val packageDecisions: List<PackageDecision>,
         val commitStatus: CommitStatus,
         val followUp: FollowUpKind,
-        val publicationStatus: PublicationStatus
+        val publicationStatus: PublicationStatus,
+        /** Window facts behind this decision. The block overlay lifts from these. */
+        val windowView: ForegroundWindowView = ForegroundWindowView.UNOBSERVED
     ) : DecisionOutcome()
 
     data class EvaluationReady(
@@ -697,7 +699,8 @@ class SerializedDecisionWorker internal constructor(
                         PublicationStatus.PUBLISHED
                     } else {
                         PublicationStatus.DEFERRED
-                    }
+                    },
+                    windowView = ForegroundWindowView.from(request.observation)
                 )
             }
             return
@@ -786,6 +789,7 @@ class SerializedDecisionWorker internal constructor(
             packageDecisions = decisions,
             commitStatus = commitStatus,
             followUp = evaluable.firstOrNull()?.followUp ?: FollowUpKind.NONE,
+            windowView = ForegroundWindowView.from(request.observation),
             publicationStatus = PublicationStatus.PUBLISHED
         )
     }
@@ -1393,7 +1397,8 @@ class SerializedDecisionWorker internal constructor(
         packageDecisions: List<PackageDecision>,
         commitStatus: CommitStatus,
         followUp: FollowUpKind,
-        publicationStatus: PublicationStatus
+        publicationStatus: PublicationStatus,
+        windowView: ForegroundWindowView = ForegroundWindowView.UNOBSERVED
     ) {
         if (!isCurrent(request, accepted)) return
         try {
@@ -1405,7 +1410,8 @@ class SerializedDecisionWorker internal constructor(
                     packageDecisions = packageDecisions,
                     commitStatus = commitStatus,
                     followUp = followUp,
-                    publicationStatus = publicationStatus
+                    publicationStatus = publicationStatus,
+                    windowView = windowView
                 )
             )
         } catch (error: CancellationException) {

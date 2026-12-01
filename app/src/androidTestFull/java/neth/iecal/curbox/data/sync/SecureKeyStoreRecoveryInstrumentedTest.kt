@@ -5,7 +5,9 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,7 +31,9 @@ class SecureKeyStoreRecoveryInstrumentedTest {
 
         context.deleteSharedPreferences(PREFERENCES_NAME)
         try {
-            SecureKeyStore(context)
+            val original = SecureKeyStore(context)
+            original.refreshToken = "stale-token"
+            val originalDeviceId = original.deviceId
             val rawPreferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
             val keyset = requireNotNull(rawPreferences.getString(KEY_KEYSET, null))
             require(keyset.length > 1)
@@ -38,7 +42,11 @@ class SecureKeyStoreRecoveryInstrumentedTest {
 
             val recovered = SecureKeyStore(context)
 
-            assertNotNull(recovered.deviceId)
+            // The unreadable store is discarded, so old data is gone and the new store is usable.
+            assertNull(recovered.refreshToken)
+            assertNotEquals(originalDeviceId, recovered.deviceId)
+            recovered.refreshToken = "fresh-token"
+            assertEquals("fresh-token", recovered.refreshToken)
         } finally {
             context.deleteSharedPreferences(PREFERENCES_NAME)
         }

@@ -280,14 +280,12 @@ try {
     }
 
     adb shell "input keyevent 3" | Out-Null
+    # Let the Home settle so a guardian screen from the earlier step cannot pass for this denial.
+    Start-Sleep -Seconds 1
+    $denialSinceMs = Get-TestDeviceEpochTimeMs
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
-    $blockingFocus = $null
-    $focusTimer = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($focusTimer.Elapsed.TotalSeconds -lt 10) {
-        $blockingFocus = Assert-WindowFocus -ExpectedActivity "GuardianApprovalActivity|WarningActivity" -PassThru
-        if ($blockingFocus.Success) { break }
-        Start-Sleep -Milliseconds 500
-    }
+    $denialFlow = Wait-ForDenialFlow -TargetPackage $TargetPackage -SinceMs $denialSinceMs -TimeoutSeconds 10
+    $blockingFocus = @{ Success = $denialFlow.Success; RawFocus = "$($denialFlow.Focus.RawFocus) (flows=$($denialFlow.Summary.Flows), violations=$($denialFlow.Summary.Violations))" }
     if ($blockingFocus -and $blockingFocus.Success) {
         Write-Success "NightRule still blocks the target after the app-internal UsageRule payout."
     } else {

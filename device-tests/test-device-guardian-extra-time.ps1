@@ -332,16 +332,13 @@ try {
     adb shell "wm dismiss-keyguard"
     adb shell "am force-stop $TargetPackage" | Out-Null
     Start-Sleep -Seconds 1
+    $denialSinceMs = Get-TestDeviceEpochTimeMs
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
 
     Write-Step "5. Verifying GuardianApprovalActivity is displayed..."
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $focusResult = $null
-    while ($sw.Elapsed.TotalSeconds -lt 10) {
-        $focusResult = Assert-WindowFocus -ExpectedActivity "GuardianApprovalActivity" -PassThru
-        if ($focusResult.Success) { break }
-        Start-Sleep -Milliseconds 500
-    }
+    # The denied app goes Home first; the guardian screen opens about 300ms later.
+    $denialFlow = Wait-ForDenialFlow -TargetPackage $TargetPackage -SinceMs $denialSinceMs -TimeoutSeconds 10
+    $focusResult = @{ Success = $denialFlow.Success; RawFocus = "$($denialFlow.Focus.RawFocus) (flows=$($denialFlow.Summary.Flows), violations=$($denialFlow.Summary.Violations))" }
 
     if ($focusResult -and $focusResult.Success) {
         Write-Success "GuardianApprovalActivity is on top!"
@@ -466,14 +463,12 @@ try {
 
     Write-Step "10. Verifying NightRule still blocks the target app after granting UsageRule..."
     adb shell "input keyevent 3" | Out-Null
+    # Let the Home settle so a guardian screen from the earlier step cannot pass for this denial.
+    Start-Sleep -Seconds 1
+    $denialSinceMs = Get-TestDeviceEpochTimeMs
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
-    $blockingFocus = $null
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($sw.Elapsed.TotalSeconds -lt 10) {
-        $blockingFocus = Assert-WindowFocus -ExpectedActivity "GuardianApprovalActivity|WarningActivity" -PassThru
-        if ($blockingFocus.Success) { break }
-        Start-Sleep -Milliseconds 500
-    }
+    $denialFlow = Wait-ForDenialFlow -TargetPackage $TargetPackage -SinceMs $denialSinceMs -TimeoutSeconds 10
+    $blockingFocus = @{ Success = $denialFlow.Success; RawFocus = "$($denialFlow.Focus.RawFocus) (flows=$($denialFlow.Summary.Flows), violations=$($denialFlow.Summary.Violations))" }
     if ($blockingFocus -and $blockingFocus.Success) {
         Write-Success "The target app is still blocked by the unrelated NightRule after UsageRule received extra time."
     } else {

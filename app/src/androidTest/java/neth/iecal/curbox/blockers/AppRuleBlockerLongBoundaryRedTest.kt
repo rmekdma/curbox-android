@@ -23,7 +23,6 @@ import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
-import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -68,10 +67,10 @@ class AppRuleBlockerLongBoundaryRedTest {
         check(result.decisions.any {
             it.observedAtMs in boundaryTimeMs()..boundaryDeadlineMs() && !it.evaluation.isAllowed
         }) { "retry post failures delayed the fail-closed decision beyond the R5 deadline" }
-        check(result.startedActivities.count {
-            it.observedAtMs in boundaryTimeMs()..boundaryDeadlineMs() &&
-                TARGET_RULE_ID in it.intent.getStringExtra(GuardianApprovalActivity.EXTRA_DENIALS).orEmpty()
-        } == 1) { "retry post failures did not publish exactly one target warning by the R5 deadline" }
+        check(result.covers.count {
+            it.observedAtMs in boundaryTimeMs()..boundaryDeadlineMs() && it.packageName == TARGET_PACKAGE
+        } == 1) { "retry post failures did not cover the target app exactly once by the R5 deadline" }
+        check(result.launchedActivities.isEmpty()) { "a denial must not launch the guardian screen" }
     }
 
     @Test
@@ -84,10 +83,9 @@ class AppRuleBlockerLongBoundaryRedTest {
         check(result.decisions.count {
             it.observedAtMs in boundaryTimeMs()..boundaryDeadlineMs() && !it.evaluation.isAllowed
         } == 1) { "synchronous wake did not produce exactly one boundary denial" }
-        check(result.startedActivities.count {
-            it.observedAtMs in boundaryTimeMs()..boundaryDeadlineMs() &&
-                TARGET_RULE_ID in it.intent.getStringExtra(GuardianApprovalActivity.EXTRA_DENIALS).orEmpty()
-        } == 1) { "synchronous wake did not produce exactly one boundary warning" }
+        check(result.covers.count {
+            it.observedAtMs in boundaryTimeMs()..boundaryDeadlineMs() && it.packageName == TARGET_PACKAGE
+        } == 1) { "synchronous wake did not produce exactly one boundary cover" }
     }
 
     @Test
@@ -111,8 +109,8 @@ class AppRuleBlockerLongBoundaryRedTest {
     fun cachedTargetThenCurrentPartialOtherDoesNotReevaluateStaleTarget() {
         val result = runBoundaryScenario(WindowState.CACHED_TARGET_THEN_PARTIAL_OTHER)
 
-        check(result.startedActivities.none { it.observedAtMs >= boundaryTimeMs() }) {
-            "a stale cached target must not open a guardian when current partial windows identify another package"
+        check(result.covers.none { it.observedAtMs >= boundaryTimeMs() }) {
+            "a stale cached target must not be covered when current partial windows identify another package"
         }
     }
 
@@ -123,8 +121,8 @@ class AppRuleBlockerLongBoundaryRedTest {
         check(result.virtualElapsedMs >= THIRTY_SECOND_GRANT_MS) {
             "the scenario must advance the virtual clock past the 30 second grant"
         }
-        check(result.startedActivities.isEmpty()) {
-            "a different active nonessential root must not launch a warning for the previous app"
+        check(result.covers.isEmpty()) {
+            "a different active nonessential root must not cover the previous app"
         }
         check(result.decisions.none { it.observedAtMs >= boundaryTimeMs() }) {
             "a different active nonessential root must not evaluate the previous app at its boundary"
@@ -146,7 +144,7 @@ class AppRuleBlockerLongBoundaryRedTest {
             if (TARGET_PACKAGE in result.boundaryEvaluatedPackages) {
                 failures += "the previous app was evaluated after the other window appeared"
             }
-            if (result.startedActivities.any { it.observedAtMs >= boundaryTimeMs() }) {
+            if (result.covers.any { it.observedAtMs >= boundaryTimeMs() }) {
                 failures += "a warning was launched for the previous app"
             }
             if (result.repository.mutationHistory.none {
@@ -198,13 +196,11 @@ class AppRuleBlockerLongBoundaryRedTest {
                 if (boundaryDecisions.any { it.evaluation.isAllowed }) {
                     failures += "ordinary failure published an allow outcome"
                 }
-                val boundaryPayloads = result.startedActivities
+                val boundaryCovers = result.covers
                     .filter { it.observedAtMs in boundaryTimeMs()..boundaryDeadlineMs() }
-                    .mapNotNull {
-                        it.intent.getStringExtra(GuardianApprovalActivity.EXTRA_DENIALS)
-                    }
-                if (boundaryPayloads.none { TARGET_RULE_ID in it }) {
-                    failures += "ordinary failure did not launch the target-rule warning"
+                    .map { it.packageName }
+                if (TARGET_PACKAGE !in boundaryCovers) {
+                    failures += "ordinary failure did not cover the target app"
                 }
                 if (result.boundaryPostedDelays != listOf(0L, 250L, 500L, 750L)) {
                     failures += "ordinary failure scheduled recovery beyond the bounded retries: " +
@@ -239,10 +235,10 @@ class AppRuleBlockerLongBoundaryRedTest {
         check(boundaryDecisions.isEmpty()) {
             "boundary cancellation published a denial or allow outcome: $boundaryDecisions"
         }
-        check(result.startedActivities.none { observation ->
+        check(result.covers.none { observation ->
             observation.observedAtMs in boundaryTimeMs()..boundaryDeadlineMs()
         }) {
-            "boundary cancellation launched a denial warning"
+            "boundary cancellation covered the app"
         }
         check(CANCELLATION_MESSAGE !in result.appendedCrashLog) {
             "boundary cancellation was logged as a nonfatal error"
@@ -282,17 +278,12 @@ class AppRuleBlockerLongBoundaryRedTest {
             failures += "the persisted boundary evaluator decision was not observed"
         }
         if (result.decisions.any { it.observedAtMs in boundaryTimeMs() until boundaryDeadlineMs() } ||
-            result.startedActivities.any { it.observedAtMs in boundaryTimeMs() until boundaryDeadlineMs() }
+            result.covers.any { it.observedAtMs in boundaryTimeMs() until boundaryDeadlineMs() }
         ) {
             failures += "the uncertain boundary produced an outcome before its final retry"
         }
-        val denialPayloads = result.startedActivities
-            .filter { it.observedAtMs >= boundaryTimeMs() }
-            .mapNotNull { observation ->
-                observation.intent.getStringExtra(GuardianApprovalActivity.EXTRA_DENIALS)
-        }
-        if (denialPayloads.none { TARGET_RULE_ID in it }) {
-            failures += "the boundary warning did not contain the persisted target-rule denial"
+        if (result.covers.none { it.observedAtMs >= boundaryTimeMs() && it.packageName == TARGET_PACKAGE }) {
+            failures += "the boundary denial did not cover the target app"
         }
         if (result.repository.readHistory.none { it.observedAtMs >= boundaryTimeMs() }) {
             failures += "the boundary decision did not read the persisted session state"
@@ -401,6 +392,7 @@ class AppRuleBlockerLongBoundaryRedTest {
         }
 
         setField(blocker, "service", service)
+        installRecordingBlockOverlay(blocker) { service.recordCover(it) }
         setField(blocker, "crashLogger", CrashLogger(service))
         setField(blocker, "sessionRepository", repository)
         setField(
@@ -583,7 +575,8 @@ class AppRuleBlockerLongBoundaryRedTest {
                 rejectedRetryPosts = rejectedRetryPosts,
                 synchronousPosts = synchronousPosts,
                 boundaryEvaluatedPackages = boundaryEvaluatedPackages.toList(),
-                startedActivities = service.startedActivities.toList(),
+                covers = service.covers.toList(),
+                launchedActivities = service.launchedActivities.toList(),
                 persistedBoundaryDecision = persistedBoundaryDecision,
                 initialForegroundEvidenceAtElapsedMs = initialForegroundEvidenceAtElapsedMs,
                 boundaryForegroundEvidenceAtElapsedMs = boundaryForegroundEvidenceAtElapsedMs,
@@ -765,7 +758,8 @@ class AppRuleBlockerLongBoundaryRedTest {
         val rejectedRetryPosts: Int,
         val synchronousPosts: Int,
         val boundaryEvaluatedPackages: List<String>,
-        val startedActivities: List<StartedActivityObservation>,
+        val covers: List<CoverObservation>,
+        val launchedActivities: List<Intent>,
         val persistedBoundaryDecision: AppRulesEvaluation,
         val initialForegroundEvidenceAtElapsedMs: Long,
         val boundaryForegroundEvidenceAtElapsedMs: Long?,
@@ -783,9 +777,9 @@ class AppRuleBlockerLongBoundaryRedTest {
         val persistedRead: PersistedSessionRead?
     )
 
-    private data class StartedActivityObservation(
+    private data class CoverObservation(
         val observedAtMs: Long,
-        val intent: Intent
+        val packageName: String
     )
 
     private data class PersistedSessionRead(
@@ -938,15 +932,20 @@ class AppRuleBlockerLongBoundaryRedTest {
         private val nowMsProvider: () -> Long,
         private val onStarted: () -> Unit
     ) : BaseBlockingService() {
-        val startedActivities = mutableListOf<StartedActivityObservation>()
+        val covers = mutableListOf<CoverObservation>()
+        val launchedActivities = mutableListOf<Intent>()
 
         fun attach(context: Context) {
             attachBaseContext(context)
         }
 
-        override fun startActivity(intent: Intent) {
-            startedActivities += StartedActivityObservation(nowMsProvider(), intent)
+        fun recordCover(packageName: String) {
+            covers += CoverObservation(nowMsProvider(), packageName)
             onStarted()
+        }
+
+        override fun startActivity(intent: Intent) {
+            launchedActivities += intent
         }
     }
 

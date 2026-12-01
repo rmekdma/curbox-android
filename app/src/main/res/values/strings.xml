@@ -1874,6 +1874,7 @@
     <string name="unit_minutes">Minutes</string>
     <string name="unit_hours">Hours</string>
     <string name="unit_days">Days</string>
+    <string name="block_overlay_message">This app is blocked right now.</string>
     <string name="todo_diagnostics_start">Record Todo activity for 15 minutes</string>
     <string name="todo_diagnostics_started">Todo activity is being recorded for 15 minutes. Try again, then open the logs.</string>
 </resources>
