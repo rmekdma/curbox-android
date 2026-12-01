@@ -384,7 +384,8 @@ internal fun installRecordingBlockOverlay(
             onError = { throw it },
             sendHome = {},
             scheduleOpen = {},
-            openGuardianScreen = {}
+            openGuardianScreen = {},
+            canOpenNow = { true }
         )
     )
     return windows

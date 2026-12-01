@@ -16,8 +16,10 @@ class BlockOverlayCoordinatorTest {
         sendHome = { events += "home" },
         scheduleOpen = { scheduledOpens += it },
         openGuardianScreen = { events += "open $it" },
+        canOpenNow = { canOpen },
         liftGraceMs = 500L
     )
+    private var canOpen = true
     /** Order matters: the guardian screen must start after Home. */
     private val events = mutableListOf<String>()
     private val scheduledOpens = mutableListOf<Long>()
@@ -277,6 +279,63 @@ class BlockOverlayCoordinatorTest {
     }
 
     @Test
+    fun startIsDroppedWhenTheDeviceCannotShowItWhenTheDelayElapses() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        canOpen = false
+
+        coordinator.onOpenDelayElapsed()
+
+        assertEquals(listOf("home"), events)
+        assertTrue(errors.isEmpty())
+    }
+
+    @Test
+    fun droppedStartIsNotRevivedByALaterTimerCall() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        canOpen = false
+        coordinator.onOpenDelayElapsed()
+        canOpen = true
+
+        coordinator.onOpenDelayElapsed()
+
+        assertEquals(listOf("home"), events)
+    }
+
+    @Test
+    fun reopeningTheAppAfterWakeGetsHomeAndTheScreenOnce() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        canOpen = false
+        coordinator.onOpenDelayElapsed()
+        // The screen off cleanup reaches the coordinator late. Then the device wakes.
+        coordinator.onObservation(
+            emptyMap(),
+            ForegroundWindowView(DisplayState.SCREEN_OFF, emptySet(), windowsReliable = true),
+            nowMs = 2_000L
+        )
+        canOpen = true
+
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 10_000L)
+        coordinator.onOpenDelayElapsed()
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 10_100L)
+        coordinator.onOpenDelayElapsed()
+
+        assertEquals(listOf("home", "home", "open $APP"), events)
+    }
+
+    @Test
+    fun deniedVerdictAfterADroppedStartRetriesTheWholeFlow() {
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        canOpen = false
+        coordinator.onOpenDelayElapsed()
+        canOpen = true
+
+        coordinator.onObservation(denied(APP), view(APP), nowMs = 100L)
+        coordinator.onOpenDelayElapsed()
+
+        assertEquals(listOf("home", "home", "open $APP"), events)
+    }
+
+    @Test
     fun repeatedDeniedVerdictsWhilePendingSendHomeOnce() {
         coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
         coordinator.onObservation(denied(APP), view(APP), nowMs = 50L)
@@ -405,7 +464,8 @@ class BlockOverlayCoordinatorTest {
             onError = { errors += it },
             sendHome = { throw IllegalStateException("no home") },
             scheduleOpen = {},
-            openGuardianScreen = { events += "open $it" }
+            openGuardianScreen = { events += "open $it" },
+            canOpenNow = { true }
         )
 
         failing.onObservation(denied(APP), view(APP), nowMs = 0L)
@@ -449,7 +509,8 @@ class BlockOverlayCoordinatorTest {
             onError = { errors += it },
             sendHome = {},
             scheduleOpen = {},
-            openGuardianScreen = { throw IllegalStateException("no activity") }
+            openGuardianScreen = { throw IllegalStateException("no activity") },
+            canOpenNow = { true }
         )
         failing.onObservation(denied(APP), view(APP), nowMs = 0L)
 

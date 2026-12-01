@@ -70,6 +70,7 @@ interface BlockOverlayWindows {
  *   then covers it. So the start waits a fixed [OPEN_DELAY_MS] after Home, and no window read
  *   shortens that wait. One start is pending at a time. Clear, screen off, keyguard, and an
  *   allowed verdict for the app cancel it. The cover lifting because Home worked does not.
+ *   When the wait ends and [canOpenNow] is false, the start is dropped.
  *
  *   One start per denial: after it, the app is remembered until its cover lifts, so later
  *   verdicts do not send Home again, even ones read before Home that still list the app. A child
@@ -92,6 +93,8 @@ class BlockOverlayCoordinator(
     /** Arms one [onOpenDelayElapsed] call after the delay. A new call replaces the previous one. */
     private val scheduleOpen: (delayMs: Long) -> Unit,
     private val openGuardianScreen: (packageName: String) -> Unit,
+    /** False while the screen is off or the keyguard is locked. A pending start is then dropped. */
+    private val canOpenNow: () -> Boolean,
     private val liftGraceMs: Long = LIFT_GRACE_MS
 ) {
     private val covered = linkedSetOf<String>()
@@ -156,8 +159,12 @@ class BlockOverlayCoordinator(
     fun onOpenDelayElapsed() {
         val packageName = pendingOpen ?: return
         pendingOpen = null
-        startedFor += packageName
         try {
+            // The timer can fire late after the screen went off (CPU suspend), before the screen
+            // off cleanup reaches this class. A screen started then is never seen. It is not
+            // remembered in startedFor, so the denial that is still active may start it later.
+            if (!canOpenNow()) return
+            startedFor += packageName
             openGuardianScreen(packageName)
         } catch (error: Throwable) {
             onError(error)

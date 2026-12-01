@@ -2089,7 +2089,8 @@ class SerializedDecisionWorkerTest {
             onError = { throw it },
             sendHome = {},
             scheduleOpen = {},
-            openGuardianScreen = {}
+            openGuardianScreen = {},
+            canOpenNow = { true }
         )
         try {
             worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
@@ -2139,7 +2140,8 @@ class SerializedDecisionWorkerTest {
             onError = { throw it },
             sendHome = {},
             scheduleOpen = {},
-            openGuardianScreen = {}
+            openGuardianScreen = {},
+            canOpenNow = { true }
         )
         try {
             worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
@@ -2264,7 +2266,8 @@ class SerializedDecisionWorkerTest {
             onError = { throw it },
             sendHome = {},
             scheduleOpen = {},
-            openGuardianScreen = {}
+            openGuardianScreen = {},
+            canOpenNow = { true }
         )
         fun observe(nowMs: Long) {
             val outcome = outcomes.enforcementOutcomes.last()

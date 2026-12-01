@@ -700,7 +700,11 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                     getHandler().removeCallbacks(blockOverlayOpenDelay)
                     getHandler().postDelayed(blockOverlayOpenDelay, delayMs)
                 },
-                openGuardianScreen = ::openGuardianScreenFromOverlay
+                openGuardianScreen = ::openGuardianScreenFromOverlay,
+                // Unknown state (null) allows the start, as before.
+                canOpenNow = {
+                    isScreenInteractive() != false && isDeviceKeyguardLocked() != true
+                }
             )
         } catch (error: Throwable) {
             logNonFatal(error)
