@@ -275,15 +275,17 @@ if (-not (Test-Path $EvidenceOutputDir)) {
     adb shell "wm dismiss-keyguard"
     adb shell "am force-stop $TargetPackage" | Out-Null
     Start-Sleep -Seconds 1
+    $denialSinceMs = Get-TestDeviceEpochTimeMs
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
-    Start-Sleep -Seconds 3
 
-    $currentFocus = adb shell "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'" | Out-String
+    # The denied app goes Home first; the guardian screen opens about 300ms later.
+    $denialFlow = Wait-ForDenialFlow -TargetPackage $TargetPackage -SinceMs $denialSinceMs
+    $currentFocus = $denialFlow.Focus.RawFocus
     Write-Host "Current Window Focus: $currentFocus"
-    if ($currentFocus -match "WarningActivity" -or $currentFocus -match "GuardianApprovalActivity") {
-        Write-Success "App Rule Enforcement succeeded: Lock Screen is visible!"
+    if ($denialFlow.Success) {
+        Write-Success "App Rule Enforcement succeeded: Home, then the Lock Screen is visible!"
     } else {
-        Write-Fail "Lock screen not observed! Focus: $currentFocus"
+        Write-Fail "Lock screen not observed! Focus: $currentFocus (flows=$($denialFlow.Summary.Flows), violations=$($denialFlow.Summary.Violations))"
     }
 
     # Save evidence artifacts

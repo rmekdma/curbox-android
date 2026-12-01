@@ -144,11 +144,13 @@ try {
     adb shell "wm dismiss-keyguard"
     adb shell "am force-stop $TargetPackage" | Out-Null
     Start-Sleep -Seconds 1
+    $denialSinceMs = Get-TestDeviceEpochTimeMs
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
-    Start-Sleep -Seconds 3
 
-    Write-Step "7. Checking if GuardianApprovalActivity is displayed..."
-    $focusResult = Assert-WindowFocus -ExpectedActivity "GuardianApprovalActivity" -PassThru
+    Write-Step "7. Waiting for the denial flow (Home, then GuardianApprovalActivity)..."
+    # The denied app goes Home first; the guardian screen opens about 300ms later.
+    $denialFlow = Wait-ForDenialFlow -TargetPackage $TargetPackage -SinceMs $denialSinceMs
+    $focusResult = @{ Success = $denialFlow.Success; RawFocus = "$($denialFlow.Focus.RawFocus) (flows=$($denialFlow.Summary.Flows), violations=$($denialFlow.Summary.Violations))" }
     Write-Host "Focused Window/App: $($focusResult.RawFocus)"
 
     $isGuardianTop = $focusResult.Success

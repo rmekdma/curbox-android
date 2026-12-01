@@ -44,6 +44,11 @@
     - Set-DeviceRolloverState: Inject AppRuleRolloverState into device settings.json with 660 permissions and broadcast refresh
     - Set-DeviceAppRuleSnapshot: Persist AppRuleSnapshot for main-app UI tests
     - Submit-GuardianPin: Enter and submit guardian PIN in password dialog via UIAutomator
+    - Get-DenialFlowSummary: Count denial flows (target START, Home, guardian START) in ActivityTaskManager logcat text
+    - Get-TestDeviceDenialFlowSummary: Read that logcat from the device and summarize it
+    - Wait-ForDenialFlow: Wait for a finished denial flow after a start time and guardian focus
+    - Get-BlockOverlayWindowCount: Count block overlay windows (ty=ACCESSIBILITY_OVERLAY or 2032) in a window dump
+    - Get-TestDeviceBlockOverlayCount: Read the window dump from the device and count block overlay windows
 #>
 
 # Optional script-scoped command seams keep helper tests offline. Production runs
@@ -738,6 +743,114 @@ function Wait-ForWindowFocus(
         $focus = Assert-WindowFocus -ExpectedActivity $ExpectedActivity -PassThru
     }
     return $focus
+}
+
+
+# Denial flow (overlay ticket 13): an app rule denial covers the app with the block
+# overlay, sends Home, and about 300ms later starts GuardianApprovalActivity. The
+# denied app is already in the background when the guardian screen is in front.
+
+<#
+.SYNOPSIS
+    Summarizes denial flows from ActivityTaskManager START lines (logcat -v epoch).
+.DESCRIPTION
+    A flow is: [target app START], Home START, then GuardianApprovalActivity START.
+    A target app START resets the Home seen so far, so a Home sent by the harness or
+    by BACK before the launch does not count. A guardian START without a Home after
+    the last target START, including a second guardian START in one flow, is a
+    violation. Only lines newer than SinceMs are read.
+    HomeToGuardianGapsMs holds the Home to guardian START gap of each flow.
+#>
+function Get-DenialFlowSummary([string]$LogcatText, [string]$TargetPackage, [long]$SinceMs = 0) {
+    $homeStarts = 0; $guardianStarts = 0; $targetStarts = 0; $flows = 0; $violations = 0
+    $gaps = New-Object System.Collections.Generic.List[long]
+    $homeSeen = $false
+    $lastHomeMs = 0
+    foreach ($line in ($LogcatText -split "`r?`n")) {
+        $time = [regex]::Match($line, '^\s*(?<s>\d+)\.(?<ms>\d{3})\s')
+        if (-not $time.Success -or $line -notmatch 'START u0 ') { continue }
+        $timeMs = ([long]$time.Groups['s'].Value * 1000) + [long]$time.Groups['ms'].Value
+        if ($timeMs -le $SinceMs) { continue }
+        if ($line -match 'GuardianApprovalActivity') {
+            $guardianStarts++
+            if ($homeSeen) {
+                $flows++
+                $gaps.Add($timeMs - $lastHomeMs)
+            } else {
+                $violations++
+            }
+            $homeSeen = $false
+        } elseif ($line -match 'category\.HOME') {
+            $homeStarts++
+            $homeSeen = $true
+            $lastHomeMs = $timeMs
+        } elseif ($TargetPackage -and $line -match ('cmp=' + [regex]::Escape($TargetPackage) + '/')) {
+            $targetStarts++
+            $homeSeen = $false
+        }
+    }
+    return [pscustomobject]@{
+        Flows = $flows
+        GuardianStartCount = $guardianStarts
+        HomeStartCount = $homeStarts
+        TargetStartCount = $targetStarts
+        Violations = $violations
+        HomeToGuardianGapsMs = @($gaps)
+    }
+}
+
+<#
+.SYNOPSIS
+    Counts block overlay windows in a `dumpsys window` text.
+.DESCRIPTION
+    The overlay is a TYPE_ACCESSIBILITY_OVERLAY window with no task. Some devices
+    print the type name and others print 2032. Any accessibility overlay counts, so
+    run it with other accessibility services off or accept that limit.
+#>
+function Get-BlockOverlayWindowCount([string]$WindowDump) {
+    if ([string]::IsNullOrEmpty($WindowDump)) { return 0 }
+    return [regex]::Matches($WindowDump, '\bty=(?:ACCESSIBILITY_OVERLAY|2032)\b').Count
+}
+
+function Get-TestDeviceBlockOverlayCount {
+    $dump = Get-TestDeviceShellOutput -Command 'dumpsys window | grep -E "ty=ACCESSIBILITY_OVERLAY|ty=2032"'
+    return Get-BlockOverlayWindowCount -WindowDump $dump
+}
+
+function Get-TestDeviceDenialFlowSummary([string]$TargetPackage, [long]$SinceMs = 0) {
+    $logcat = Get-TestDeviceShellOutput -Command 'logcat -b system -d -v epoch -s ActivityTaskManager:I'
+    return Get-DenialFlowSummary -LogcatText $logcat -TargetPackage $TargetPackage -SinceMs $SinceMs
+}
+
+<#
+.SYNOPSIS
+    Waits until a denial flow after SinceMs finished and the guardian screen has focus.
+.DESCRIPTION
+    Focus alone can pass on a guardian screen left over from an earlier step, so the
+    wait also needs the START order from logcat. Take SinceMs with
+    Get-TestDeviceEpochTimeMs before launching the denied app.
+    Returns Success, Summary, Focus, and ElapsedSeconds.
+#>
+function Wait-ForDenialFlow(
+    [string]$TargetPackage,
+    [long]$SinceMs,
+    [int]$TimeoutSeconds = 10,
+    [int]$PollIntervalMilliseconds = 250,
+    [int]$ExpectedFlows = 1
+) {
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        $summary = Get-TestDeviceDenialFlowSummary -TargetPackage $TargetPackage -SinceMs $SinceMs
+        $focus = Assert-WindowFocus -ExpectedActivity "GuardianApprovalActivity" -PassThru
+        $success = ($summary.Flows -ge $ExpectedFlows) -and $focus.Success
+        if (-not $success) { Start-Sleep -Milliseconds $PollIntervalMilliseconds }
+    } while (-not $success -and $watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    return [pscustomobject]@{
+        Success = $success
+        Summary = $summary
+        Focus = $focus
+        ElapsedSeconds = [math]::Round($watch.Elapsed.TotalSeconds, 1)
+    }
 }
 
 function New-GuardianPinAuthConfig(
