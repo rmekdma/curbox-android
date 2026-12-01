@@ -94,11 +94,12 @@ try {
     }
 
     Write-Step "5. Safely waiting until scheduled time arrives (minute ${startMinute}:00)..."
+    # Taken before the wait: the denial flow can finish within the minute rollover.
+    $timeRangeSinceMs = Get-TestDeviceEpochTimeMs
     Wait-DeviceMinute -TargetMinute $startMinute
 
     Write-Step "6. Monitoring for real-time GuardianApprovalActivity interception (polling up to ${MaxPollSeconds}s)..."
     $pollSw = [System.Diagnostics.Stopwatch]::StartNew()
-    $timeRangeSinceMs = Get-TestDeviceEpochTimeMs
     $intercepted = $false
     $lastFocus = ""
 

@@ -828,6 +828,18 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
             (Test-AccessibilityServiceBound -ActivityServicesOutput ($dump -replace '1676:system/1000', '2222:other/1000')) | Should Be $false
         }
 
+        It "recognizes a service record with a client suffix (Lenovo TB373FU)" {
+            $dump = @"
+* ServiceRecord{3a49886 u0 neth.iecal.curbox.debug/neth.iecal.curbox.services.AppBlockerService c:android}
+  app=ProcessRecord{def 6141:neth.iecal.curbox.debug:app_blocker_service/u0a221}
+  requested=true received=true hasBound=true doRebind=false
+  * Client AppBindRecord{xyz ProcessRecord{abc 1676:system/1000}}
+  ConnectionRecord{xyz u0 CR neth.iecal.curbox.debug/neth.iecal.curbox.services.AppBlockerService:@abc}
+"@
+            (Test-AccessibilityServiceBound -ActivityServicesOutput $dump) | Should Be $true
+            (Test-AccessibilityServiceBound -ActivityServicesOutput $dump -PackageName "neth.iecal.curbox") | Should Be $false
+        }
+
         It "rejects a label alone and an empty service dump" {
             (Test-AccessibilityServiceBound -ActivityServicesOutput 'Bound services:{Service[label=Curbox App Blocker]}') | Should Be $false
             (Test-AccessibilityServiceBound -ActivityServicesOutput '') | Should Be $false

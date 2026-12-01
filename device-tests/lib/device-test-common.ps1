@@ -1281,7 +1281,8 @@ function Test-AccessibilityServiceBound(
     $escapedComponent = [regex]::Escape($component)
     $escapedProcess = [regex]::Escape("${PackageName}:app_blocker_service")
     # Accessibility's bound list identifies services by label, which both builds share.
-    return ($ActivityServicesOutput -match "ServiceRecord\{[^}]*\s$escapedComponent\}" -and
+    # Some builds append the client after the component, e.g. "... AppBlockerService c:android}".
+    return ($ActivityServicesOutput -match "ServiceRecord\{[^}]*\s$escapedComponent(?:\s[^}]*)?\}" -and
         $ActivityServicesOutput -match "app=ProcessRecord\{[^}]*\s\d+:$escapedProcess/" -and
         $ActivityServicesOutput -match 'requested=true\s+received=true\s+hasBound=true' -and
         $ActivityServicesOutput -match 'Client AppBindRecord\{[^\r\n]*\d+:system/\d+' -and
