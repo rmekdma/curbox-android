@@ -115,6 +115,7 @@ import neth.iecal.curbox.domain.apprules.LiveRuleNotificationModel
 import neth.iecal.curbox.domain.apprules.LiveRuleNotificationStateCalculator
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
+import neth.iecal.curbox.ui.activity.GuardianApprovalTextFormatter
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.UseDayResetTime
 import neth.iecal.curbox.utils.UsageResetManager
@@ -687,6 +688,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 windows = BlockOverlayWindowManager(
                     service,
                     ::overlayBoundsFor,
+                    ::overlayReasonFor,
                     onOpenRequested = { blockOverlay?.onOpenGuardianRequested(it) }
                 ),
                 scheduleCheck = { delayMs ->
@@ -1220,6 +1222,18 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     private fun openGuardianScreenFromOverlay(packageName: String) {
         val denials = overlayDenials[packageName]?.takeIf { it.isNotEmpty() } ?: return
         service.startActivity(createGuardianApprovalIntent(service, packageName, denials))
+    }
+
+    /**
+     * Text for the cover, from the same denial snapshot the tap hands to the guardian screen. A
+     * formatting failure is logged and the cover shows without text.
+     */
+    private fun overlayReasonFor(packageName: String): CharSequence? = try {
+        overlayDenials[packageName]?.takeIf { it.isNotEmpty() }
+            ?.let { GuardianApprovalTextFormatter.formatDenials(service, it, includeStatus = false) }
+    } catch (error: Throwable) {
+        logNonFatal(error)
+        null
     }
 
     private fun clearBlockOverlay() {

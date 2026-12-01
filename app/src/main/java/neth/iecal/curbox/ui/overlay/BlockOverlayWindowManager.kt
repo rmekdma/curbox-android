@@ -10,6 +10,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import neth.iecal.curbox.R
 import neth.iecal.curbox.domain.apprules.BlockOverlayWindows
@@ -45,25 +46,32 @@ internal object BlockOverlaySpec {
  *
  * [boundsFor] returns the area of the app's own window, or null when the app fills the screen
  * or its bounds cannot be read. Null covers the whole screen, which fails closed.
+ *
+ * [reasonFor] returns why the app is denied, or null for none. It is read on every show, so a
+ * refreshed cover follows the latest denial. A throwing provider costs the text, never the cover.
  * Main thread only.
  */
 class BlockOverlayWindowManager(
     private val context: Context,
     private val boundsFor: (String) -> Rect?,
+    private val reasonFor: (String) -> CharSequence?,
     private val onOpenRequested: (String) -> Unit
 ) : BlockOverlayWindows {
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val views = mutableMapOf<String, View>()
+    private val views = mutableMapOf<String, BlockOverlayView>()
 
     override fun show(packageName: String) {
         val params = layoutParams(boundsFor(packageName))
+        val reason = reasonFor(packageName)
         val existing = views[packageName]
         if (existing != null) {
+            existing.setReason(reason)
             windowManager.updateViewLayout(existing, params)
             return
         }
         val view = BlockOverlayView(context) { onOpenRequested(packageName) }
+        view.setReason(reason)
         windowManager.addView(view, params)
         views[packageName] = view
     }
@@ -93,16 +101,36 @@ class BlockOverlayWindowManager(
 }
 
 private class BlockOverlayView(context: Context, onOpenTap: () -> Unit) : FrameLayout(context) {
+    private val reasonView = TextView(context).apply {
+        textSize = 18f
+        setTextColor(Color.WHITE)
+        gravity = Gravity.START
+        setPadding(0, 32, 0, 0)
+        visibility = View.GONE
+    }
+
+    fun setReason(reason: CharSequence?) {
+        reasonView.text = reason
+        reasonView.visibility = if (reason.isNullOrEmpty()) View.GONE else View.VISIBLE
+    }
+
     init {
         setBackgroundColor(Color.parseColor("#202020"))
         isClickable = true
         addView(
-            TextView(context).apply {
-                setText(R.string.block_overlay_message)
-                textSize = 24f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
+            LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(48, 48, 48, 48)
+                addView(
+                    TextView(context).apply {
+                        setText(R.string.block_overlay_message)
+                        textSize = 24f
+                        setTextColor(Color.WHITE)
+                        gravity = Gravity.CENTER
+                    }
+                )
+                addView(reasonView)
             },
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         )
