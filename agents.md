@@ -68,10 +68,13 @@ Consequences:
 - Every field must have a default value so older stored JSON still loads. Do not rename fields casually.
 - Add a setting through `Settings`, an `updateX()` method in `DataStoreManager`, the UI, and the feature's refresh path.
 - Restriction settings are gated by the settings change delay (`PendingSettingsChange`). Weakening a restriction is delayed; stricter changes apply immediately. For every new gated field, update all of:
-  1. `GatedSettingsField`
-  2. The `withFieldValue` branch
-  3. `utils/RestrictionComparator.kt`
-  4. The label in `ui/fragments/main/reducers/advanced/SettingsChangeDelayFragment.kt`
+  1. `GatedSettingsField` in `data/models/SettingsChangeDelayConfig.kt`
+  2. `withFieldValue` in `utils/DataStore.kt`: parses the pending JSON back into `Settings`
+  3. `syncedFieldValueJson` in `utils/DataStore.kt`: serializes the field value for sync
+  4. `RestrictionComparator.isSameOrStricter` in `utils/RestrictionComparator.kt`: decides whether a change weakens the restriction
+  5. `SettingsChangeDelayUtils.fieldLabel` in `utils/SettingsChangeDelayUtils.kt`: the label shown to the user
+- None of these four `when` blocks has an `else`, so the compiler catches a missed branch.
+- The compiler does not check that the new `updateX()` in `DataStoreManager` goes through the delay gate. Check that by hand.
 
 ### Room data
 
