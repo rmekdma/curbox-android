@@ -1,0 +1,3 @@
+When an app is blocked, you go straight to Home and the parent screen opens.
+A cover shows why an app is blocked.
+Todo School days with no study now count as zero instead of an error.
