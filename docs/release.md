@@ -38,13 +38,13 @@ Build, sign, and verify a Full APK from a clean Windows checkout. Create the Git
 
    ```powershell
    $keyStore = Join-Path $env:USERPROFILE '.android\debug.keystore'
-   & "$env:JAVA_HOME\bin\keytool.exe" -list -v -keystore $keyStore -alias androiddebugkey
+   & "$env:JAVA_HOME\bin\keytool.exe" -list -v -keystore $keyStore -alias androiddebugkey -storepass android
    if ($LASTEXITCODE -ne 0) { throw 'Could not read the release key.' }
    ```
 
-   Enter the local keystore password when prompted. If the file is missing or its fingerprint differs, stop and locate the original release key and credentials. Never generate a replacement key.
+   The keystore and key use the Android SDK default debug password `android`, so the commands pass it directly and need no prompt. If the file is missing or its fingerprint differs, stop and locate the original release key and credentials. Never generate a replacement key.
 
-4. **Align, sign, and verify.** The signing commands prompt for local passwords; keep passwords out of command history.
+4. **Align, sign, and verify.**
 
    ```powershell
    $sdk = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
@@ -56,7 +56,7 @@ Build, sign, and verify a Full APK from a clean Windows checkout. Create the Git
 
    & (Join-Path $buildTools 'zipalign.exe') -f -v 4 $unsigned $aligned
    if ($LASTEXITCODE -ne 0) { throw 'APK alignment failed.' }
-   & (Join-Path $buildTools 'apksigner.bat') sign --ks $keyStore --ks-key-alias androiddebugkey --out $signed $aligned
+   & (Join-Path $buildTools 'apksigner.bat') sign --ks $keyStore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out $signed $aligned
    if ($LASTEXITCODE -ne 0) { throw 'APK signing failed.' }
    & (Join-Path $buildTools 'zipalign.exe') -c -v 4 $signed
    if ($LASTEXITCODE -ne 0) { throw 'Signed APK alignment check failed.' }
