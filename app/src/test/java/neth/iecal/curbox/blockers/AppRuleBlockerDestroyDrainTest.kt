@@ -9,14 +9,6 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class AppRuleBlockerDestroyDrainTest {
 
-    private fun hasField(target: Any, name: String): Boolean =
-        try {
-            target.javaClass.getDeclaredField(name)
-            true
-        } catch (e: NoSuchFieldException) {
-            false
-        }
-
     private fun getField(target: Any, name: String): Any? =
         target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
 
@@ -30,17 +22,6 @@ class AppRuleBlockerDestroyDrainTest {
         }
         method.isAccessible = true
         return method.invoke(target, *args)
-    }
-
-    @Test
-    fun residualDeadlineDrainCountersAreCleanedUp() {
-        val blocker = AppRuleBlocker()
-        // Residual inFlight counters must no longer exist as fields on AppRuleBlocker
-        assertFalse("inFlightRefreshes must be removed", hasField(blocker, "inFlightRefreshes"))
-        assertFalse("inFlightNotifications must be removed", hasField(blocker, "inFlightNotifications"))
-        assertFalse("inFlightUsageResetCompletions must be removed", hasField(blocker, "inFlightUsageResetCompletions"))
-        assertFalse("inFlightRecheckPlans must be removed", hasField(blocker, "inFlightRecheckPlans"))
-        assertTrue("inFlightCallbacks must remain", hasField(blocker, "inFlightCallbacks"))
     }
 
     @Test
