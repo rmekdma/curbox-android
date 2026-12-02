@@ -1,0 +1,7 @@
+# 앱 규칙 집행 상태는 main looper 하나가 소유한다
+
+앱 규칙 집행(`AppRuleBlocker`)은 여러 thread가 lock 여러 개(`runtimeLock`, `wakeSchedulerLock`, `decisionWorkerLock`, `refreshMutex`, 보호자 coordinator lock)와 permit/drain 회계로 같은 상태를 나눠 썼다. 그 결과 lock 순서 역전으로 main이 멈출 수 있는 경로, 현재성 확인과 효과 실행 사이의 틈, lock 안 Binder 호출이 생겼고, 고칠 때마다 규칙을 사람이 기억해야 했다. 이제 집행 상태는 main looper 하나만 읽고 쓴다. 다른 thread(결정 worker, IO 계산)는 값 message를 main에 post할 뿐 상태를 만지지 않는다. main은 Room, 파일, `runBlocking`, lock을 기다리지 않고, 다른 thread는 main의 작업 완료를 기다리지 않는다. 오래된 결과는 main이 효과를 실행하는 같은 작업 안에서 현재성(연결, worker, revision, recheck 세대)을 확인해 버리므로, 확인과 실행 사이에 다른 thread가 끼어들 수 없다. 예외는 결정 worker 생성 때 잡는 휴식 주기 저장소의 lock 하나다. 이 lock은 작은 파일 쓰기만 감싸고 다른 lock을 잡지 않으므로 교착을 만들 수 없다. 이 규칙은 핵심 파일에서 `synchronized`, `runBlocking`, `Mutex`, 대기 호출을 금지하는 소스 스캔 테스트와, 상태 접근 지점의 debug 전용 main thread 확인으로 고정한다(목표 구조. 전환 중에는 로그로 시작한다). main에 올리는 작업은 모두 실패를 격리하는 한 helper를 지나므로, 처리 하나가 실패해도 접근성 서비스는 죽지 않는다. 목표 구조에서 현재성 확인은 효과 실행이 지나는 한 곳에 둔다.
+
+main을 고른 이유는 이벤트 캡처, receiver, wake 발화, 차단 가림막이 이미 main에서 돌고, `onDestroy`와 재연결의 동기 정리(가림막 제거)가 main에서 오기 때문이다. 전용 직렬 thread를 두는 안도 교착 없이 성립하지만 모든 main 입력에 thread 이동이 하나씩 늘어난다. 규칙 평가와 세션 원장 쓰기는 지금처럼 결정 worker(IO)에 남으므로 main에 무거운 일이 오지 않는다. 비용은 AlarmManager, broadcast, 알림 같은 Binder 호출이 main에서 실행된다는 점이다.
+
+첫 설정 읽기는 setup에서 기다리지 않는다. 앱 규칙은 첫 설정을 적용하는 순간에만 ready가 되고, 그 전 입력은 지금처럼 버린다. ready가 되는 순간 사용 시간 기록을 결정 worker로 넘기고 현재 화면을 한 번 다시 판정하므로, 거부된 앱이 열린 채 남지 않는다. 설정 읽기가 실패하면 ready가 되지 않고 기존 사용 시간 기록 경로가 계속 동작한다.
