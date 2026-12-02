@@ -22,7 +22,7 @@ class TodoApiTest {
         try {
             val report = HttpTodoApi(server.url("/").toString()).report(TodoSession("123", "synthetic"), Subject.MATH, "child", "20261105")
             val request = server.takeRequest()
-            assertEquals("/v3/todoschool/report/daily/math", request.path)
+            assertEquals("/v4/todoschool/report/daily/math", request.path)
             assertEquals("Bearer synthetic", request.getHeader("Authorization"))
             assertEquals(DailyReport(2), report)
         } finally { server.shutdown() }
@@ -42,8 +42,8 @@ class TodoApiTest {
             repeat(3) { server.takeRequest() }
             val korean = server.takeRequest()
             val math = server.takeRequest()
-            assertEquals("/v3/todoschool/report/daily/hangeul", korean.path)
-            assertEquals("/v3/todoschool/report/daily/math", math.path)
+            assertEquals("/v4/todoschool/report/daily/hangeul", korean.path)
+            assertEquals("/v4/todoschool/report/daily/math", math.path)
             assertTrue(korean.body.readUtf8().contains("\"yyyymmdd\":\"20261105\""))
             assertTrue(math.body.readUtf8().contains("\"yyyymmdd\":\"20261105\""))
         } finally { server.shutdown() }
@@ -60,6 +60,32 @@ class TodoApiTest {
             val session = TodoSession("123", "synthetic")
             durations.forEach { assertEquals(DailyReport(1), api.report(session, Subject.MATH, "child", "20261105")) }
             assertEquals(DailyReport(0, emptyMap()), api.report(session, Subject.MATH, "child", "20261105"))
+        } finally { server.shutdown() }
+    }
+
+    @Test fun `a day without learning is a zero report while other rejections still fail`() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"result":false,"errorCode":"CR01"}"""))
+        server.enqueue(MockResponse().setBody("""{"result":false,"errorCode":"CSE99"}"""))
+        server.start()
+        try {
+            val api = HttpTodoApi(server.url("/").toString())
+            val session = TodoSession("123", "synthetic")
+            assertEquals(DailyReport(0, emptyMap()), api.report(session, Subject.ENGLISH, "child", "20261202"))
+            assertEquals(LearningFailure.SERVER, assertThrows(TodoApiException::class.java) { api.report(session, Subject.ENGLISH, "child", "20261202") }.kind)
+        } finally { server.shutdown() }
+    }
+
+    @Test fun `a subject without learning adds no minutes to the award lookup`() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"result":true,"data":[{"name":"Child","userId":"ko"}]}"""))
+        server.enqueue(MockResponse().setBody("""{"result":true,"data":[{"name":"Child","userId":"math"}]}"""))
+        server.enqueue(MockResponse().setBody("""{"result":true,"data":[]}"""))
+        server.enqueue(MockResponse().setBody("""{"result":false,"errorCode":"CR01"}"""))
+        server.enqueue(MockResponse().setBody("""{"result":true,"data":{"contentsHistory":{"daily":[{}]},"learningSecondsByCategory":{"course":120}}}"""))
+        server.start()
+        try {
+            assertEquals(2L, TodoAwardLookup(HttpTodoApi(server.url("/").toString())).minutes(TodoSession("123", "synthetic"), "Child", "20261202"))
         } finally { server.shutdown() }
     }
 
