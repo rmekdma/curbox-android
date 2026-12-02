@@ -117,6 +117,7 @@ import neth.iecal.curbox.domain.apprules.LiveRuleNotificationFormatter
 import neth.iecal.curbox.domain.apprules.LiveRuleNotificationModel
 import neth.iecal.curbox.domain.apprules.LiveRuleNotificationStateCalculator
 import neth.iecal.curbox.services.BaseBlockingService
+import neth.iecal.curbox.services.runAppRuleCheckAtSynchronousServiceBoundary
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import neth.iecal.curbox.ui.activity.GuardianApprovalTextFormatter
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
@@ -202,6 +203,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     companion object {
         const val INTENT_ACTION_REFRESH_APP_RULES = "neth.iecal.curbox.refresh.app_rules"
         private const val MILLIS_PER_MINUTE = 60_000L
+        internal const val OWNER_VIOLATION_TAG = "AppRuleOwner"
         private const val MAX_VISIBILITY_RETRIES = 3
         private const val MAX_SCHEDULER_POST_ATTEMPTS = 3
         private const val VISIBILITY_RETRY_DELAY_MS = 250L
@@ -278,6 +280,53 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
         return h
     }
+
+    /** Test seam: replaces the main looper post in [postToOwner]. */
+    @Volatile
+    internal var ownerPostForTesting: ((Runnable) -> Unit)? = null
+
+    /** Test seam: sees every non fatal report that [logNonFatal] receives. */
+    internal var nonFatalObserverForTesting: ((Throwable) -> Unit)? = null
+
+    /**
+     * Runs [block] on the main looper, the only thread that touches wake scheduling. The caller
+     * does not wait for it. A failure in one task never reaches the service or the next task:
+     * cancellation is dropped silently and anything else is logged as non fatal. Nothing is
+     * rethrown, because a Runnable on the main looper has no coroutine to catch it and the
+     * process would die.
+     */
+    internal fun postToOwner(name: String, block: () -> Unit) {
+        val task = Runnable {
+            runAppRuleCheckAtSynchronousServiceBoundary(
+                action = block,
+                onCancellation = {},
+                onNonFatal = { logNonFatal(IllegalStateException("Owner task failed: $name", it)) }
+            )
+        }
+        val testPost = ownerPostForTesting
+        if (testPost != null) testPost(task) else getHandler().post(task)
+    }
+
+    /**
+     * Debug only. Warns when a wake scheduling access runs off the main looper. It only logs
+     * because reflection tests still call these paths from the test thread.
+     */
+    private fun checkOwner(site: String) {
+        if (!BuildConfig.DEBUG) return
+        // A check must never break the caller. JVM unit tests have no Looper at all.
+        runCatching {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                // The stack tells a test driven call from a production one, because IO and
+                // Default coroutine threads share their names.
+                Log.w(
+                    OWNER_VIOLATION_TAG,
+                    "$site off main thread=${Thread.currentThread().name}",
+                    Throwable()
+                )
+            }
+        }
+    }
+
     /** Main thread only. Created in [setup] and cleared in [destroyInternal]. */
     private var blockOverlay: BlockOverlayCoordinator? = null
     /** Denial rows of each covered app. The guardian screen opens with them after Home. */
@@ -770,25 +819,27 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                     // Allocate ordering at the source observation, before this emission can
                     // wait for the shared publication path.
                     val reservation = sourceOrderSequencer.reserveRuntimePublication()
-                    // Serialize settings emissions with the explicit refresh receiver. A
-                    // burst of DataStore writes must not let an older refresh publish after a
-                    // newer one.
-                    val accepted = refreshMutex.withLock {
-                        applyAndSubmitRuntimePublication(
-                            connectionGeneration = connectionGeneration,
-                            settings = settings,
-                            sourceOrderIdentity = reservation.sourceOrderIdentity,
-                            runtimeRevision = reservation.runtimeRevision
-                        )
+                    // Serialize settings emissions with the explicit refresh receiver. The
+                    // post happens under the mutex, so the main looper applies publications in
+                    // the same order the mutex admitted them.
+                    refreshMutex.withLock {
+                        postToOwner("settings refresh") {
+                            val accepted = applyAndSubmitRuntimePublication(
+                                connectionGeneration = connectionGeneration,
+                                settings = settings,
+                                sourceOrderIdentity = reservation.sourceOrderIdentity,
+                                runtimeRevision = reservation.runtimeRevision
+                            )
+                            if (!isReadyForChecks(connectionGeneration)) return@postToOwner
+                            if (accepted) {
+                                postVisibleApplicationCheck(
+                                    connectionGeneration = connectionGeneration,
+                                    observationKind = ObservationKind.REFRESH
+                                )
+                            }
+                            updateLiveNotification()
+                        }
                     }
-                    if (!isReadyForChecks(connectionGeneration)) return@collect
-                    if (accepted) {
-                        postVisibleApplicationCheck(
-                            connectionGeneration = connectionGeneration,
-                            observationKind = ObservationKind.REFRESH
-                        )
-                    }
-                    updateLiveNotification()
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -978,6 +1029,8 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 repository = sessionRepository,
                 outcomeSink = object : DecisionOutcomeSink {
                     override fun publish(outcome: DecisionOutcome) {
+                        // The whole body moves together so outcomes keep their arrival order.
+                        postToOwner("decision outcome") {
                         decisionOutcomeSinkObserver?.invoke(outcome)
                         when (outcome) {
                             is DecisionOutcome.EnforcementOutcome -> {
@@ -1025,6 +1078,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                             is DecisionOutcome.SettlementFinished -> {
                                 onSettlementFinished(workerInstanceToken, outcome)
                             }
+                        }
                         }
                     }
                 },
@@ -1378,6 +1432,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             // Revalidate immediately after the delivery barrier and before scheduler state or
             // registration changes. Destroy can cancel the reserved permit while the observer is
             // blocked.
+            checkOwner("applyRecheckPlan")
             synchronized(wakeSchedulerLock) {
                 if (!isCurrentWorkerRecheck(workerInstanceToken, update)) return
                 val plan = update.plan
@@ -1679,13 +1734,15 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                     // Handler delays use uptime and may be held during doze. A light, once per
                     // minute reconciliation repairs a missed wall-clock boundary after wake;
                     // screen-on/user-present also trigger this path immediately.
-                    if (captureRuleRuntime().snapshot.appRules.any { it.isActive }) {
-                        postVisibleApplicationCheck(
-                            connectionGeneration = connectionGeneration,
-                            observationKind = ObservationKind.REFRESH
-                        )
+                    postToOwner("notification tick") {
+                        if (captureRuleRuntime().snapshot.appRules.any { it.isActive }) {
+                            postVisibleApplicationCheck(
+                                connectionGeneration = connectionGeneration,
+                                observationKind = ObservationKind.REFRESH
+                            )
+                        }
+                        updateLiveNotification()
                     }
-                    updateLiveNotification()
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -2067,29 +2124,31 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 try {
                     if (!isReadyForChecks(connectionGeneration)) return@launch
                     refreshMutex.withLock {
-                        if (!isReadyForChecks(connectionGeneration)) return@withLock false
-                        val packageScopeChanged = refreshPackageScope(
+                        if (!isReadyForChecks(connectionGeneration)) return@withLock
+                        refreshPackageScope(
                             runtimeRevision = reservation.runtimeRevision,
                             connectionGeneration = connectionGeneration
                         )
                         val settings = service.dataStoreManager.settings.first()
-                        if (!isReadyForChecks(connectionGeneration)) return@withLock false
-                        val accepted = applyAndSubmitRuntimePublication(
-                            connectionGeneration = connectionGeneration,
-                            settings = settings,
-                            sourceOrderIdentity = reservation.sourceOrderIdentity,
-                            runtimeRevision = reservation.runtimeRevision
-                        )
-                        packageScopeChanged || accepted
+                        if (!isReadyForChecks(connectionGeneration)) return@withLock
+                        postToOwner("refresh broadcast") {
+                            applyAndSubmitRuntimePublication(
+                                connectionGeneration = connectionGeneration,
+                                settings = settings,
+                                sourceOrderIdentity = reservation.sourceOrderIdentity,
+                                runtimeRevision = reservation.runtimeRevision
+                            )
+                            if (!isReadyForChecks(connectionGeneration)) return@postToOwner
+                            // A refresh is also useful when the package reader returned the same
+                            // set: the window/root provider may have recovered since the last
+                            // event.
+                            postVisibleApplicationCheck(
+                                connectionGeneration = connectionGeneration,
+                                observationKind = ObservationKind.REFRESH
+                            )
+                            updateLiveNotification()
+                        }
                     }
-                    if (!isReadyForChecks(connectionGeneration)) return@launch
-                    // A refresh is also useful when the package reader returned the same set:
-                    // the window/root provider may have recovered since the last event.
-                    postVisibleApplicationCheck(
-                        connectionGeneration = connectionGeneration,
-                        observationKind = ObservationKind.REFRESH
-                    )
-                    updateLiveNotification()
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -2114,6 +2173,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         val observationBoundary = captureLifecycleBoundary() ?: return
         val connectionGeneration = observationBoundary.connectionGeneration
         val observationGeneration = observationBoundary.recheckGeneration
+        checkOwner("checkCurrentlyVisibleApplications")
         val scheduledTokensBeforeObservation = synchronized(wakeSchedulerLock) {
             scheduledWakeRegistrations.mapValues { (_, registration) -> registration.token }
         }
@@ -2292,6 +2352,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     @Suppress("UNUSED_PARAMETER")
     internal fun onWakeFromScheduler(key: String, token: Long) {
         if (!isReadyForChecks()) return
+        checkOwner("onWakeFromScheduler")
         val registration = synchronized(wakeSchedulerLock) {
             val registration = scheduledWakeRegistrations[key] ?: return
             if (registration.token != token) return
@@ -2347,8 +2408,10 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
             } catch (e: Throwable) {
                 logNonFatal(e)
             } finally {
-                scheduleNextSettlementAlarm()
-                postVisibleApplicationCheck(observationKind = ObservationKind.REFRESH)
+                postToOwner("settlement catchup") {
+                    scheduleNextSettlementAlarm()
+                    postVisibleApplicationCheck(observationKind = ObservationKind.REFRESH)
+                }
             }
         }
     }
@@ -2396,6 +2459,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         val runtime = captureRuleRuntime()
         val nowMs = observationWallClockMs()
         val nextBoundaryMs = ConfigurableUseDayCalculator(resetTime = runtime.resetTime).nextResetBoundaryAfter(nowMs)
+        checkOwner("scheduleNextSettlementAlarm")
         synchronized(wakeSchedulerLock) {
             scheduleWakeAtWallClockLocked(SETTLEMENT_WAKE_KEY, nextBoundaryMs)
         }
@@ -2962,16 +3026,26 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         if (!isReadyForChecks(connectionGeneration)) return
         val settings = service.dataStoreManager.settings.first()
         val reservation = sourceOrderSequencer.reserveRuntimePublication()
-        val accepted = refreshMutex.withLock {
-            applyAndSubmitRuntimePublication(
-                connectionGeneration = connectionGeneration,
-                settings = settings,
-                sourceOrderIdentity = reservation.sourceOrderIdentity,
-                runtimeRevision = reservation.runtimeRevision
-            )
-        }
-        if (!accepted) {
-            failGuardianCheckIfCurrent(checkIdentity)
+        refreshMutex.withLock {
+            postToOwner("guardian runtime refresh") {
+                val accepted = try {
+                    applyAndSubmitRuntimePublication(
+                        connectionGeneration = connectionGeneration,
+                        settings = settings,
+                        sourceOrderIdentity = reservation.sourceOrderIdentity,
+                        runtimeRevision = reservation.runtimeRevision
+                    )
+                } catch (error: CancellationException) {
+                    // postToOwner drops it without a record.
+                    throw error
+                } catch (error: Throwable) {
+                    logNonFatal(error)
+                    false
+                }
+                if (!accepted) {
+                    failGuardianCheckIfCurrent(checkIdentity)
+                }
+            }
         }
     }
 
@@ -2991,61 +3065,54 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         ensureDecisionWorker(request.lifecycleGeneration.value)?.submitGuardianDismissal(request)
     }
 
+    /** Runs on the main looper from the posted outcome body. */
     private fun publishGuardianDismissal(
         outcome: DecisionOutcome.GuardianDismissalReady,
         workerInstanceToken: AppRuleWorkerInstanceToken
     ) {
         val request = outcome.request
-        scope.launch {
-            try {
-                val dismissal = synchronized(runtimeLock) {
-                    val owner = guardianApprovalCoordinator.currentOwner()
-                    if (!isReadyForChecks() || !workerInstanceMatchesLocked(workerInstanceToken) ||
-                        outcome.runtimeRevision != latestRuntimeRevision ||
-                        request.lifecycleGeneration != currentLifecycleGeneration() ||
-                        owner?.screenRequestId != request.screenRequestId ||
-                        owner.packageName != request.packageName
-                    ) return@launch
-                    val nextCheckAtMs = outcome.nextCheckAtMs ?: Long.MAX_VALUE
-                    val windowCurrent = GuardianApprovalEvaluationWindow.isCurrent(
-                        evaluationZoneId = outcome.zoneId,
-                        currentZoneId = java.time.ZoneId.systemDefault().id,
-                        capturedAtWallClockMs = request.capturedAtWallMs,
-                        capturedAtElapsedRealtimeMs = request.capturedAtElapsedMs,
-                        validUntilWallClockMs = nextCheckAtMs,
-                        nowWallClockMs = observationWallClockMs(),
-                        nowElapsedRealtimeMs = observationElapsedRealtimeMs()
-                    )
-                    if (!windowCurrent) {
-                        scheduleRecheckAtWallClock(
-                            GUARDIAN_DISMISSAL_WAKE_KEY, observationWallClockMs() + 1L
-                        )
-                        return@launch
-                    }
-                    outcome.nextCheckAtMs?.let {
-                        scheduleRecheckAtWallClock(GUARDIAN_DISMISSAL_WAKE_KEY, it)
-                    }
-                    if (!outcome.allowed ||
-                        owner.confirmation?.phase == GuardianApprovalCoordinator.ConfirmationPhase.CHECKING ||
-                        owner.confirmation?.phase == GuardianApprovalCoordinator.ConfirmationPhase.OFFERED
-                    ) return@launch
-                    Intent(GuardianApprovalActivity.INTENT_ACTION_AUTO_DISMISS)
-                        .setPackage(service.packageName)
-                        .putExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID, request.screenRequestId)
-                        .putExtra(GuardianApprovalActivity.EXTRA_GUARDIAN_PACKAGE, request.packageName)
-                        .putExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID, serviceConnectionId)
-                        .putExtra(
-                            GuardianApprovalActivity.EXTRA_CONFIRMATION_VALID_UNTIL_WALL_CLOCK_MS,
-                            nextCheckAtMs
-                        )
-                }
-                service.sendBroadcast(dismissal)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                logNonFatal(error)
+        val dismissal = synchronized(runtimeLock) {
+            val owner = guardianApprovalCoordinator.currentOwner()
+            if (!isReadyForChecks() || !workerInstanceMatchesLocked(workerInstanceToken) ||
+                outcome.runtimeRevision != latestRuntimeRevision ||
+                request.lifecycleGeneration != currentLifecycleGeneration() ||
+                owner?.screenRequestId != request.screenRequestId ||
+                owner.packageName != request.packageName
+            ) return
+            val nextCheckAtMs = outcome.nextCheckAtMs ?: Long.MAX_VALUE
+            val windowCurrent = GuardianApprovalEvaluationWindow.isCurrent(
+                evaluationZoneId = outcome.zoneId,
+                currentZoneId = java.time.ZoneId.systemDefault().id,
+                capturedAtWallClockMs = request.capturedAtWallMs,
+                capturedAtElapsedRealtimeMs = request.capturedAtElapsedMs,
+                validUntilWallClockMs = nextCheckAtMs,
+                nowWallClockMs = observationWallClockMs(),
+                nowElapsedRealtimeMs = observationElapsedRealtimeMs()
+            )
+            if (!windowCurrent) {
+                scheduleRecheckAtWallClock(
+                    GUARDIAN_DISMISSAL_WAKE_KEY, observationWallClockMs() + 1L
+                )
+                return
             }
+            outcome.nextCheckAtMs?.let {
+                scheduleRecheckAtWallClock(GUARDIAN_DISMISSAL_WAKE_KEY, it)
+            }
+            if (!outcome.allowed ||
+                owner.confirmation?.phase == GuardianApprovalCoordinator.ConfirmationPhase.CHECKING ||
+                owner.confirmation?.phase == GuardianApprovalCoordinator.ConfirmationPhase.OFFERED
+            ) return
+            Intent(GuardianApprovalActivity.INTENT_ACTION_AUTO_DISMISS)
+                .setPackage(service.packageName)
+                .putExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID, request.screenRequestId)
+                .putExtra(GuardianApprovalActivity.EXTRA_GUARDIAN_PACKAGE, request.packageName)
+                .putExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID, serviceConnectionId)
+                .putExtra(
+                    GuardianApprovalActivity.EXTRA_CONFIRMATION_VALID_UNTIL_WALL_CLOCK_MS,
+                    nextCheckAtMs
+                )
         }
+        service.sendBroadcast(dismissal)
     }
 
     private fun enqueueCurrentGuardianApprovalEvaluation(connectionGeneration: Long) {
@@ -3667,13 +3734,16 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                         }
                     }
                     if (!isReadyForChecks(connectionGeneration)) return@launch
-                    // Package broadcasts must not erase unrelated boundary jobs. Visible apps are
-                    // reconciled and will replace only their own keyed job when needed.
-                    postVisibleApplicationCheck(
-                        connectionGeneration = connectionGeneration,
-                        observationKind = ObservationKind.REFRESH
-                    )
-                    updateLiveNotification()
+                    postToOwner("package change") {
+                        // Package broadcasts must not erase unrelated boundary jobs. Visible
+                        // apps are reconciled and will replace only their own keyed job when
+                        // needed.
+                        postVisibleApplicationCheck(
+                            connectionGeneration = connectionGeneration,
+                            observationKind = ObservationKind.REFRESH
+                        )
+                        updateLiveNotification()
+                    }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
@@ -4151,6 +4221,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 safeWallClockAdd(nowWallClockMs, UNKNOWN_VISIBILITY_RECOVERY_DELAY_MS)
             }
             try {
+                checkOwner("rearmPendingSchedulerWakeAfterPostFailure")
                 synchronized(wakeSchedulerLock) {
                     if (isReadyForChecks(connectionGeneration) &&
                         recheckGeneration.get() == observationGeneration &&
@@ -4256,6 +4327,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         packageName: String,
         dueAtWallClockMs: Long
     ) {
+        checkOwner("scheduleRecheckAtWallClock")
         synchronized(wakeSchedulerLock) {
             scheduleRecheckAtWallClockLocked(packageName, dueAtWallClockMs)
         }
@@ -4274,6 +4346,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         connectionGeneration: Long,
         observationGeneration: Long
     ) {
+        checkOwner("scheduleRecoveryRecheckIfUnchanged")
         synchronized(wakeSchedulerLock) {
             if (!isReadyForChecks(connectionGeneration) ||
                 recheckGeneration.get() != observationGeneration
@@ -4586,6 +4659,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         packageName: String,
         expectedToken: Long? = null
     ) {
+        checkOwner("cancelScheduledRecheck")
         synchronized(wakeSchedulerLock) {
             cancelScheduledRecheckLocked(packageName, expectedToken)
         }
@@ -4602,6 +4676,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     }
 
     private fun cancelScheduledRechecks() {
+        checkOwner("cancelScheduledRechecks")
         synchronized(wakeSchedulerLock) {
             scheduledWakeRegistrations.clear()
             wakeScheduler?.cancelAll()
@@ -4907,6 +4982,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     }
 
     private fun logNonFatal(error: Throwable) {
+        nonFatalObserverForTesting?.invoke(error)
         if (::crashLogger.isInitialized) {
             runCatching {
                 crashLogger.logNonFatalError(

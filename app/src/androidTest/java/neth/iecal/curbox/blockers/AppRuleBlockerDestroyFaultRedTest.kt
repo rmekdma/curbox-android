@@ -86,11 +86,10 @@ class AppRuleBlockerDestroyFaultRedTest {
         val publishedNotificationCount = AtomicInteger(0)
         val reconnectStarted = AtomicBoolean(false)
         val reconnectNotificationPublished = CountDownLatch(1)
-        val firstEvaluation = AtomicBoolean(true)
         val firstNotification = AtomicBoolean(true)
-        val oldEvaluationEntered = CountDownLatch(1)
-        val oldEvaluationCompleted = CountDownLatch(1)
-        val oldEvaluationRelease = CountDownLatch(1)
+        // The old evaluation is held as a queued task for the main looper, not as a callback that
+        // blocks main. A blocked main would stop destroy and reconnect from ever running.
+        val ownerPosts = OwnerPostHold(blocker)
         val oldNotificationEntered = CountDownLatch(1)
         val oldNotificationCompleted = CountDownLatch(1)
         val oldNotificationRelease = CountDownLatch(1)
@@ -119,14 +118,6 @@ class AppRuleBlockerDestroyFaultRedTest {
         blocker.evaluationResultObserver = { evaluation ->
             evaluationCount.incrementAndGet()
             evaluationAllowed.set(evaluation.isAllowed)
-            if (firstEvaluation.compareAndSet(true, false)) {
-                oldEvaluationEntered.countDown()
-                try {
-                    oldEvaluationRelease.await()
-                } finally {
-                    oldEvaluationCompleted.countDown()
-                }
-            }
         }
         blocker.notificationPostObserver = { _ ->
             if (firstNotification.compareAndSet(true, false)) {
@@ -170,26 +161,25 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             // Use the real accessibility event as the first-generation trigger; retain the
             // setup-posted callback so it can be delivered as stale work after reconnect.
+            ownerPosts.hold()
             sendWindowEvent(blocker, TARGET_PACKAGE)
-            check(oldEvaluationEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "first real-host setup did not reach evaluator publication"
-            }
             val oldWorker = getField(blocker, "decisionWorker") as SerializedDecisionWorker
+            val heldDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
+            while ((ownerPosts.heldCount() == 0 || oldWorker.drainSnapshot().hasWork) &&
+                android.os.SystemClock.elapsedRealtime() < heldDeadline) {
+                Thread.yield()
+            }
+            check(ownerPosts.heldCount() > 0) {
+                "first real-host setup did not queue its evaluator outcome for the owner"
+            }
             check(oldNotificationCompleted.count == 1L && !oldNotificationJob.isCompleted) {
                 "old notification must still be in flight at stop"
             }
-            check(oldEvaluationCompleted.count == 1L && oldWorker.drainSnapshot().hasWork) {
-                "old evaluation must still be in flight at stop"
-            }
 
             blocker.onDestroy()
-            check(oldEvaluationCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "destroy did not complete the cancelled old evaluator callback"
-            }
             check(oldNotificationCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "destroy did not complete the cancelled old notification callback"
             }
-            oldEvaluationRelease.countDown()
             oldNotificationRelease.countDown()
             check(awaitJobCompleted(oldNotificationJob)) { "old notification job did not finish" }
             val oldWorkerDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
@@ -199,6 +189,10 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(!oldWorker.drainSnapshot().hasWork) { "old worker did not finish" }
 
             reconnectStarted.set(true)
+            // Held tasks come from the old generation. The new generation posts normally, and the
+            // old tasks are delivered after the reconnect, which is the stale queued case.
+            val staleOwnerTasks = ownerPosts.heldCount()
+            ownerPosts.stopHolding()
             blocker.setup(service)
             blocker.setupReceivers()
             installDeterministicRuntime()
@@ -214,10 +208,12 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             check(!newWorker.drainSnapshot().hasWork) { "new setup worker did not settle" }
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            awaitQuiescent(blocker)
             val readsBeforeStaleDelivery = applicationWindowReads.get()
             val evaluationsBeforeStaleDelivery = evaluationCount.get()
             val notificationsBeforeStaleDelivery = publishedNotificationCount.get()
             val warningsBeforeStaleDelivery = service.covers.size
+            ownerPosts.deliverHeld()
             firstCallback.run()
             val staleWorkerDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
             while (newWorker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < staleWorkerDeadline) {
@@ -225,6 +221,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             check(!newWorker.drainSnapshot().hasWork) { "work after stale delivery did not finish" }
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            awaitQuiescent(blocker)
+            check(staleOwnerTasks > 0) { "no stale owner task was delivered" }
             check(applicationWindowReads.get() == readsBeforeStaleDelivery) { "stale callback read a window" }
             check(evaluationCount.get() == evaluationsBeforeStaleDelivery) { "stale callback published an evaluation" }
             check(publishedNotificationCount.get() == notificationsBeforeStaleDelivery) { "stale callback published a notification" }
@@ -248,7 +246,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "new event did not request its warning; allowed=" + evaluationAllowed.get()
             }
         } finally {
-            oldEvaluationRelease.countDown()
+            ownerPosts.release()
             oldNotificationRelease.countDown()
             blocker.onDestroy()
             runCatching {

@@ -857,11 +857,13 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
         val timeoutSendEntered = CountDownLatch(1)
         val releaseTimeoutSend = CountDownLatch(1)
         val timeoutASendCompleted = CountDownLatch(1)
-        val bOutcomeAtSink = CountDownLatch(1)
-        val releaseBOutcomeAtSink = CountDownLatch(1)
-        val bOutcomeSinkTimedOut = AtomicBoolean(false)
+        // Owner tasks are held from before B's retry. The first held one is B's runtime refresh,
+        // which is what enqueues B's evaluation, so B is not evaluated until the hold is
+        // released. That keeps B away from the single slot gate until B's own gate is armed.
+        // Blocking inside the outcome observer would block main, and main has to receive the
+        // gate arm broadcast.
+        val ownerPosts = OwnerPostHold(fixture.blocker)
         val handledByCheck = ConcurrentHashMap<String, CountDownLatch>()
-        val originalOutcomeSinkObserver = fixture.blocker.decisionOutcomeSinkObserver
         val outcomeHandledObserver: (GuardianApprovalCoordinator.CheckIdentity) -> Unit = { identity ->
             handledByCheck.computeIfAbsent(identity.checkId) { CountDownLatch(1) }.countDown()
         }
@@ -910,17 +912,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 "guardianOutcomeHandlerFinishedObserverForTest",
                 outcomeHandledObserver
             )
-            fixture.blocker.decisionOutcomeSinkObserver = { outcome ->
-                originalOutcomeSinkObserver?.invoke(outcome)
-                if (outcome is DecisionOutcome.GuardianApprovalEvaluationReady &&
-                    outcome.request.checkId == checkB
-                ) {
-                    bOutcomeAtSink.countDown()
-                    if (!releaseBOutcomeAtSink.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                        bOutcomeSinkTimedOut.set(true)
-                    }
-                }
-            }
             val gateAArmed = fixture.service.expectBroadcast {
                 it.action == AppRuleBlocker.INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE &&
                     it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
@@ -951,6 +942,7 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 GuardianApprovalCoordinator.ConfirmationPhase.TIMED_OUT
             )
 
+            ownerPosts.hold()
             fixture.receiveCheckSynchronously(
                 action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
                 checkId = checkB
@@ -967,20 +959,20 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
             // A and B use the single-slot production gate. Hold B at the real outcome sink after
             // A's gate is released, then install B's gate before allowing handler dispatch.
             fixture.releaseOutcomeGate(fixture.gateId)
+            val heldDeadline = android.os.SystemClock.elapsedRealtime() + GUARDIAN_WORKER_TEST_TIMEOUT_MS
+            while (ownerPosts.heldCount() == 0 &&
+                android.os.SystemClock.elapsedRealtime() < heldDeadline) {
+                Thread.sleep(5L)
+            }
             assertTrue(
-                "B's actual worker did not reach the outcome sink before production handling",
-                bOutcomeAtSink.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                "B's runtime refresh was not queued for the owner before production handling",
+                ownerPosts.heldCount() > 0
             )
             assertTrue(
                 "A's stale worker result did not finish after B became current",
                 handledByCheck.computeIfAbsent(checkA) { CountDownLatch(1) }
                     .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             )
-            assertEquals(
-                GuardianApprovalEvaluationStatus.COMPLETED,
-                fixture.awaitWorkerOutcome(checkB).status
-            )
-            assertTrue(fixture.awaitWorkerOutcome(checkB).evaluation?.isAllowed == true)
             assertConfirmation(
                 fixture,
                 checkB,
@@ -988,8 +980,12 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
             )
 
             val gateBId = fixture.armOutcomeGateWhenAvailable("guardian-host-gate-after-timeout")
-            releaseBOutcomeAtSink.countDown()
-            assertFalse("B outcome sink synchronization must release promptly", bOutcomeSinkTimedOut.get())
+            ownerPosts.release()
+            assertEquals(
+                GuardianApprovalEvaluationStatus.COMPLETED,
+                fixture.awaitWorkerOutcome(checkB).status
+            )
+            assertTrue(fixture.awaitWorkerOutcome(checkB).evaluation?.isAllowed == true)
 
             val reachedB = gateBReached.awaitBroadcast("B worker gate reach")
             assertTrue(reachedB.getBooleanExtra("guardian_test_gate_accepted", false))
@@ -1040,9 +1036,8 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
             )
         } finally {
             releaseTimeoutSend.countDown()
-            releaseBOutcomeAtSink.countDown()
+            ownerPosts.release()
             try {
-                fixture.blocker.decisionOutcomeSinkObserver = originalOutcomeSinkObserver
                 setField(fixture.blocker, "guardianOutcomeHandlerFinishedObserverForTest", null)
             } finally {
                 fixture.service.sendBroadcastObserver = null
