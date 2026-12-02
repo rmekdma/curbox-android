@@ -61,6 +61,10 @@ class AppBlockerService : BaseBlockingService() {
     private var appUsageTrackerReady = false
     private var appRuleBlockerReady = false
 
+    // Features whose setup or receiver registration failed. Their event handlers are skipped.
+    @Volatile
+    private var failedFeatures: Set<String> = emptySet()
+
     private var pluginHost: neth.iecal.curbox.plugins.PluginServiceHost? = null
     private var pluginJob: kotlinx.coroutines.Job? = null
 
@@ -95,11 +99,11 @@ class AppBlockerService : BaseBlockingService() {
         try { pluginHost?.event(event.eventType) } catch (t: Throwable) { crashLogger.logNonFatalError(Exception(t)) }
 
         try {
-            if (BuildConfig.SUPPORTS_ANTI_UNINSTALL) {
+            if (BuildConfig.SUPPORTS_ANTI_UNINSTALL && isReady(Feature.ANTI_UNINSTALL)) {
                 antiUninstallBlocker.doAntiUninstallCheck(event)
             }
-            grayScaleFilter.doGrayscaleCheck(event)
-            focusModeBlocker.doFocusModeCheck(event)
+            if (isReady(Feature.GRAYSCALE)) grayScaleFilter.doGrayscaleCheck(event)
+            if (isReady(Feature.FOCUS_MODE)) focusModeBlocker.doFocusModeCheck(event)
         } catch (t: Throwable) {
             Log.e("error", t.message ?: "Unknown error")
             crashLogger.logNonFatalError(Exception(t))
@@ -134,7 +138,7 @@ class AppBlockerService : BaseBlockingService() {
         )
 
         try {
-            mindfulMessage.onEvent(event)
+            if (isReady(Feature.MINDFUL_MESSAGE)) mindfulMessage.onEvent(event)
         } catch (t: Throwable) {
             Log.e("Mindful message error", t.toString())
             crashLogger.logNonFatalError(Exception(t))
@@ -156,13 +160,15 @@ class AppBlockerService : BaseBlockingService() {
         serviceScope.launch {
             for (event in eventChannel) {
                 try {
-                    websiteUsageTracker.onEvent(event)
-                    val reelComparator = reelScriptRunner.detect(event)
-                    reelUsageTracker.onEvent(event, reelComparator)
-                    reelsCountTracker.onEvent(event, reelComparator)
-                    reelBlocker.doViewBlockerCheck(event, reelComparator)
-                    keywordBlocker.checkIfUnsupportedBrowser(event)
-                    if (BuildConfig.SUPPORTS_UI_HIDER) {
+                    if (isReady(Feature.WEBSITE_USAGE)) websiteUsageTracker.onEvent(event)
+                    // Without the script runner, features still work with a null comparator.
+                    val reelComparator =
+                        if (isReady(Feature.REEL_SCRIPT)) reelScriptRunner.detect(event) else null
+                    if (isReady(Feature.REEL_USAGE)) reelUsageTracker.onEvent(event, reelComparator)
+                    if (isReady(Feature.REELS_COUNT)) reelsCountTracker.onEvent(event, reelComparator)
+                    if (isReady(Feature.REEL_BLOCKER)) reelBlocker.doViewBlockerCheck(event, reelComparator)
+                    if (isReady(Feature.KEYWORD_BLOCKER)) keywordBlocker.checkIfUnsupportedBrowser(event)
+                    if (BuildConfig.SUPPORTS_UI_HIDER && isReady(Feature.UI_HIDER)) {
                         uiHider.doUiHiderCheck(event)
                     }
                 } catch (t: Throwable) {
@@ -179,7 +185,7 @@ class AppBlockerService : BaseBlockingService() {
         serviceScope.launch(Dispatchers.IO) {
             for (observation in websiteObservationChannel) {
                 try {
-                    keywordBlocker.onWebsiteObserved(observation)
+                    if (isReady(Feature.KEYWORD_BLOCKER)) keywordBlocker.onWebsiteObserved(observation)
                 } catch (t: Throwable) {
                     if (t is CancellationException) throw t
 
@@ -204,26 +210,38 @@ class AppBlockerService : BaseBlockingService() {
                 catch (t: Throwable) { crashLogger.logNonFatalError(Exception(t)) }
             }
         } catch (t: Throwable) { cleanupPlugins(); crashLogger.logNonFatalError(Exception(t)) }
-        focusModeBlocker.setupFocusMode(this)
-        autoDnd.setup(this)
-        reelBlocker.setupBlocker(this)
-        reelScriptRunner.setup(this)
-        keywordBlocker.setupBlocker(this)
-        grayScaleFilter.setup(this)
-        if (BuildConfig.SUPPORTS_UI_HIDER) {
-            uiHider.setupBlocker(this)
-            nodePicker.setupBlocker(this)
-        }
-        if (BuildConfig.SUPPORTS_ANTI_UNINSTALL) {
-            antiUninstallBlocker.setupBlocker(this)
-        }
-
-        reelUsageTracker.setup(this)
-        reelsCountTracker.setup(this, reelsOverlayManager, reelUsageTracker::onReelCounted)
-        mindfulMessage.setup(this)
-        websiteUsageTracker.setup(this) { observation ->
-            websiteObservationChannel.trySend(observation)
-        }
+        failedFeatures = runContainedSteps(
+            steps = buildList {
+                add(Feature.FOCUS_MODE to { focusModeBlocker.setupFocusMode(this@AppBlockerService) })
+                add(Feature.AUTO_DND to { autoDnd.setup(this@AppBlockerService) })
+                add(Feature.REEL_BLOCKER to { reelBlocker.setupBlocker(this@AppBlockerService) })
+                add(Feature.REEL_SCRIPT to { reelScriptRunner.setup(this@AppBlockerService) })
+                add(Feature.KEYWORD_BLOCKER to { keywordBlocker.setupBlocker(this@AppBlockerService) })
+                add(Feature.GRAYSCALE to { grayScaleFilter.setup(this@AppBlockerService) })
+                if (BuildConfig.SUPPORTS_UI_HIDER) {
+                    add(Feature.UI_HIDER to { uiHider.setupBlocker(this@AppBlockerService) })
+                    add(Feature.NODE_PICKER to { nodePicker.setupBlocker(this@AppBlockerService) })
+                }
+                if (BuildConfig.SUPPORTS_ANTI_UNINSTALL) {
+                    add(Feature.ANTI_UNINSTALL to { antiUninstallBlocker.setupBlocker(this@AppBlockerService) })
+                }
+                add(Feature.REEL_USAGE to { reelUsageTracker.setup(this@AppBlockerService) })
+                add(Feature.REELS_COUNT to {
+                    reelsCountTracker.setup(
+                        this@AppBlockerService,
+                        reelsOverlayManager,
+                        reelUsageTracker::onReelCounted
+                    )
+                })
+                add(Feature.MINDFUL_MESSAGE to { mindfulMessage.setup(this@AppBlockerService) })
+                add(Feature.WEBSITE_USAGE to {
+                    websiteUsageTracker.setup(this@AppBlockerService) { observation ->
+                        websiteObservationChannel.trySend(observation)
+                    }
+                })
+            },
+            onFailure = ::logFeatureSetupFailure
+        )
         try {
             appUsageTracker.setup(this)
             appUsageTrackerReady = true
@@ -246,9 +264,6 @@ class AppBlockerService : BaseBlockingService() {
             // failed. Stop that partial instance even though the ready flag was not published.
             runCatching { appRuleBlocker.onDestroy() }
         }
-        neth.iecal.curbox.utils.UsageStatsCleaner.watch(this)
-
-        focusModeBlocker.setupReceivers()
         try {
             appRuleBlocker.setupReceivers()
         } catch (t: Throwable) {
@@ -263,14 +278,23 @@ class AppBlockerService : BaseBlockingService() {
             crashLogger.logNonFatalError(Exception(t))
             Log.e("AppRuleBlocker", "Settlement catchup failed", t)
         }
-        reelBlocker.setupReceivers()
-        keywordBlocker.setupReceivers()
-        grayScaleFilter.setupReceivers()
-        if (BuildConfig.SUPPORTS_UI_HIDER) {
-            uiHider.setupReceivers()
-            nodePicker.setupReceivers()
-        }
-        reelsCountTracker.setupReceivers()
+        failedFeatures = failedFeatures + runContainedSteps(
+            steps = buildList {
+                add(Feature.USAGE_STATS_CLEANER to {
+                    neth.iecal.curbox.utils.UsageStatsCleaner.watch(this@AppBlockerService)
+                })
+                add(Feature.FOCUS_MODE to { focusModeBlocker.setupReceivers() })
+                add(Feature.REEL_BLOCKER to { reelBlocker.setupReceivers() })
+                add(Feature.KEYWORD_BLOCKER to { keywordBlocker.setupReceivers() })
+                add(Feature.GRAYSCALE to { grayScaleFilter.setupReceivers() })
+                if (BuildConfig.SUPPORTS_UI_HIDER) {
+                    add(Feature.UI_HIDER to { uiHider.setupReceivers() })
+                    add(Feature.NODE_PICKER to { nodePicker.setupReceivers() })
+                }
+                add(Feature.REELS_COUNT to { reelsCountTracker.setupReceivers() })
+            },
+            onFailure = ::logFeatureSetupFailure
+        )
 
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(
@@ -336,6 +360,13 @@ class AppBlockerService : BaseBlockingService() {
         pluginJob = null
     }
 
+    private fun logFeatureSetupFailure(name: String, error: Throwable) {
+        crashLogger.logNonFatalError(if (error is Exception) error else Exception(error))
+        Log.e("AppBlockerService", "$name setup failed", error)
+    }
+
+    private fun isReady(feature: String) = feature !in failedFeatures
+
     private fun cleanupFeature(name: String, action: () -> Unit) {
         try {
             action()
@@ -350,6 +381,49 @@ class AppBlockerService : BaseBlockingService() {
             Log.e("AppBlockerService", "$name cleanup failed", error)
         }
     }
+}
+
+/** Feature names used to track which features failed setup. */
+private object Feature {
+    const val FOCUS_MODE = "FocusMode"
+    const val AUTO_DND = "AutoDnd"
+    const val REEL_BLOCKER = "ReelBlocker"
+    const val REEL_SCRIPT = "ReelScript"
+    const val KEYWORD_BLOCKER = "KeywordBlocker"
+    const val GRAYSCALE = "GrayScaleFilter"
+    const val UI_HIDER = "UiHider"
+    const val NODE_PICKER = "NodePicker"
+    const val ANTI_UNINSTALL = "AntiUninstallBlocker"
+    const val REEL_USAGE = "ReelUsageTracker"
+    const val REELS_COUNT = "ReelsCountTracker"
+    const val MINDFUL_MESSAGE = "MindfulMessage"
+    const val WEBSITE_USAGE = "WebsiteUsageTracker"
+    const val USAGE_STATS_CLEANER = "UsageStatsCleaner"
+}
+
+/**
+ * Runs every step in order, containing each failure so later steps still run.
+ *
+ * A failing step is reported once through [onFailure] and swallowed, except
+ * [CancellationException], which is rethrown. Returns the names of steps that failed.
+ */
+internal fun runContainedSteps(
+    steps: List<Pair<String, () -> Unit>>,
+    onFailure: (name: String, error: Throwable) -> Unit
+): Set<String> {
+    val failed = mutableSetOf<String>()
+    for ((name, step) in steps) {
+        try {
+            step()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            failed += name
+            // A broken reporter must not stop the remaining steps.
+            runCatching { onFailure(name, error) }
+        }
+    }
+    return failed
 }
 
 internal fun runAppRuleCheckAtSynchronousServiceBoundary(
