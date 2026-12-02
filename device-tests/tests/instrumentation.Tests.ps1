@@ -14,25 +14,10 @@ Describe 'Instrumentation entrypoint' {
         }
         $script:params = @{ DeviceId='serial'; TargetApkPath='fake.apk'; ExpectedApkSha256=('a' * 64); BuildToolsDirectory='tools'; InstrumentationApkPath='test.apk'; InstrumentationApkSha256=('b' * 64) }
     }
-    It 'excludes only the measurement from functional runs' {
-        Invoke-CurboxInstrumentation -Mode Functional @script:params
+    It 'runs the full suite with no selector' {
+        Invoke-CurboxInstrumentation @script:params
         Assert-MockCalled Assert-TargetApk -Times 1 -Scope It
-        Assert-MockCalled Get-TestDeviceShellOutput -ParameterFilter { $Command -match '-e notAnnotation neth.iecal.curbox.blockers.PerformanceMeasurement' } -Times 1
-    }
-    It 'rejects missing measurement identity before accessing a device' {
-        $failed = $false
-        try { Invoke-CurboxInstrumentation -Mode Performance @script:params } catch { $failed = $true }
-        $failed | Should Be $true
-        Assert-MockCalled Assert-AdbDevice -Times 0 -Scope It
-    }
-    It 'passes all six measurement identities to the exact method' {
-        Invoke-CurboxInstrumentation -Mode Performance @script:params -PseudonymousDeviceId device1 -SourceCommit abcdef1 -HarnessCommit abcdef2
-        Assert-MockCalled Get-TestDeviceShellOutput -Times 1 -ParameterFilter {
-            $Command -like '*class neth.iecal.curbox.blockers.AppRuleBlockerFixedFixtureP95MeasurementTest#measureFixedSyntheticFixtureP95*' -and
-            $Command -like '*t27RawDeviceSerial serial*' -and $Command -like '*t27PseudonymousDeviceId device1*' -and
-            $Command -like '*t27SourceCommit abcdef1*' -and $Command -like '*t27HarnessCommit abcdef2*' -and
-            $Command -like "*t27TargetApkSha256 $('a' * 64)*" -and $Command -like "*t27InstrumentationApkSha256 $('b' * 64)*"
-        }
+        Assert-MockCalled Get-TestDeviceShellOutput -ParameterFilter { $Command -eq 'am instrument -w -r neth.iecal.curbox.debug.test/androidx.test.runner.AndroidJUnitRunner' } -Times 1
     }
     It 'fails when runner reports failure' {
         Mock Get-TestDeviceShellOutput {
@@ -43,7 +28,7 @@ Describe 'Instrumentation entrypoint' {
             else { 'FAILURES!!!' }
         }
         $failed = $false
-        try { Invoke-CurboxInstrumentation -Mode Functional @script:params } catch { $failed = $true }
+        try { Invoke-CurboxInstrumentation @script:params } catch { $failed = $true }
         $failed | Should Be $true
     }
 }
