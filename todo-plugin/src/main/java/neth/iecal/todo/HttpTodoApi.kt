@@ -17,7 +17,8 @@ class TodoApiException(
     val authenticationRequired: Boolean = false,
     val kind: LearningFailure = if (authenticationRequired) LearningFailure.AUTHENTICATION else LearningFailure.SERVER,
     val httpStatus: Int? = null,
-    val resultRejected: Boolean = false
+    val resultRejected: Boolean = false,
+    val errorCode: String? = null
 ) : Exception()
 
 data class TodoChild(val name: String, val userIds: Map<Subject, String>)
@@ -36,8 +37,9 @@ class HttpTodoApi(private val baseUrl: String) : TodoApi {
             addProperty("yyyymmdd", date)
             addProperty("languageCode", "ko")
         }
-        return try { TodoReportParser.parse(subject, post("/v3/todoschool/report/daily/$path", body, session.token).toString()) }
-        catch (e: TodoApiException) { throw e } catch (e: java.io.IOException) { throw TodoApiException(kind = LearningFailure.NETWORK) } catch (e: Exception) { throw TodoApiException(kind = LearningFailure.INVALID_DATA) }
+        return try { TodoReportParser.parse(subject, post("/v4/todoschool/report/daily/$path", body, session.token).toString()) }
+        // Todo answers a day without any learning with CR01 instead of an empty report; its parent web shows it as no learning.
+        catch (e: TodoApiException) { if (e.errorCode == NO_LEARNING_RECORD) DailyReport(0, emptyMap()) else throw e } catch (e: java.io.IOException) { throw TodoApiException(kind = LearningFailure.NETWORK) } catch (e: Exception) { throw TodoApiException(kind = LearningFailure.INVALID_DATA) }
     }
 
     override fun catalog(session: TodoSession): List<TodoChild> {
@@ -74,11 +76,13 @@ class HttpTodoApi(private val baseUrl: String) : TodoApi {
                 val envelope = JsonParser.parseString(response.body?.string()).asJsonObject
                 val result = envelope.get("result")
                 if (result == null || !result.isJsonPrimitive || !result.asJsonPrimitive.isBoolean) throw TodoApiException(kind = LearningFailure.INVALID_DATA)
-                if (!result.asBoolean) throw TodoApiException(resultRejected = true)
+                if (!result.asBoolean) throw TodoApiException(resultRejected = true,
+                    errorCode = envelope.get("errorCode")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString)
                 envelope.get("data")?.takeUnless { it.isJsonNull } ?: throw TodoApiException(kind = LearningFailure.INVALID_DATA)
             }
         } catch (e: TodoApiException) { throw e } catch (e: java.io.IOException) { throw TodoApiException(kind = LearningFailure.NETWORK) } catch (e: Exception) { throw TodoApiException(kind = LearningFailure.INVALID_DATA) }
     }
+    private companion object { const val NO_LEARNING_RECORD = "CR01" }
     private val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS).build()
 
