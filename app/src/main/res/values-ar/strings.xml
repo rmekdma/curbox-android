@@ -92,9 +92,7 @@
     <string name="view_crash_logs">عرض سجلات الأعطال</string>
     <string name="group_name">الاسم</string>
     <string name="desc_10_apps_usage_based">10 تطبيقات • حسب الاستخدام</string>
-    <string name="no_app_groups_yet_create_one">لا توجد مجموعات تطبيقات بعد. أنشئ واحدة!</string>
     <string name="create_group">إنشاء مجموعة</string>
-    <string name="apps_to_block">التطبيقات المراد حجبها</string>
     <string name="select_apps_0">اختيار التطبيقات (0)</string>
     <string name="blocking_configuration">إعدادات الحجب</string>
     <string name="usage_based">حسب الاستخدام</string>
@@ -300,7 +298,6 @@
     <string name="dialog_title_select_date_range">اختر نطاق التاريخ</string>
     <string name="dialog_title_select_export_range">اختر نطاق التصدير</string>
     <string name="toast_unsupported_browser">متصفح غير مدعوم</string>
-    <string name="notification_title_remaining_usage">الاستخدام المتبقي قبل الحجب</string>
     <string name="notification_title_focus_mode_on">وضع التركيز مفعّل</string>
     <string name="onboarding_non_session_title">تم اكتشاف تثبيت خارج متجر التطبيقات</string>
     <string name="onboarding_restricted_settings_desc">يقيّد أندرويد 13 وما بعده خدمات إمكانية الوصول للتطبيقات المثبتة خارج متاجر التطبيقات (مثل F-Droid أو متجر Play). لتفعيل الأذونات، ستحتاج إلى السماح يدويًا بـ\'الإعدادات المقيدة\' لتطبيق Curbox. بدلًا من ذلك، يمكنك التثبيت عبر تطبيق F-Droid (وليس موقعه) لتجنب هذه المشكلة.</string>
@@ -379,7 +376,6 @@
     <string name="label_reducer_analytics">إحصاءات أدوات التهدئة</string>
     <string name="label_logged_intents">سجل عمليات إلغاء القفل</string>
     <string name="label_logged_intents_desc">راجع أسباب إلغاء القفل السابقة.</string>
-    <string name="label_app_pause">إيقاف التطبيق مؤقتًا</string>
     <string name="label_rather_spend_time">أفضّل قضاء هذا الوقت في...</string>
     <string name="label_recommended">مُوصى به</string>
     <string name="crash_title">للأسف! تعطّل Curbox</string>
@@ -388,7 +384,6 @@
     <string name="btn_restart">إعادة التشغيل</string>
     <string name="btn_share">مشاركة</string>
     <string name="focus_add_websites_desc">أدخل مواقع محددة (مثل facebook.com/*) أو استخدم كلمات مفتاحية لحجبها أو السماح بها خلال جلسة التركيز هذه.</string>
-    <string name="create_app_group_title">إنشاء مجموعة تطبيقات</string>
     <string name="label_on_each_open">عند كل فتح</string>
     <string name="label_configure_allowed_schedule">إعداد الجدول المسموح</string>
     <string name="hint_picker_query">pkg:com.app id:btn</string>
@@ -593,7 +588,6 @@
     <string name="select_apps_count">اختيار التطبيقات (%1$d)</string>
     <string name="group_type_time_based">حسب الوقت</string>
     <string name="group_type_usage_based">حسب الاستخدام</string>
-    <string name="group_details_apps">%1$d تطبيقات • %2$s</string>
     <string name="group_details_keywords">%1$d كلمات مفتاحية • %2$s</string>
     <string name="group_details_apps_only">%1$d تطبيقات</string>
     <string name="account_sync_title">المزامنة بين أجهزتي</string>
@@ -717,7 +711,6 @@
     <string name="warning_proceed_limit_reached">تم بلوغ الحد المسموح وهو %1$d مرة متابعة كل %2$d دقيقة. حاول مجددًا خلال %3$d دقيقة.</string>
     <string name="warning_typing_quote">\"%1$s\"</string>
     <string name="warning_scan_qr_code">مسح رمز الاستجابة السريعة</string>
-    <string name="app_group_edit_title">تعديل مجموعة التطبيقات</string>
     <string name="grayscale_group_edit_title">تعديل مجموعة التدرج الرمادي</string>
     <string name="autodnd_group_edit_title">تعديل مجموعة عدم الإزعاج التلقائي</string>
     <string name="keyword_group_edit_title">تعديل مجموعة الكلمات المفتاحية</string>
@@ -788,25 +781,12 @@
     <string name="configure_group_schedule">الساعات النشطة</string>
     <string name="configure_group_usage">حد الاستخدام خلال الساعات النشطة</string>
     <string name="configure_reel_count_limit">إعداد حد لمقاطع الفيديو القصيرة</string>
-    <string name="schedule_section_title">الجدول</string>
     <string name="schedule_mode_title">الساعات النشطة</string>
     <string name="schedule_mode_all_day">طوال اليوم</string>
     <string name="schedule_mode_daily">يوميًا</string>
     <string name="schedule_mode_custom">مخصص</string>
-    <string name="schedule_summary_all_day">طوال اليوم، كل يوم</string>
-    <string name="schedule_summary_daily">يوميًا، من %1$s إلى %2$s</string>
-    <string name="schedule_summary_weekdays">من الاثنين إلى الجمعة، من %1$s إلى %2$s</string>
-    <string name="schedule_summary_custom">جدول مخصص</string>
     <string name="schedule_overlap_not_saved">لم يتم حفظ الفترات الزمنية المتداخلة</string>
     <string name="schedule_no_room_for_range">لا توجد مساحة لفترة زمنية أخرى</string>
-    <string name="schedule_conflict_title">تعارض في الجدول</string>
-    <string name="schedule_conflict_item">هذه التطبيقات موجودة أيضًا في %2$s في الوقت نفسه: %1$s. ستُطبّق القاعدتان.</string>
-    <string name="schedule_conflict_edit_apps">تعديل التطبيقات</string>
-    <string name="schedule_conflict_edit_schedule">تعديل الجدول</string>
-    <string name="schedule_conflict_keep_both">الاحتفاظ بكليهما</string>
-    <string name="schedule_conflict_edit_group">تعديل المجموعة</string>
-    <string name="schedule_conflict_cancel">إلغاء</string>
-    <string name="warning_section_title">عند تفعيل الحظر</string>
     <string name="select_start_time">اختيار وقت البدء</string>
     <string name="select_end_time">اختيار وقت الانتهاء</string>
     <string name="link_time_group">القصر على مجموعة زمنية</string>

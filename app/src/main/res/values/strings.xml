@@ -105,34 +105,19 @@
     <string name="group_name">Name</string>
     <string name="group_name_required">Please enter a group name</string>
     <string name="desc_10_apps_usage_based">10 Apps • Usage Based</string>
-    <string name="no_app_groups_yet_create_one">No App Groups yet. Create one!</string>
     <string name="create_group">Create Group</string>
-    <string name="apps_to_block">APPS TO BLOCK</string>
     <string name="select_apps_0">Select Apps (0)</string>
     <string name="blocking_configuration">BLOCKING CONFIGURATION</string>
     <string name="group_limits">LIMITS</string>
     <string name="configure_group_schedule">Active Hours</string>
     <string name="configure_group_usage">Usage Limit during active hours</string>
     <string name="configure_reel_count_limit">Configure reel count limit</string>
-    <string name="schedule_section_title">SCHEDULE</string>
     <string name="schedule_mode_title">Active hours</string>
     <string name="schedule_mode_all_day">All day</string>
     <string name="schedule_mode_daily">Daily</string>
     <string name="schedule_mode_custom">Custom</string>
-    <string name="schedule_summary_all_day">All day, every day</string>
-    <string name="schedule_summary_daily">Daily, %1$s to %2$s</string>
-    <string name="schedule_summary_weekdays">Monday to Friday, %1$s to %2$s</string>
-    <string name="schedule_summary_custom">Custom schedule</string>
     <string name="schedule_overlap_not_saved">Overlapping time ranges were not saved</string>
     <string name="schedule_no_room_for_range">No room for another time range</string>
-    <string name="schedule_conflict_title">Schedule conflict</string>
-    <string name="schedule_conflict_item">These apps are also in %2$s during the same time: %1$s. Both rules will apply.</string>
-    <string name="schedule_conflict_edit_apps">Edit apps</string>
-    <string name="schedule_conflict_edit_schedule">Edit schedule</string>
-    <string name="schedule_conflict_keep_both">Keep both</string>
-    <string name="schedule_conflict_edit_group">Edit group</string>
-    <string name="schedule_conflict_cancel">Cancel</string>
-    <string name="warning_section_title">WHEN BLOCK TRIGGERED</string>
     <string name="select_start_time">Select Start Time</string>
     <string name="select_end_time">Select End Time</string>
     <string name="usage_based">Usage Based</string>
@@ -357,7 +342,6 @@
     <string name="dialog_title_select_date_range">Select Date Range</string>
     <string name="dialog_title_select_export_range">Select Export Range</string>
     <string name="toast_unsupported_browser">Unsupported Browser</string>
-    <string name="notification_title_remaining_usage">Remaining usage before lockdown</string>
     <string name="notification_title_focus_mode_on">Focus Mode is on</string>
 
     <string name="nfc_focus_started">Focus started: %1$s (%2$d min)</string>
@@ -457,7 +441,6 @@
     <string name="label_reducer_analytics">Reducer Analytics</string>
     <string name="label_logged_intents">Logged Intents</string>
     <string name="label_logged_intents_desc">Review your past unlock reasons.</string>
-    <string name="label_app_pause">App Pause</string>
     <string name="label_rather_spend_time">I would rather spend this time ...</string>
     <string name="label_recommended">Recommended</string>
     <string name="crash_title">Oops! Curbox has crashed</string>
@@ -466,7 +449,6 @@
     <string name="btn_restart">Restart</string>
     <string name="btn_share">Share</string>
     <string name="focus_add_websites_desc">Enter specific websites (e.g., facebook.com/*) or use keywords to block or allow during this focus session.</string>
-    <string name="create_app_group_title">Create App Group</string>
     <string name="label_on_each_open">On each open</string>
     <string name="label_configure_allowed_schedule">Configure Allowed Schedule</string>
 
@@ -1574,7 +1556,6 @@
     <string name="select_apps_count">Select Apps (%1$d)</string>
     <string name="group_type_time_based">Time Based</string>
     <string name="group_type_usage_based">Usage Based</string>
-    <string name="group_details_apps">%1$d Apps • %2$s</string>
     <string name="group_details_keywords">%1$d Keywords • %2$s</string>
     <string name="group_details_keywords_only">%1$d Keywords</string>
     <string name="group_details_apps_only">%1$d Apps</string>
@@ -1799,7 +1780,6 @@
     <string name="focus_nfc_load_invalid">That tag is not a Curbox focus tag</string>
 
     <!-- Group edit titles -->
-    <string name="app_group_edit_title">Edit App Group</string>
     <string name="grayscale_group_edit_title">Edit Grayscale Group</string>
     <string name="autodnd_group_edit_title">Edit Auto DND Group</string>
     <string name="keyword_group_edit_title">Edit Keyword Group</string>

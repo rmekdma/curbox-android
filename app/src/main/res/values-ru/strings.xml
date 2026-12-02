@@ -92,9 +92,7 @@
     <string name="view_crash_logs">Просмотреть журналы сбоев</string>
     <string name="group_name">Название</string>
     <string name="desc_10_apps_usage_based">10 приложений • По использованию</string>
-    <string name="no_app_groups_yet_create_one">Групп приложений пока нет. Создайте одну!</string>
     <string name="create_group">Создать группу</string>
-    <string name="apps_to_block">ПРИЛОЖЕНИЯ ДЛЯ БЛОКИРОВКИ</string>
     <string name="select_apps_0">Выбрать приложения (0)</string>
     <string name="blocking_configuration">НАСТРОЙКИ БЛОКИРОВКИ</string>
     <string name="usage_based">По использованию</string>
@@ -300,7 +298,6 @@
     <string name="dialog_title_select_date_range">Выберите диапазон дат</string>
     <string name="dialog_title_select_export_range">Выберите диапазон для экспорта</string>
     <string name="toast_unsupported_browser">Неподдерживаемый браузер</string>
-    <string name="notification_title_remaining_usage">Осталось до блокировки</string>
     <string name="notification_title_focus_mode_on">Режим фокусировки включён</string>
     <string name="onboarding_non_session_title">Обнаружена установка не из магазина приложений</string>
     <string name="onboarding_restricted_settings_desc">Android 13 и новее ограничивает специальные возможности для приложений, установленных вне магазинов приложений (например, F-Droid или Play Маркет). Чтобы включить разрешения, вам нужно будет вручную разрешить «Ограниченные настройки» для Curbox. Либо установите приложение через сам F-Droid (а не с сайта), чтобы избежать этого.</string>
@@ -379,7 +376,6 @@
     <string name="label_reducer_analytics">Статистика успокаивающих функций</string>
     <string name="label_logged_intents">Журнал разблокировок</string>
     <string name="label_logged_intents_desc">Просмотрите ваши прошлые причины разблокировки.</string>
-    <string name="label_app_pause">Пауза приложения</string>
     <string name="label_rather_spend_time">Я бы предпочёл провести это время на...</string>
     <string name="label_recommended">Рекомендовано</string>
     <string name="crash_title">Ой! Curbox дал сбой</string>
@@ -388,7 +384,6 @@
     <string name="btn_restart">Перезапустить</string>
     <string name="btn_share">Поделиться</string>
     <string name="focus_add_websites_desc">Введите конкретные сайты (например, facebook.com/*) или используйте ключевые слова, чтобы блокировать или разрешать их во время этой сессии фокусировки.</string>
-    <string name="create_app_group_title">Создать группу приложений</string>
     <string name="label_on_each_open">При каждом открытии</string>
     <string name="label_configure_allowed_schedule">Настроить разрешённое время</string>
     <string name="hint_picker_query">pkg:com.app id:btn</string>
@@ -593,7 +588,6 @@
     <string name="select_apps_count">Выбрать приложения (%1$d)</string>
     <string name="group_type_time_based">По времени</string>
     <string name="group_type_usage_based">По использованию</string>
-    <string name="group_details_apps">%1$d прил. • %2$s</string>
     <string name="group_details_keywords">%1$d ключевых слов • %2$s</string>
     <string name="group_details_apps_only">%1$d прил.</string>
     <string name="account_sync_title">Синхронизация между устройствами</string>
@@ -717,7 +711,6 @@
     <string name="warning_proceed_limit_reached">Достигнут лимит в %1$d продолжений за %2$d минут. Попробуйте снова через %3$d минут.</string>
     <string name="warning_typing_quote">\"%1$s\"</string>
     <string name="warning_scan_qr_code">Сканировать QR-код</string>
-    <string name="app_group_edit_title">Изменить группу приложений</string>
     <string name="grayscale_group_edit_title">Изменить группу чёрно-белого режима</string>
     <string name="autodnd_group_edit_title">Изменить группу авто «Не беспокоить»</string>
     <string name="keyword_group_edit_title">Изменить группу ключевых слов</string>
@@ -786,25 +779,12 @@
     <string name="configure_group_schedule">Активные часы</string>
     <string name="configure_group_usage">Лимит использования в активные часы</string>
     <string name="configure_reel_count_limit">Настроить лимит коротких видео</string>
-    <string name="schedule_section_title">РАСПИСАНИЕ</string>
     <string name="schedule_mode_title">Активные часы</string>
     <string name="schedule_mode_all_day">Весь день</string>
     <string name="schedule_mode_daily">Ежедневно</string>
     <string name="schedule_mode_custom">Настраиваемый</string>
-    <string name="schedule_summary_all_day">Весь день, каждый день</string>
-    <string name="schedule_summary_daily">Ежедневно, с %1$s до %2$s</string>
-    <string name="schedule_summary_weekdays">С понедельника по пятницу, с %1$s до %2$s</string>
-    <string name="schedule_summary_custom">Настраиваемое расписание</string>
     <string name="schedule_overlap_not_saved">Пересекающиеся интервалы времени не сохранены</string>
     <string name="schedule_no_room_for_range">Нет места для ещё одного интервала времени</string>
-    <string name="schedule_conflict_title">Конфликт расписаний</string>
-    <string name="schedule_conflict_item">Эти приложения также входят в %2$s в то же время: %1$s. Будут применены оба правила.</string>
-    <string name="schedule_conflict_edit_apps">Изменить приложения</string>
-    <string name="schedule_conflict_edit_schedule">Изменить расписание</string>
-    <string name="schedule_conflict_keep_both">Сохранить оба</string>
-    <string name="schedule_conflict_edit_group">Изменить группу</string>
-    <string name="schedule_conflict_cancel">Отмена</string>
-    <string name="warning_section_title">КОГДА СРАБАТЫВАЕТ БЛОКИРОВКА</string>
     <string name="select_start_time">Выберите время начала</string>
     <string name="select_end_time">Выберите время окончания</string>
     <string name="link_time_group">Ограничить группой времени</string>

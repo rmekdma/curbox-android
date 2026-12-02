@@ -6,7 +6,6 @@ import android.os.Bundle
 import android.util.Log
 import neth.iecal.curbox.BuildConfig
 import neth.iecal.curbox.anti_stimulants.GrayScaleFilter
-import neth.iecal.curbox.blockers.AppBlocker
 import neth.iecal.curbox.blockers.AppRuleBlocker
 import neth.iecal.curbox.blockers.FocusModeBlocker
 import neth.iecal.curbox.blockers.KeywordBlocker
@@ -120,7 +119,6 @@ object CurboxApiCommands {
                 if (it.id == groupId) it.copy(isActive = enable) else it
             }
             dataStore.updateAppGroups(updated)
-            broadcast(context, AppBlocker.INTENT_ACTION_REFRESH_APP_BLOCKER)
         }
     }
 
