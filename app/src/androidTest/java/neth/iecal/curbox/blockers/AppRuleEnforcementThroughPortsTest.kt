@@ -11,12 +11,10 @@ import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleSnapshot
-import neth.iecal.curbox.data.models.ForegroundSession
 import neth.iecal.curbox.domain.apprules.ActiveRootFact
 import neth.iecal.curbox.domain.apprules.AppRuleEffects
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.ApplicationWindowsFact
-import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.DeterministicForegroundObservationSource
 import neth.iecal.curbox.domain.apprules.DisplayState
 import neth.iecal.curbox.domain.apprules.FakeWakeScheduler
@@ -76,26 +74,6 @@ class AppRuleEnforcementThroughPortsTest {
         }
     }
 
-    /** One spent session of [DENIED] today, so its one minute allowance is gone. */
-    private class SpentSessions(now: Long) : CurrentUseDaySessionRepository {
-        private val sessions = listOf(
-            ForegroundSession(
-                id = 1L,
-                useDayId = "",
-                packageName = DENIED,
-                startedAtMs = now - 120_000L,
-                endedAtMs = now - 30_000L
-            )
-        )
-
-        override suspend fun startSession(useDayId: String, packageName: String, startedAtMs: Long) = 2L
-        override suspend fun finishSession(id: Long, endedAtMs: Long) = Unit
-        override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) = Unit
-        override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> =
-            sessions.map { it.copy(useDayId = useDayId) }
-        override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
-    }
-
     private class Fixture : AutoCloseable {
         private val instrumentation = InstrumentationRegistry.getInstrumentation()
         private val service = RecordingService().also {
@@ -118,7 +96,6 @@ class AppRuleEnforcementThroughPortsTest {
                     "could not store the rule"
                 }
             }
-            val now = System.currentTimeMillis()
             val source = DeterministicForegroundObservationSource { trigger ->
                 trigger.eventPackage?.let(askedAbout::add)
                 facts(trigger.requestedAtWallMs, trigger.requestedAtElapsedMs, trigger.kind, front)
@@ -126,7 +103,6 @@ class AppRuleEnforcementThroughPortsTest {
             blocker = AppRuleBlocker(
                 depsFactory = { host, context ->
                     DefaultAppRuleDepsFactory.create(host, context).copy(
-                        sessionRepository = SpentSessions(now),
                         packageScopeReader = AppRulePackageScopeReader(
                             launchableReader = { setOf(DENIED, ALLOWED) },
                             essentialReader = { emptySet() }
@@ -191,7 +167,7 @@ class AppRuleEnforcementThroughPortsTest {
                     startMinute = 0,
                     endMinute = 0,
                     scope = AppRuleScope.forGroup(GROUP),
-                    allowedMinutes = 1L
+                    allowedMinutes = 0L
                 )
             )
         )
