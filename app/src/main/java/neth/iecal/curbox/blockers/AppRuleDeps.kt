@@ -1,0 +1,122 @@
+package neth.iecal.curbox.blockers
+
+import android.graphics.Rect
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import neth.iecal.curbox.CrashLogger
+import neth.iecal.curbox.data.db.AppDatabase
+import neth.iecal.curbox.data.db.RoomCurrentUseDaySessionRepository
+import neth.iecal.curbox.data.db.RoomUsageResetRepository
+import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.domain.apprules.AndroidAppRuleWakeScheduler
+import neth.iecal.curbox.domain.apprules.AndroidForegroundObservationSource
+import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
+import neth.iecal.curbox.domain.apprules.AppRuleRolloverCoordinator
+import neth.iecal.curbox.domain.apprules.AppRuleWakeScheduler
+import neth.iecal.curbox.domain.apprules.BlockOverlayWindows
+import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
+import neth.iecal.curbox.domain.apprules.ForegroundObservationSource
+import neth.iecal.curbox.domain.apprules.UsageResetRepository
+import neth.iecal.curbox.ui.overlay.BlockOverlayWindowManager
+import neth.iecal.curbox.services.BaseBlockingService
+import neth.iecal.curbox.utils.DataStoreManager
+
+/** Where [AppRuleBlocker] reads settings from. Production reads the multi process DataStore. */
+interface AppRuleSettingsInput {
+    /** The settings [AppRuleBlocker.setup] needs before it can enforce. May suspend on IO. */
+    suspend fun readInitial(): Settings
+
+    /** Every later settings change. */
+    val updates: Flow<Settings>
+}
+
+class DataStoreAppRuleSettingsInput(
+    private val dataStoreManager: DataStoreManager
+) : AppRuleSettingsInput {
+    override suspend fun readInitial(): Settings {
+        dataStoreManager.compactAppRuleOverrides()
+        return dataStoreManager.settings.first()
+    }
+
+    override val updates: Flow<Settings> get() = dataStoreManager.settings
+}
+
+/** What a factory needs from the blocker, which owns the clocks and the error log. */
+class AppRuleDepsContext(
+    val wallClockMs: () -> Long,
+    val elapsedRealtimeMs: () -> Long,
+    /** Clock for rollover, which clamps and logs clock failures itself. */
+    val rolloverWallClockMs: () -> Long,
+    val onNonFatalError: (Throwable) -> Unit
+)
+
+/**
+ * The ports [AppRuleBlocker.setup] connects to the outside world. One instance belongs to one
+ * service connection; setup builds a new one on every reconnect.
+ *
+ * The blocker keeps [foregroundObservationSource] as given. It never replaces an injected one.
+ */
+data class AppRuleDeps(
+    val crashLogger: CrashLogger,
+    val sessionRepository: CurrentUseDaySessionRepository,
+    val usageResetRepository: UsageResetRepository,
+    val rolloverCoordinator: AppRuleRolloverCoordinator,
+    val packageScopeReader: AppRulePackageScopeReader,
+    val foregroundObservationSource: ForegroundObservationSource,
+    val settingsInput: AppRuleSettingsInput,
+    /** Called only when the blocker has no injected wake scheduler. */
+    val newWakeScheduler: () -> AppRuleWakeScheduler,
+    /** Builds the cover windows. The blocker supplies its own bounds and reason lookups. */
+    val newBlockOverlayWindows: (
+        boundsFor: (String) -> Rect?,
+        reasonFor: (String) -> CharSequence?,
+        onHidden: (String) -> Unit
+    ) -> BlockOverlayWindows
+)
+
+fun interface AppRuleDepsFactory {
+    fun create(service: BaseBlockingService, context: AppRuleDepsContext): AppRuleDeps
+}
+
+/** Builds the production ports. It is the default of [AppRuleBlocker]. */
+object DefaultAppRuleDepsFactory : AppRuleDepsFactory {
+    override fun create(service: BaseBlockingService, context: AppRuleDepsContext): AppRuleDeps {
+        val database = AppDatabase.getInstance(service)
+        val sessionRepository = RoomCurrentUseDaySessionRepository(
+            database.foregroundSessionDao(),
+            database.foregroundLaunchDao(),
+            database.appUsageDao(),
+            database
+        )
+        return AppRuleDeps(
+            crashLogger = CrashLogger(service),
+            sessionRepository = sessionRepository,
+            usageResetRepository = RoomUsageResetRepository(database),
+            rolloverCoordinator = AppRuleRolloverCoordinator(
+                dataStoreManager = service.dataStoreManager,
+                sessionRepository = sessionRepository,
+                wallClockMs = context.rolloverWallClockMs,
+                onNonFatalError = context.onNonFatalError
+            ),
+            packageScopeReader = AppRulePackageScopeReader.fromContext(service),
+            foregroundObservationSource = AndroidForegroundObservationSource(
+                service = service,
+                wallClockMs = context.wallClockMs,
+                elapsedRealtimeMs = context.elapsedRealtimeMs,
+                onNonFatalError = context.onNonFatalError
+            ),
+            settingsInput = DataStoreAppRuleSettingsInput(service.dataStoreManager),
+            newWakeScheduler = {
+                AndroidAppRuleWakeScheduler(
+                    context = service,
+                    wallClockMs = context.wallClockMs,
+                    elapsedRealtimeMs = context.elapsedRealtimeMs,
+                    onNonFatalError = context.onNonFatalError
+                )
+            },
+            newBlockOverlayWindows = { boundsFor, reasonFor, onHidden ->
+                BlockOverlayWindowManager(service, boundsFor, reasonFor, onHidden)
+            }
+        )
+    }
+}

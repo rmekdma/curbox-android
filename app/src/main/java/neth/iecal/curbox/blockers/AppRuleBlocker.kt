@@ -46,9 +46,8 @@ import neth.iecal.curbox.Constants
 import neth.iecal.curbox.BuildConfig
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.R
-import neth.iecal.curbox.data.db.AppDatabase
-import neth.iecal.curbox.data.db.RoomCurrentUseDaySessionRepository
-import neth.iecal.curbox.data.db.RoomUsageResetRepository
+import neth.iecal.curbox.domain.apprules.UsageResetRepository
+import neth.iecal.curbox.domain.apprules.ForegroundObservationSource
 import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.AppRuleOverrideState
@@ -67,7 +66,6 @@ import neth.iecal.curbox.domain.apprules.AppRuleReceiverLifecycle
 import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
 import neth.iecal.curbox.domain.apprules.AppRuleWallClockScheduler
 import neth.iecal.curbox.domain.apprules.AppRuleWakeScheduler
-import neth.iecal.curbox.domain.apprules.AndroidAppRuleWakeScheduler
 import neth.iecal.curbox.domain.apprules.ActiveRootFact
 import neth.iecal.curbox.domain.apprules.AndroidForegroundObservationSource
 import neth.iecal.curbox.domain.apprules.AppUsageTrackingDecision
@@ -199,7 +197,11 @@ private object GuardianApprovalEvaluationTestGates {
 }
 
 /** Enforces the new atomic app-rule snapshot without changing the legacy blocker. */
-class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
+class AppRuleBlocker(
+    wakeScheduler: AppRuleWakeScheduler? = null,
+    /** Builds the ports on every [setup]. Production uses [DefaultAppRuleDepsFactory]. */
+    private val depsFactory: AppRuleDepsFactory = DefaultAppRuleDepsFactory
+) {
     companion object {
         const val INTENT_ACTION_REFRESH_APP_RULES = "neth.iecal.curbox.refresh.app_rules"
         private const val MILLIS_PER_MINUTE = 60_000L
@@ -261,7 +263,8 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     @Volatile private var servicePackageName: String = BuildConfig.APPLICATION_ID
     private lateinit var crashLogger: CrashLogger
     private lateinit var sessionRepository: CurrentUseDaySessionRepository
-    private lateinit var usageResetRepository: RoomUsageResetRepository
+    private lateinit var usageResetRepository: UsageResetRepository
+    private lateinit var settingsInput: AppRuleSettingsInput
     internal var rolloverCoordinator: AppRuleRolloverCoordinator? = null
 
     private lateinit var enforcement: AppRuleEnforcement
@@ -473,7 +476,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     private var pendingSchedulerWakeGeneration: Long? = null
     private val pendingSchedulerWakeByPackage = mutableMapOf<String, ScheduledWakeRegistration>()
     private var foregroundEvidenceModule = ForegroundEvidenceModule()
-    private var foregroundObservationSource: AndroidForegroundObservationSource? = null
+    private var foregroundObservationSource: ForegroundObservationSource? = null
     private var sourceOrderSequencer = AtomicConnectionScopedSourceOrderSequencer()
     private var decisionWorker: SerializedDecisionWorker? = null
     /** Distinguishes replacement workers that share one connection generation. */
@@ -711,25 +714,29 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         guardianConfirmationTimeoutJob = null
         pendingSchedulerWakeGeneration = null
         this.service = service
-        if (wakeScheduler == null || isDefaultWakeScheduler) {
-            isDefaultWakeScheduler = true
-            wakeScheduler = AndroidAppRuleWakeScheduler(
-                context = service,
+        // Before the factory runs: if it throws, the old cover must already be gone.
+        clearBlockOverlay()
+        val deps = depsFactory.create(
+            service,
+            AppRuleDepsContext(
                 wallClockMs = { wallClockMsProvider() },
                 elapsedRealtimeMs = { elapsedRealtimeMsProvider() },
+                rolloverWallClockMs = { observationWallClockMs() },
                 onNonFatalError = ::logNonFatal
             )
+        )
+        if (wakeScheduler == null || isDefaultWakeScheduler) {
+            isDefaultWakeScheduler = true
+            wakeScheduler = deps.newWakeScheduler()
         }
-        crashLogger = CrashLogger(service)
-        clearBlockOverlay()
+        crashLogger = deps.crashLogger
         blockOverlay = try {
             BlockOverlayCoordinator(
-                windows = BlockOverlayWindowManager(
-                    service,
+                windows = deps.newBlockOverlayWindows(
                     ::overlayBoundsFor,
                     ::overlayReasonFor,
                     // A later cover must not show an old reason.
-                    onHidden = { packageName -> overlayDenials.remove(packageName) }
+                    { packageName -> overlayDenials.remove(packageName) }
                 ),
                 scheduleCheck = { delayMs ->
                     getHandler().removeCallbacks(blockOverlayCheck)
@@ -753,35 +760,17 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
         foregroundEvidenceModule = ForegroundEvidenceModule()
         sourceOrderSequencer = AtomicConnectionScopedSourceOrderSequencer()
-        foregroundObservationSource = AndroidForegroundObservationSource(
-            service = service,
-            wallClockMs = { wallClockMsProvider() },
-            elapsedRealtimeMs = { elapsedRealtimeMsProvider() },
-            onNonFatalError = ::logNonFatal
-        )
-        val database = AppDatabase.getInstance(service)
-        sessionRepository = RoomCurrentUseDaySessionRepository(
-            database.foregroundSessionDao(),
-            database.foregroundLaunchDao(),
-            database.appUsageDao(),
-            database
-        )
-        usageResetRepository = RoomUsageResetRepository(database)
+        foregroundObservationSource = deps.foregroundObservationSource
+        sessionRepository = deps.sessionRepository
+        usageResetRepository = deps.usageResetRepository
         enforcement = AppRuleEnforcement(sessionRepository)
-        rolloverCoordinator = AppRuleRolloverCoordinator(
-            dataStoreManager = service.dataStoreManager,
-            sessionRepository = sessionRepository,
-            wallClockMs = { observationWallClockMs() },
-            onNonFatalError = ::logNonFatal
-        )
-        packageScopeReader = AppRulePackageScopeReader.fromContext(service)
+        rolloverCoordinator = deps.rolloverCoordinator
+        packageScopeReader = deps.packageScopeReader
+        settingsInput = deps.settingsInput
 
         refreshPackageScope()
         try {
-            val initialSettings = runBlocking(Dispatchers.IO) {
-                service.dataStoreManager.compactAppRuleOverrides()
-                service.dataStoreManager.settings.first()
-            }
+            val initialSettings = runBlocking(Dispatchers.IO) { settingsInput.readInitial() }
             synchronized(runtimeLock) {
                 resetTime = safeResetTime(initialSettings.useDayResetHour, initialSettings.useDayResetMinute)
                 useDayGenerationStartedAtMs = initialSettings.useDayGenerationStartedAtMs
@@ -801,7 +790,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         }
         settingsJob = scope.launch {
             try {
-                service.dataStoreManager.settings.collect { settings ->
+                settingsInput.updates.collect { settings ->
                     if (!isReadyForChecks(connectionGeneration)) return@collect
                     // Allocate ordering at the source observation, before this emission can
                     // wait for the shared publication path.
@@ -3917,7 +3906,7 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         )
         val source = foregroundObservationSource
         val facts = if (source != null) {
-            if (event != null) {
+            if (event != null && source is AndroidForegroundObservationSource) {
                 source.captureEvent(event, trigger)
             } else {
                 source.capture(trigger)

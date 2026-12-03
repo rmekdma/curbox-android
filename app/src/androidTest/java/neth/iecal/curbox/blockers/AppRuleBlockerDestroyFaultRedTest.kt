@@ -730,9 +730,9 @@ class AppRuleBlockerDestroyFaultRedTest {
             providerThread.join(WAIT_TIMEOUT_MS)
             check(!providerThread.isAlive) { "stale application-window provider remained blocked" }
 
-            val source = getField(blocker, "foregroundObservationSource")
-            val cache = getField(source!!, "windowProvenanceCache")
-            check(getField(cache!!, "cached") == null) {
+            val source = getField(blocker, "foregroundObservationSource") as AndroidForegroundObservationSource
+            val cache = source.windowProvenanceCache
+            check(getField(cache, "cached") == null) {
                 "stale provider repopulated application provenance after reconnect"
             }
         } finally {
