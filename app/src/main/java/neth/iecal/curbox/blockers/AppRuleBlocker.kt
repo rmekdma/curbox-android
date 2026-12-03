@@ -281,13 +281,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
         return h
     }
 
-    /** Test seam: replaces the main looper post in [postToOwner]. */
-    @Volatile
-    internal var ownerPostForTesting: ((Runnable) -> Unit)? = null
-
-    /** Test seam: sees every non fatal report that [logNonFatal] receives. */
-    internal var nonFatalObserverForTesting: ((Throwable) -> Unit)? = null
-
     /**
      * Runs [block] on the main looper, the only thread that touches wake scheduling. The caller
      * does not wait for it. A failure in one task never reaches the service or the next task:
@@ -296,15 +289,9 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
      * process would die.
      */
     internal fun postToOwner(name: String, block: () -> Unit) {
-        val task = Runnable {
-            runAppRuleCheckAtSynchronousServiceBoundary(
-                action = block,
-                onCancellation = {},
-                onNonFatal = { logNonFatal(IllegalStateException("Owner task failed: $name", it)) }
-            )
-        }
-        val testPost = ownerPostForTesting
-        if (testPost != null) testPost(task) else getHandler().post(task)
+        getHandler().post(
+            ownerTask(block) { logNonFatal(IllegalStateException("Owner task failed: $name", it)) }
+        )
     }
 
     /**
@@ -1029,9 +1016,11 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
                 repository = sessionRepository,
                 outcomeSink = object : DecisionOutcomeSink {
                     override fun publish(outcome: DecisionOutcome) {
+                        // Observers run on the worker before the post. A test that waits inside
+                        // one must not hold the main looper.
+                        decisionOutcomeSinkObserver?.invoke(outcome)
                         // The whole body moves together so outcomes keep their arrival order.
                         postToOwner("decision outcome") {
-                        decisionOutcomeSinkObserver?.invoke(outcome)
                         when (outcome) {
                             is DecisionOutcome.EnforcementOutcome -> {
                                 applyBlockOverlay(outcome, workerInstanceToken)
@@ -4982,7 +4971,6 @@ class AppRuleBlocker(wakeScheduler: AppRuleWakeScheduler? = null) {
     }
 
     private fun logNonFatal(error: Throwable) {
-        nonFatalObserverForTesting?.invoke(error)
         if (::crashLogger.isInitialized) {
             runCatching {
                 crashLogger.logNonFatalError(
@@ -5034,3 +5022,17 @@ internal fun retryRejectedWorkerSubmission(
     }
     return retryResult
 }
+
+/**
+ * Builds the main looper task for [AppRuleBlocker.postToOwner]. A failure in one task never
+ * reaches the next one: cancellation is dropped silently and anything else goes to [onNonFatal].
+ * Nothing is rethrown, because a Runnable on the main looper has no coroutine to catch it.
+ */
+internal fun ownerTask(block: () -> Unit, onNonFatal: (Throwable) -> Unit): Runnable =
+    Runnable {
+        runAppRuleCheckAtSynchronousServiceBoundary(
+            action = block,
+            onCancellation = {},
+            onNonFatal = onNonFatal
+        )
+    }

@@ -4,47 +4,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-
-/**
- * Holds the tasks the blocker posts to its main looper owner so a test can decide when they run.
- * The test thread keeps control and the main looper stays free, unlike a test observer that
- * blocks inside a posted task.
- */
-internal class OwnerPostHold(blocker: AppRuleBlocker) {
-    private val held = CopyOnWriteArrayList<Runnable>()
-    private val main = Handler(Looper.getMainLooper())
-    @Volatile private var holding = false
-
-    init {
-        blocker.ownerPostForTesting = { task -> if (holding) held += task else main.post(task) }
-    }
-
-    fun hold() {
-        holding = true
-    }
-
-    fun heldCount(): Int = held.size
-
-    /** New tasks go to main again. Tasks already held stay held. */
-    fun stopHolding() {
-        holding = false
-    }
-
-    /** Posts the held tasks to main in arrival order and stops holding. */
-    fun release() {
-        stopHolding()
-        deliverHeld()
-    }
-
-    fun deliverHeld() {
-        val tasks = held.toList()
-        held.clear()
-        tasks.forEach { main.post(it) }
-    }
-}
 
 /**
  * Waits until nothing the blocker accepted is still pending. The worker finishing is not enough,

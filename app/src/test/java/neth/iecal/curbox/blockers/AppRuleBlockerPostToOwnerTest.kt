@@ -4,48 +4,48 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CancellationException
-import java.util.concurrent.CopyOnWriteArrayList
 
 class AppRuleBlockerPostToOwnerTest {
-    private class Fixture {
-        val queue = CopyOnWriteArrayList<Runnable>()
-        val nonFatal = CopyOnWriteArrayList<Throwable>()
-        val blocker = AppRuleBlocker().apply {
-            ownerPostForTesting = { queue += it }
-            nonFatalObserverForTesting = { nonFatal += it }
-        }
+    private val nonFatal = mutableListOf<Throwable>()
 
-        /** Runs the queued tasks the way the main looper would, one after another. */
-        fun runQueued() {
-            queue.toList().forEach { it.run() }
-            queue.clear()
-        }
+    /** Runs the tasks one after another, the way the main looper does. */
+    private fun runInOrder(vararg blocks: () -> Unit) {
+        blocks.map { ownerTask(it) { error -> nonFatal += error } }.forEach { it.run() }
     }
 
     @Test
-    fun failedTaskIsLoggedAndLaterTaskStillRuns() {
-        val fixture = Fixture()
+    fun failedTaskIsReportedAndLaterTaskStillRuns() {
         var laterTaskRan = false
 
-        fixture.blocker.postToOwner("failing") { throw IllegalStateException("boom") }
-        fixture.blocker.postToOwner("later") { laterTaskRan = true }
-        fixture.runQueued()
+        runInOrder(
+            { throw IllegalStateException("boom") },
+            { laterTaskRan = true }
+        )
 
         assertTrue(laterTaskRan)
-        assertEquals(1, fixture.nonFatal.size)
-        assertEquals("boom", fixture.nonFatal.single().cause?.message)
+        assertEquals(listOf("boom"), nonFatal.map { it.message })
     }
 
     @Test
-    fun cancelledTaskIsDroppedWithoutRecordAndLaterTaskStillRuns() {
-        val fixture = Fixture()
+    fun cancelledTaskIsNotReportedAndLaterTaskStillRuns() {
         var laterTaskRan = false
 
-        fixture.blocker.postToOwner("cancelled") { throw CancellationException("stop") }
-        fixture.blocker.postToOwner("later") { laterTaskRan = true }
-        fixture.runQueued()
+        runInOrder(
+            { throw CancellationException("stop") },
+            { laterTaskRan = true }
+        )
 
         assertTrue(laterTaskRan)
-        assertTrue(fixture.nonFatal.isEmpty())
+        assertTrue(nonFatal.isEmpty())
+    }
+
+    @Test
+    fun failingReporterDoesNotReachTheCaller() {
+        var laterTaskRan = false
+
+        ownerTask({ throw IllegalStateException("boom") }) { throw IllegalArgumentException("reporter") }.run()
+        ownerTask({ laterTaskRan = true }) { }.run()
+
+        assertTrue(laterTaskRan)
     }
 }
