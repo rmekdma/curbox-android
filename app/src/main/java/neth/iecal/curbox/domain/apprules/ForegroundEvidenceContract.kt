@@ -45,7 +45,9 @@ data class ObservationTrigger(
     val kind: ObservationKind,
     val eventPackage: String? = null,
     val requestedAtWallMs: Long,
-    val requestedAtElapsedMs: Long
+    val requestedAtElapsedMs: Long,
+    /** Framework time of the event, for a [ObservationKind.REAL_EVENT]. Null when there is none. */
+    val eventElapsedMs: Long? = null
 ) {
     init {
         require(requestedAtWallMs >= 0L) { "wall time must not be negative" }

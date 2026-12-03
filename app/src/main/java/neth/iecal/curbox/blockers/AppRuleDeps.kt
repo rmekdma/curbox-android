@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import android.content.Intent
 import android.graphics.Rect
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -10,6 +11,7 @@ import neth.iecal.curbox.data.db.RoomUsageResetRepository
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.AndroidAppRuleWakeScheduler
 import neth.iecal.curbox.domain.apprules.AndroidForegroundObservationSource
+import neth.iecal.curbox.domain.apprules.AppRuleEffects
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.AppRuleRolloverCoordinator
 import neth.iecal.curbox.domain.apprules.AppRuleWakeScheduler
@@ -64,6 +66,8 @@ data class AppRuleDeps(
     val packageScopeReader: AppRulePackageScopeReader,
     val foregroundObservationSource: ForegroundObservationSource,
     val settingsInput: AppRuleSettingsInput,
+    /** What enforcement does to the screen: Home and the guardian screen. */
+    val effects: AppRuleEffects,
     /** Called only when the blocker has no injected wake scheduler. */
     val newWakeScheduler: () -> AppRuleWakeScheduler,
     /** Builds the cover windows. The blocker supplies its own bounds and reason lookups. */
@@ -73,6 +77,13 @@ data class AppRuleDeps(
         onHidden: (String) -> Unit
     ) -> BlockOverlayWindows
 )
+
+/** Production effects. They call the service the blocker was set up with. */
+class ServiceAppRuleEffects(private val service: BaseBlockingService) : AppRuleEffects {
+    override fun pressHome() = service.pressHome()
+
+    override fun startActivity(intent: Intent) = service.startActivity(intent)
+}
 
 fun interface AppRuleDepsFactory {
     fun create(service: BaseBlockingService, context: AppRuleDepsContext): AppRuleDeps
@@ -106,6 +117,7 @@ object DefaultAppRuleDepsFactory : AppRuleDepsFactory {
                 onNonFatalError = context.onNonFatalError
             ),
             settingsInput = DataStoreAppRuleSettingsInput(service.dataStoreManager),
+            effects = ServiceAppRuleEffects(service),
             newWakeScheduler = {
                 AndroidAppRuleWakeScheduler(
                     context = service,

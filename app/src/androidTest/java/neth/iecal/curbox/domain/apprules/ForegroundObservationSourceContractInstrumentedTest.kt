@@ -29,7 +29,6 @@ class ForegroundObservationSourceContractInstrumentedTest {
         val logBytesBefore = if (logExistedBefore) logFile.readBytes() else null
         val logTextBefore = logBytesBefore?.toString(Charsets.UTF_8).orEmpty()
         assertTrue("the per-test marker must be absent before capture", !logTextBefore.contains(marker))
-        val callbackEvent = callbackEvent("com.example.reader", eventTime = 9_000L)
 
         try {
             AndroidForegroundObservationSource(
@@ -37,27 +36,22 @@ class ForegroundObservationSourceContractInstrumentedTest {
                 wallClockMs = { 1_000L },
                 elapsedRealtimeMs = { 10_000L },
                 displayStateProvider = { DisplayState.UNLOCKED }
-            ).captureEvent(callbackEvent, trigger("com.example.reader"))
+            ).capture(trigger("com.example.reader", eventElapsedMs = 9_000L))
 
             val logAfter = logFile.takeIf(File::exists)?.readText().orEmpty()
             assertTrue("the default reporter must persist the per-test marker", logAfter.contains(marker))
         } finally {
-            try {
-                AccessibilityFrameworkTestObjects.releaseEvent(callbackEvent)
-            } finally {
-                if (logExistedBefore) {
-                    logFile.writeBytes(checkNotNull(logBytesBefore))
-                } else if (logFile.exists()) {
-                    logFile.delete()
-                }
+            if (logExistedBefore) {
+                logFile.writeBytes(checkNotNull(logBytesBefore))
+            } else if (logFile.exists()) {
+                logFile.delete()
             }
         }
     }
 
     @Test
-    fun captureEventUsesCopiedValuesAndLeavesCallbackEventWithItsCaller() {
+    fun captureUsesTheEventTimeFromTheTrigger() {
         val targetPackage = "com.example.reader"
-        val callbackEvent = callbackEvent(targetPackage, eventTime = 9_000L)
         val source = AndroidForegroundObservationSource(
             service = FakeAccessibilityService(rootPackage = null),
             wallClockMs = { 1_000L },
@@ -65,27 +59,15 @@ class ForegroundObservationSourceContractInstrumentedTest {
             displayStateProvider = { DisplayState.UNLOCKED }
         )
 
-        val captured = source.captureEvent(callbackEvent, trigger(targetPackage))
+        val captured = source.capture(trigger(targetPackage, eventElapsedMs = 9_000L))
 
         assertEquals(targetPackage, captured.signal.eventPackage)
         assertEquals(9_000L, captured.signal.eventElapsedMs)
-        assertEquals(targetPackage, callbackEvent.packageName)
-        assertEquals(9_000L, callbackEvent.eventTime)
-
-        /*
-         * AccessibilityEvent is a final pooled framework type. It has no public recycled-state
-         * query or injectable recycle hook, so recycle failure and exact pool counts cannot be
-         * observed here. The closest ownership invariant is that captureEvent reads a copied
-         * value and leaves the callback event owned by this test, which is recycled exactly once
-         * below. Production's finally block owns the copy on every path.
-         */
-        AccessibilityFrameworkTestObjects.releaseEvent(callbackEvent)
     }
 
     @Test
-    fun captureEventReportsProviderFailuresAfterCopyAndReturnsFailedFacts() {
+    fun captureReportsProviderFailuresAndReturnsFailedFacts() {
         val targetPackage = "com.example.reader"
-        val callbackEvent = callbackEvent(targetPackage, eventTime = 9_000L)
         val reported = mutableListOf<Throwable>()
         val source = AndroidForegroundObservationSource(
             service = ThrowingAccessibilityService(),
@@ -95,7 +77,7 @@ class ForegroundObservationSourceContractInstrumentedTest {
             onNonFatalError = { reported += it }
         )
 
-        val captured = source.captureEvent(callbackEvent, trigger(targetPackage))
+        val captured = source.capture(trigger(targetPackage, eventElapsedMs = 9_000L))
 
         assertEquals(ForegroundReadState.FAILED, captured.activeRoot.readState)
         assertEquals(ForegroundReadState.FAILED, captured.applicationWindows.readState)
@@ -103,13 +85,10 @@ class ForegroundObservationSourceContractInstrumentedTest {
         assertEquals(targetPackage, captured.signal.eventPackage)
         assertEquals(9_000L, captured.signal.eventElapsedMs)
         assertEquals(3, reported.size)
-        assertEquals(targetPackage, callbackEvent.packageName)
-        AccessibilityFrameworkTestObjects.releaseEvent(callbackEvent)
     }
 
     @Test
-    fun captureEventContainsReporterCallbackFailures() {
-        val callbackEvent = callbackEvent("com.example.reader", eventTime = 9_000L)
+    fun captureContainsReporterCallbackFailures() {
         val source = AndroidForegroundObservationSource(
             service = ThrowingAccessibilityService(),
             wallClockMs = { throw IllegalStateException("wall clock failed") },
@@ -118,20 +97,16 @@ class ForegroundObservationSourceContractInstrumentedTest {
             onNonFatalError = { throw AssertionError("reporter failed") }
         )
 
-        val captured = source.captureEvent(
-            callbackEvent,
-            trigger("com.example.reader")
-        )
+        val captured = source.capture(trigger("com.example.reader", eventElapsedMs = 9_000L))
 
         assertEquals(1_000L, captured.capturedAtWallMs)
         assertEquals(10_000L, captured.capturedAtElapsedMs)
         assertEquals(ForegroundReadState.FAILED, captured.activeRoot.readState)
         assertEquals(ForegroundReadState.FAILED, captured.applicationWindows.readState)
-        AccessibilityFrameworkTestObjects.releaseEvent(callbackEvent)
     }
 
     @Test
-    fun captureEventWithoutFrameworkEventUsesTriggerAndDoesNotCreateAnOwnedCopy() {
+    fun captureWithoutAnEventTimeUsesTheCaptureClock() {
         val targetPackage = "com.example.reader"
         val source = AndroidForegroundObservationSource(
             service = FakeAccessibilityService(rootPackage = null),
@@ -140,7 +115,7 @@ class ForegroundObservationSourceContractInstrumentedTest {
             displayStateProvider = { DisplayState.UNLOCKED }
         )
 
-        val captured = source.captureEvent(null, trigger(targetPackage))
+        val captured = source.capture(trigger(targetPackage))
 
         assertEquals(targetPackage, captured.signal.eventPackage)
         assertEquals(10_000L, captured.signal.eventElapsedMs)
@@ -286,21 +261,15 @@ class ForegroundObservationSourceContractInstrumentedTest {
         displayState = DisplayState.UNLOCKED
     )
 
-    private fun trigger(eventPackage: String): ObservationTrigger = ObservationTrigger(
-        sourceOrderIdentity = SourceOrderIdentity(10L),
-        kind = ObservationKind.REAL_EVENT,
-        eventPackage = eventPackage,
-        requestedAtWallMs = 1_000L,
-        requestedAtElapsedMs = 10_000L
-    )
-
-    private fun callbackEvent(packageName: String, eventTime: Long): AccessibilityEvent =
-        AccessibilityFrameworkTestObjects.createEvent(
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-        ).apply {
-            this.packageName = packageName
-            this.eventTime = eventTime
-        }
+    private fun trigger(eventPackage: String, eventElapsedMs: Long? = null): ObservationTrigger =
+        ObservationTrigger(
+            sourceOrderIdentity = SourceOrderIdentity(10L),
+            kind = ObservationKind.REAL_EVENT,
+            eventPackage = eventPackage,
+            requestedAtWallMs = 1_000L,
+            requestedAtElapsedMs = 10_000L,
+            eventElapsedMs = eventElapsedMs
+        )
 
     private class FakeAccessibilityService(
         private val rootPackage: String?

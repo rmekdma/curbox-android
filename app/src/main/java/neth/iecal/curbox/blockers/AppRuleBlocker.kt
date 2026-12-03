@@ -57,6 +57,7 @@ import neth.iecal.curbox.data.models.GuardianApprovalGrantOrigin
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.AppRuleEvaluation
+import neth.iecal.curbox.domain.apprules.AppRuleEffects
 import neth.iecal.curbox.domain.apprules.AppRuleEnforcement
 import neth.iecal.curbox.domain.apprules.AppRuleMembershipResolver
 import neth.iecal.curbox.domain.apprules.AppRulesEvaluation
@@ -67,7 +68,6 @@ import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
 import neth.iecal.curbox.domain.apprules.AppRuleWallClockScheduler
 import neth.iecal.curbox.domain.apprules.AppRuleWakeScheduler
 import neth.iecal.curbox.domain.apprules.ActiveRootFact
-import neth.iecal.curbox.domain.apprules.AndroidForegroundObservationSource
 import neth.iecal.curbox.domain.apprules.AppUsageTrackingDecision
 import neth.iecal.curbox.domain.apprules.AppUsageTrackingPolicy
 import neth.iecal.curbox.domain.apprules.ApplicationWindowsFreshness
@@ -265,6 +265,7 @@ class AppRuleBlocker(
     private lateinit var sessionRepository: CurrentUseDaySessionRepository
     private lateinit var usageResetRepository: UsageResetRepository
     private lateinit var settingsInput: AppRuleSettingsInput
+    private lateinit var effects: AppRuleEffects
     internal var rolloverCoordinator: AppRuleRolloverCoordinator? = null
 
     private lateinit var enforcement: AppRuleEnforcement
@@ -743,7 +744,7 @@ class AppRuleBlocker(
                     getHandler().postDelayed(blockOverlayCheck, delayMs)
                 },
                 onError = ::logNonFatal,
-                sendHome = { service.pressHome() },
+                sendHome = { effects.pressHome() },
                 scheduleOpen = { delayMs ->
                     getHandler().removeCallbacks(blockOverlayOpenDelay)
                     getHandler().postDelayed(blockOverlayOpenDelay, delayMs)
@@ -767,6 +768,7 @@ class AppRuleBlocker(
         rolloverCoordinator = deps.rolloverCoordinator
         packageScopeReader = deps.packageScopeReader
         settingsInput = deps.settingsInput
+        effects = deps.effects
 
         refreshPackageScope()
         try {
@@ -1255,7 +1257,7 @@ class AppRuleBlocker(
             logNonFatal(IllegalStateException("No denial rows to open the guardian screen for $packageName"))
             return
         }
-        service.startActivity(createGuardianApprovalIntent(service, packageName, denials))
+        effects.startActivity(createGuardianApprovalIntent(service, packageName, denials))
     }
 
     /**
@@ -3902,15 +3904,12 @@ class AppRuleBlocker(
                 ?.trim()
                 ?.takeIf(String::isNotEmpty),
             requestedAtWallMs = observationWallClockMs(),
-            requestedAtElapsedMs = observationElapsedRealtimeMs()
+            requestedAtElapsedMs = observationElapsedRealtimeMs(),
+            eventElapsedMs = event?.eventTime?.takeIf { it > 0L }
         )
         val source = foregroundObservationSource
         val facts = if (source != null) {
-            if (event != null && source is AndroidForegroundObservationSource) {
-                source.captureEvent(event, trigger)
-            } else {
-                source.capture(trigger)
-            }
+            source.capture(trigger)
         } else {
             captureLegacyForegroundFacts(event, trigger)
         }
