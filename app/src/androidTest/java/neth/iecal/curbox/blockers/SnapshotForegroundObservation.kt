@@ -34,7 +34,20 @@ internal class SnapshotForegroundObservation(
     )
 
     private fun facts(trigger: ObservationTrigger): ForegroundFacts {
-        val active = activeWindow()
+        // Each read fails on its own, as the blocker's old reads did, so one failing lambda does
+        // not turn the other facts into failures.
+        val active = read(AppRuleBlocker.ActiveWindowSnapshot(packageName = null, readFailed = true)) {
+            activeWindow()
+        }
+        val windows = read(
+            AppRuleBlocker.ApplicationWindowSnapshot(
+                packages = emptySet(),
+                hasApplicationWindow = false,
+                hasUnknownApplicationWindow = true,
+                providerFailed = true
+            )
+        ) { applicationWindows() }
+        val display = read(DisplayState.UNKNOWN) { displayState() }
         return ForegroundFacts(
             capturedAtWallMs = trigger.requestedAtWallMs,
             capturedAtElapsedMs = trigger.requestedAtElapsedMs,
@@ -52,9 +65,16 @@ internal class SnapshotForegroundObservation(
                     else -> ForegroundReadState.AVAILABLE
                 }
             ),
-            applicationWindows = applicationWindows().toFact(),
-            displayState = displayState()
+            applicationWindows = windows.toFact(),
+            displayState = display
         )
+    }
+
+    private inline fun <T> read(failed: T, block: () -> T): T = try {
+        block()
+    } catch (error: Throwable) {
+        errors += error
+        failed
     }
 
     private fun AppRuleBlocker.ApplicationWindowSnapshot.toFact(): ApplicationWindowsFact =
