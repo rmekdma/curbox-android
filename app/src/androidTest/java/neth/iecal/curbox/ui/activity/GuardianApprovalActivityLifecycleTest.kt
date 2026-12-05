@@ -28,6 +28,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.core.content.ContextCompat
 import neth.iecal.curbox.R
 import neth.iecal.curbox.blockers.AppRuleBlocker
+import neth.iecal.curbox.blockers.DefaultAppRuleDepsFactory
+import neth.iecal.curbox.blockers.SnapshotForegroundObservation
 import neth.iecal.curbox.blockers.awaitReady
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
@@ -1666,19 +1668,27 @@ class GuardianApprovalActivityLifecycleTest {
         val reissuedLookupStarted = CountDownLatch(1)
         val releaseReissuedLookup = CountDownLatch(1)
         val service = RecordingGuardianService().apply { attach(context) }
-        val blocker = AppRuleBlocker().apply {
-            screenInteractiveProvider = { true }
-            keyguardLockedProvider = { false }
-            activeWindowSnapshotProvider = {
-                AppRuleBlocker.ActiveWindowSnapshot(packageName = activeRootPackage.get())
-            }
-            applicationWindowSnapshotProvider = {
+        // The attached test service is not a framework-bound AccessibilityService. Use
+        // deterministic foreground and display facts for this host.
+        val observation = SnapshotForegroundObservation(
+            activeWindow = { AppRuleBlocker.ActiveWindowSnapshot(packageName = activeRootPackage.get()) },
+            applicationWindows = {
                 AppRuleBlocker.ApplicationWindowSnapshot(
                     packages = setOf(activeRootPackage.get()),
                     hasApplicationWindow = true,
                     hasUnknownApplicationWindow = false
                 )
+            },
+            displayState = { SnapshotForegroundObservation.displayStateOf(true, keyguardLocked = false) }
+        )
+        val blocker = AppRuleBlocker(
+            depsFactory = { host, depsContext ->
+                DefaultAppRuleDepsFactory.create(host, depsContext)
+                    .copy(foregroundObservationSource = observation.source)
             }
+        ).apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
             decisionOutcomeSinkObserver = { outcome ->
                 if (outcome is DecisionOutcome.GuardianApprovalEvaluationReady) {
                     guardianEvaluations.offer(outcome)
@@ -1748,13 +1758,6 @@ class GuardianApprovalActivityLifecycleTest {
         try {
             blocker.setup(service)
             blockerStarted = true
-            // The attached test service is not a framework-bound AccessibilityService. Use the
-            // deterministic foreground and display providers configured above for this host.
-            AppRuleBlocker::class.java
-                .getDeclaredField("foregroundObservationSource")
-                .apply { isAccessible = true }
-                .set(blocker, null)
-            // The ready work checks the screen once, so the source must be swapped before it runs.
             awaitReady(blocker)
             blocker.setupReceivers()
             val serviceConnectionId = AppRuleBlocker::class.java

@@ -190,18 +190,26 @@ internal fun createConfirmationHostFixture(
             it.attach(context)
             it.lastBackPressTimeStamp = 0L
         }
-        blocker = AppRuleBlocker().apply {
-            wallClockMsProvider = { seededWallClockMs }
-            activeWindowSnapshotProvider = {
-                AppRuleBlocker.ActiveWindowSnapshot(packageName = service.packageName)
-            }
-            applicationWindowSnapshotProvider = {
+        // The attached test service is not a framework-bound AccessibilityService, so the host
+        // gates need deterministic foreground and display facts instead of Android's live source.
+        val observation = SnapshotForegroundObservation(
+            activeWindow = { AppRuleBlocker.ActiveWindowSnapshot(packageName = service.packageName) },
+            applicationWindows = {
                 AppRuleBlocker.ApplicationWindowSnapshot(
                     packages = setOf(service.packageName),
                     hasApplicationWindow = true,
                     hasUnknownApplicationWindow = false
                 )
+            },
+            displayState = { SnapshotForegroundObservation.displayStateOf(true, keyguardLocked = false) }
+        )
+        blocker = AppRuleBlocker(
+            depsFactory = { host, depsContext ->
+                DefaultAppRuleDepsFactory.create(host, depsContext)
+                    .copy(foregroundObservationSource = observation.source)
             }
+        ).apply {
+            wallClockMsProvider = { seededWallClockMs }
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
             decisionOutcomeSinkObserver = { outcome ->
@@ -222,11 +230,6 @@ internal fun createConfirmationHostFixture(
         val createdBlocker = checkNotNull(blocker)
         beforeBlockerSetup?.invoke(createdBlocker)
         createdBlocker.setup(service)
-        // Setup uses Android's live source. The production outcome handler below still reads
-        // these same host gates; this only makes the attached instrumentation service's
-        // display and foreground facts deterministic.
-        setField(createdBlocker, "foregroundObservationSource", null)
-        // The ready work checks the screen once, so the source must be swapped before it runs.
         awaitReady(createdBlocker)
         createdBlocker.setupReceivers()
         val serviceConnectionId = getField(createdBlocker, "serviceConnectionId") as String
