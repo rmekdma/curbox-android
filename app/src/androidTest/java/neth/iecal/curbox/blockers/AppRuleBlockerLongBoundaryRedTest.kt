@@ -22,6 +22,7 @@ import neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides
 import neth.iecal.curbox.domain.apprules.AppRulesEvaluation
 import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
+import neth.iecal.curbox.domain.apprules.DisplayState
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
@@ -379,7 +380,10 @@ class AppRuleBlockerLongBoundaryRedTest {
                     boundaryHandlerPostObserved.countDown()
                 }
             }
-            applicationWindowSnapshotProvider = {
+        }
+        val observation = SnapshotForegroundObservation(
+            activeWindow = { windowState.activeWindowSnapshot },
+            applicationWindows = {
                 val readIndex = windowReadCount++
                 when {
                     windowState.seedTargetWindow && readIndex == 0 -> RESOLVED_TARGET_WINDOW
@@ -388,9 +392,10 @@ class AppRuleBlockerLongBoundaryRedTest {
                         error("injected application-window provider failure")
                     else -> windowState.windowSnapshot
                 }
-            }
-            activeWindowSnapshotProvider = { windowState.activeWindowSnapshot }
-        }
+            },
+            displayState = { DisplayState.UNLOCKED }
+        )
+        setField(blocker, "foregroundObservationSource", observation.source)
 
         setField(blocker, "service", service)
         installRecordingBlockOverlay(blocker) { service.recordCover(it) }
