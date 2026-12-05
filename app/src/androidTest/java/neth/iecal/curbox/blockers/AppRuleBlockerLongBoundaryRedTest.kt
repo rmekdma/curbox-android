@@ -452,7 +452,7 @@ class AppRuleBlockerLongBoundaryRedTest {
             val crashLogLengthBeforeBoundary = crashLog.length()
             var escapedFailure: Throwable? = null
             try {
-                scheduler.runDue()
+                onMain { scheduler.runDue() }
                 if (windowState == WindowState.FRESH_DIFFERENT_WINDOW ||
                     windowState == WindowState.PARTIAL_DIFFERENT_WINDOW
                 ) {
@@ -460,9 +460,9 @@ class AppRuleBlockerLongBoundaryRedTest {
                         "the identified other app was not evaluated at the boundary"
                     }
                 }
-                scheduler.advanceBy(250L)
-                scheduler.advanceBy(500L)
-                scheduler.advanceBy(750L)
+                onMain { scheduler.advanceBy(250L) }
+                onMain { scheduler.advanceBy(500L) }
+                onMain { scheduler.advanceBy(750L) }
             } catch (error: Throwable) {
                 if (boundaryFailure != BoundaryFailure.CANCELLATION) throw error
                 escapedFailure = error
@@ -558,6 +558,8 @@ class AppRuleBlockerLongBoundaryRedTest {
                 InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             }
 
+            // Several callers assert that nothing happened, so let pending work finish first.
+            awaitQuiescent(blocker)
             val persistedBoundaryDecision = AppRuleEvaluator.evaluate(
                 snapshot = snapshot.snapshot,
                 packageName = TARGET_PACKAGE,
@@ -594,7 +596,7 @@ class AppRuleBlockerLongBoundaryRedTest {
                 repository = repository
             )
         } finally {
-            blocker.onDestroy()
+            onMain { blocker.onDestroy() }
         }
     }
 
@@ -636,7 +638,7 @@ class AppRuleBlockerLongBoundaryRedTest {
         )
         try {
             event.packageName = packageName
-            blocker.doAppRuleCheck(event)
+            onMain { blocker.doAppRuleCheck(event) }
         } finally {
             AccessibilityFrameworkTestObjects.releaseEvent(event)
         }
