@@ -645,6 +645,11 @@ class AppRuleBlockerRecheckTest {
         )
         assertTrue("runtime publication alone must not open approval", overlay.shown.isEmpty())
 
+        // The outcome above is seen on the worker before main applies its recheck plan, and that
+        // plan registers the wake again with a new token. Read the registration only after main
+        // settles, or the wake fires with a token the blocker already replaced and is dropped.
+        fakeScheduler.deliverWakesOnMain(blocker)
+        awaitQuiescent(blocker)
         val scheduledWake = checkNotNull(fakeScheduler.getScheduled(PACKAGE)) {
             "the guardian expiry must remain scheduled after runtime publication"
         }
@@ -666,6 +671,9 @@ class AppRuleBlockerRecheckTest {
             wallClockMs = scheduledWake.dueAtWallClockMs,
             elapsedRealtimeMs = scheduledWake.effectiveDueElapsedMs
         )
+        // A wake that main registers while the clock moves is already due and the fake never
+        // fires it, so fire what is due once main settles. Production fires it at once.
+        fakeScheduler.fireDueWakesWhenQuiescent(blocker)
 
         val sawGlobalDenialRecheck = awaitCondition {
             observedOutcomes.filterIsInstance<DecisionOutcome.EvaluationReady>().any { outcome ->
