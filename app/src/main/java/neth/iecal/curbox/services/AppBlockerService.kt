@@ -59,7 +59,6 @@ class AppBlockerService : BaseBlockingService() {
     private val appUsageTracker = AppUsageTracker()
     private val appRuleBlocker = AppRuleBlocker()
     private var appUsageTrackerReady = false
-    private var appRuleBlockerReady = false
 
     // Features whose setup or receiver registration failed. Their event handlers are skipped.
     @Volatile
@@ -112,7 +111,7 @@ class AppBlockerService : BaseBlockingService() {
         try {
             // The app-rule worker owns the serialized session flush and decision path. Keep the
             // legacy tracker fallback only when that worker could not be started.
-            if (appUsageTrackerReady && !appRuleBlockerReady) appUsageTracker.onEvent(event)
+            if (appUsageTrackerReady && !appRuleBlocker.isReady) appUsageTracker.onEvent(event)
         } catch (t: Throwable) {
             Log.e("Usage Tracking error", t.toString())
             crashLogger.logNonFatalError(Exception(t))
@@ -123,7 +122,7 @@ class AppBlockerService : BaseBlockingService() {
         // rethrows cancellation, but this callback is a synchronous service boundary: a worker
         // cancellation must not skip the remaining accessibility event handling.
         runAppRuleCheckAtSynchronousServiceBoundary(
-            action = { if (appRuleBlockerReady) appRuleBlocker.doAppRuleCheck(event) },
+            action = { if (appRuleBlocker.isReady) appRuleBlocker.doAppRuleCheck(event) },
             onCancellation = { cancellation ->
                 Log.w(
                     "App rule check",
@@ -250,33 +249,13 @@ class AppBlockerService : BaseBlockingService() {
             Log.e("AppUsageTracker", "Setup failed", t)
         }
         try {
-            appRuleBlocker.setup(this)
-            if (appUsageTrackerReady) {
-                appUsageTracker.handoffForegroundOwnershipToDecisionWorker(
-                    onUsageReset = appRuleBlocker::submitUsageReset
-                )
-            }
-            appRuleBlockerReady = true
+            appRuleBlocker.setup(this, onReady = ::onAppRuleBlockerReady)
         } catch (t: Throwable) {
             crashLogger.logNonFatalError(Exception(t))
             Log.e("AppRuleBlocker", "Setup failed", t)
             // setup may have started its settings collector before a later initialization step
-            // failed. Stop that partial instance even though the ready flag was not published.
+            // failed. Stop that partial instance even though it did not become ready.
             runCatching { appRuleBlocker.onDestroy() }
-        }
-        try {
-            appRuleBlocker.setupReceivers()
-        } catch (t: Throwable) {
-            crashLogger.logNonFatalError(Exception(t))
-            Log.e("AppRuleBlocker", "Receiver setup failed", t)
-        }
-        try {
-            if (appRuleBlockerReady) {
-                appRuleBlocker.triggerSettlementCatchup()
-            }
-        } catch (t: Throwable) {
-            crashLogger.logNonFatalError(Exception(t))
-            Log.e("AppRuleBlocker", "Settlement catchup failed", t)
         }
         failedFeatures = failedFeatures + runContainedSteps(
             steps = buildList {
@@ -316,6 +295,30 @@ class AppBlockerService : BaseBlockingService() {
         startBackgroundWorker()
     }
 
+    /**
+     * Work that needs a ready app rule blocker. The blocker calls it when it becomes ready.
+     * A failed handoff leaves usage time with the legacy tracker, so the blocker is stopped.
+     */
+    private fun onAppRuleBlockerReady() {
+        if (appUsageTrackerReady) {
+            appUsageTracker.handoffForegroundOwnershipToDecisionWorker(
+                onUsageReset = appRuleBlocker::submitUsageReset
+            )
+        }
+        try {
+            appRuleBlocker.setupReceivers()
+        } catch (t: Throwable) {
+            crashLogger.logNonFatalError(Exception(t))
+            Log.e("AppRuleBlocker", "Receiver setup failed", t)
+        }
+        try {
+            appRuleBlocker.triggerSettlementCatchup()
+        } catch (t: Throwable) {
+            crashLogger.logNonFatalError(Exception(t))
+            Log.e("AppRuleBlocker", "Settlement catchup failed", t)
+        }
+    }
+
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         cleanupPlugins()
         return super.onUnbind(intent)
@@ -327,7 +330,7 @@ class AppBlockerService : BaseBlockingService() {
         // Each feature owns independent receiver and worker state. Keep one faulty cleanup from
         // skipping the app-rule scheduler, channels, or the remaining service components.
         cleanupFeature("AppRuleBlocker") {
-            if (appRuleBlockerReady) appRuleBlocker.onDestroy()
+            if (appRuleBlocker.isReady) appRuleBlocker.onDestroy()
         }
         cleanupFeature("FocusModeBlocker") { focusModeBlocker.removeReceivers() }
         cleanupFeature("AutoDnd") { autoDnd.stop() }

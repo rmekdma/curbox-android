@@ -663,7 +663,19 @@ class AppRuleBlocker(
         this.wakeScheduler = wakeScheduler
     }
 
-    fun setup(service: BaseBlockingService) {
+    /**
+     * Whether app rule enforcement is running. The service reads this one flag to choose between
+     * the app rule path and the legacy usage tracker.
+     */
+    val isReady: Boolean get() = setupReady
+
+    /**
+     * Connects the blocker to [service]. [onReady] runs once, on the thread that makes this
+     * connection ready, after the blocker accepts events. It is the place for work that needs a
+     * ready blocker: it never runs for a connection that did not become ready. An exception
+     * thrown by [onReady] propagates to the caller of [setup].
+     */
+    fun setup(service: BaseBlockingService, onReady: () -> Unit = {}) {
         servicePackageName = service.packageName
         val nextServiceConnectionId = UUID.randomUUID().toString()
         val connectionGeneration = lifecycleGeneration.incrementAndGet()
@@ -833,6 +845,7 @@ class AppRuleBlocker(
         postVisibleApplicationCheck(connectionGeneration = connectionGeneration)
         scheduleNextSettlementAlarm()
         startPluginSettlement()
+        onReady()
     }
 
 
