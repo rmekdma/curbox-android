@@ -34,6 +34,8 @@ import neth.iecal.curbox.blockers.awaitQuiescent
 import neth.iecal.curbox.blockers.awaitReady
 import neth.iecal.curbox.blockers.onMain
 import neth.iecal.curbox.data.models.AppRule
+import neth.iecal.curbox.data.models.AppRuleAppGroup
+import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.AppRuleSnapshot
@@ -1658,7 +1660,11 @@ class GuardianApprovalActivityLifecycleTest {
             !originalSettings.guardianAuthConfig.isConfigured
         )
         val originalPool = originalSettings.appRuleRolloverState.pools[ruleId]
-        val originalSnapshot = seedEligibleGrantRule(context, ruleId, "Service reoffer test")
+        // The target must differ from the app's own package: the blocker never evaluates rules for its
+        // own package, so a rule targeting it would be allowed from the start and the screen would
+        // auto dismiss before the skip click.
+        val targetPackage = "com.example.guardian.test.target"
+        val originalSnapshot = seedDeniedRule(context, ruleId, "Service reoffer test", targetPackage)
         val storedRequests = LinkedBlockingQueue<Intent>()
         val invalidatedOffers = LinkedBlockingQueue<Intent>()
         val allowedResults = LinkedBlockingQueue<Intent>()
@@ -1737,7 +1743,8 @@ class GuardianApprovalActivityLifecycleTest {
                     }
                 }
             }
-            context.packageManager.getLaunchIntentForPackage(packageName)
+            // The target is not installed, so resolve the app's own launch intent as the original target did.
+            context.packageManager.getLaunchIntentForPackage(context.packageName)
         }
         ContextCompat.registerReceiver(
             context,
@@ -1772,7 +1779,7 @@ class GuardianApprovalActivityLifecycleTest {
                 approvalIntent(
                     ruleId = ruleId,
                     ruleName = "Service reoffer test",
-                    targetPackageName = context.packageName
+                    targetPackageName = targetPackage
                 )
             ).use { scenario ->
                 scenario.onActivity { activity ->
@@ -2391,6 +2398,57 @@ class GuardianApprovalActivityLifecycleTest {
             allowedMinutes = Long.MAX_VALUE / 60_000L
         )
         val seededSnapshot = originalSnapshot.copy(
+            appRules = originalSnapshot.appRules.filterNot { it.id == ruleId } + testRule
+        ).normalized()
+        try {
+            assertTrue(runBlocking { dataStore.updateAppRuleSnapshot(seededSnapshot) })
+            runBlocking {
+                withTimeout(5_000L) {
+                    dataStore.settings.first { it.appRuleSnapshot == seededSnapshot }
+                }
+            }
+        } catch (error: Throwable) {
+            restoreAppRuleSnapshot(context, originalSnapshot)
+            throw error
+        }
+        return originalSnapshot
+    }
+
+    /**
+     * Seeds a rule that denies [targetPackage] until a guardian skip is stored. Unlike
+     * [seedEligibleGrantRule], whose rule matches no package, this keeps the approval screen open
+     * under a live blocker, because the blocker auto dismisses the screen once the target is allowed.
+     */
+    private fun seedDeniedRule(
+        context: Context,
+        ruleId: String,
+        ruleName: String,
+        targetPackage: String
+    ): AppRuleSnapshot {
+        val dataStore = DataStoreManager(context)
+        val settings = runBlocking { dataStore.settings.first() }
+        val delayConfig = settings.settingsChangeDelayConfig2
+        val hasPendingAppRuleEdit = delayConfig.pendingChanges.any {
+            it.field == GatedSettingsField.APP_RULES.name
+        }
+        assumeTrue(
+            "Guardian lifecycle UI tests require immediate app-rule writes so their fixture can be restored",
+            !hasPendingAppRuleEdit &&
+                (!delayConfig.isEnabled || delayConfig.delayMinutes == 0) &&
+                (!delayConfig.requireTamperProtectionOff ||
+                    !settings.antiUninstallConfig2.isEnabled)
+        )
+
+        val originalSnapshot = settings.appRuleSnapshot
+        val group = AppRuleAppGroup.create("$ruleName group", listOf(targetPackage))
+        val testRule = AppRule(
+            id = ruleId,
+            name = ruleName,
+            allowedMinutes = 0L,
+            scope = AppRuleScope.forGroup(group.id)
+        )
+        val seededSnapshot = originalSnapshot.copy(
+            appGroups = originalSnapshot.appGroups + group,
             appRules = originalSnapshot.appRules.filterNot { it.id == ruleId } + testRule
         ).normalized()
         try {
