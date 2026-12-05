@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.domain.apprules.sinceGeneration
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
@@ -463,6 +464,11 @@ class AppRuleBlockerCallbackFlushOrderingRedTest {
             return emptyList()
         }
 
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = sessionsForUseDay(useDayId).sinceGeneration(generationStartedAtMs)
+
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
 
         fun release() {
@@ -531,6 +537,11 @@ class AppRuleBlockerCallbackFlushOrderingRedTest {
             return result
         }
 
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = sessionsForUseDay(useDayId).sinceGeneration(generationStartedAtMs)
+
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
 
         fun rewindTargetSession(startedAtMs: Long) {
@@ -574,6 +585,11 @@ class AppRuleBlockerCallbackFlushOrderingRedTest {
         override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) = Unit
 
         override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> = emptyList()
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = emptyList()
 
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
 

@@ -57,11 +57,15 @@ interface CurrentUseDaySessionRepository {
 
     suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession>
 
-    /** Generation-aware read used when a reset setting starts a fresh current use day. */
+    /**
+     * Generation-aware read used when a reset setting starts a fresh current use day. Every
+     * implementation must define it: the evaluator drops sessions older than the generation, so
+     * an implementation that ignores it silently reports zero usage.
+     */
     suspend fun sessionsForUseDay(
         useDayId: String,
         generationStartedAtMs: Long
-    ): List<ForegroundSession> = sessionsForUseDay(useDayId)
+    ): List<ForegroundSession>
 
     suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long)
 

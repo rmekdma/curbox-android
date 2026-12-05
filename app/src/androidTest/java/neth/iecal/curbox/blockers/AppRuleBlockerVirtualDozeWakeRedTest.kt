@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.domain.apprules.sinceGeneration
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -403,6 +404,11 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
             )
             return sessions
         }
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = sessionsForUseDay(useDayId).sinceGeneration(generationStartedAtMs)
 
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) {
             mutationCount++

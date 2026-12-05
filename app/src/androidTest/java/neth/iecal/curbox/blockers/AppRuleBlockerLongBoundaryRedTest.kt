@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.domain.apprules.sinceGeneration
 import android.content.Context
 import android.content.Intent
 import android.view.accessibility.AccessibilityEvent
@@ -922,6 +923,11 @@ class AppRuleBlockerLongBoundaryRedTest {
             lastRead = read
             return read.sessions.filter { it.useDayId == useDayId }
         }
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = sessionsForUseDay(useDayId).sinceGeneration(generationStartedAtMs)
 
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) {
             mutationHistory += clock.wallClockMs to "finishOpen:$useDayId:$endedAtMs"

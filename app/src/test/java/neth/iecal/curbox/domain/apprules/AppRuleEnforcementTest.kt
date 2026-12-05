@@ -174,6 +174,10 @@ class AppRuleEnforcementTest {
             requestedUseDayIds += useDayId
             return rows.filter { it.useDayId == useDayId }
         }
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = sessionsForUseDay(useDayId).sinceGeneration(generationStartedAtMs)
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
     }
 

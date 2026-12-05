@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.domain.apprules.sinceGeneration
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.os.SystemClock
@@ -355,6 +356,11 @@ class AppRuleBlockerRestRuleTest {
         override suspend fun finishSession(id: Long, endedAtMs: Long) = Unit
         override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) = Unit
         override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> = emptyList()
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = emptyList()
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
     }
 

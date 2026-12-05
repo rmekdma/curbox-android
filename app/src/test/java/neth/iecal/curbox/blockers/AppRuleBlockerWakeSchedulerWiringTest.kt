@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.domain.apprules.sinceGeneration
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleSnapshot
@@ -205,6 +206,11 @@ class AppRuleBlockerWakeSchedulerWiringTest {
                 override suspend fun finishSession(id: Long, endedAtMs: Long) {}
                 override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) {}
                 override suspend fun sessionsForUseDay(useDayId: String): List<neth.iecal.curbox.data.models.ForegroundSession> = emptyList()
+
+                override suspend fun sessionsForUseDay(
+                    useDayId: String,
+                    generationStartedAtMs: Long
+                ): List<neth.iecal.curbox.data.models.ForegroundSession> = emptyList()
                 override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) {}
             },
             zone = { java.time.ZoneId.of("UTC") },

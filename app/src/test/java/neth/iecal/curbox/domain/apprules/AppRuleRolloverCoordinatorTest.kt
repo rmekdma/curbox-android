@@ -33,6 +33,11 @@ class AppRuleRolloverCoordinatorTest {
         override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) {}
         override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> =
             sessionsByDay[useDayId] ?: emptyList()
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = sessionsForUseDay(useDayId).sinceGeneration(generationStartedAtMs)
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) {}
     }
 

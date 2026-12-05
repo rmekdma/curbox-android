@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.domain.apprules.sinceGeneration
 import android.content.Context
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -2149,6 +2150,11 @@ class AppRuleBlockerDestroyFaultRedTest {
             return durableSessions.filter { it.useDayId == useDayId }.toList()
         }
 
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = sessionsForUseDay(useDayId).sinceGeneration(generationStartedAtMs)
+
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
 
         val recoverOpenSessionsCount = AtomicInteger(0)
@@ -2218,6 +2224,11 @@ class AppRuleBlockerDestroyFaultRedTest {
                 FaultMode.SCHEDULER_FAILURE -> emptyList()
             }
         }
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = sessionsForUseDay(useDayId).sinceGeneration(generationStartedAtMs)
 
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
     }
