@@ -2179,7 +2179,8 @@ class AppRuleBlocker(
                         if (!isReadyForChecks(connectionGeneration)) return@withLock
                         refreshPackageScope(
                             runtimeRevision = reservation.runtimeRevision,
-                            connectionGeneration = connectionGeneration
+                            connectionGeneration = connectionGeneration,
+                            writeOnOwner = true
                         )
                         val settings = settingsInput.readCurrent()
                         if (!isReadyForChecks(connectionGeneration)) return@withLock
@@ -2452,15 +2453,17 @@ class AppRuleBlocker(
         }
         val coordinator = rolloverCoordinator ?: return
         scope.launch {
+            // Stays false when the reconcile throws, so a failed catchup never starts plugin work.
+            var committed = false
             try {
-                val settlement = coordinator.reconcileSettlement(wallClockMs)
-                if (settlement.committed) startPluginSettlement()
+                committed = coordinator.reconcileSettlement(wallClockMs).committed
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 logNonFatal(e)
             } finally {
                 postToOwner("settlement catchup") {
+                    if (committed) startPluginSettlement()
                     scheduleNextSettlementAlarm()
                     postVisibleApplicationCheck(observationKind = ObservationKind.REFRESH)
                 }
@@ -2923,7 +2926,7 @@ class AppRuleBlocker(
                     throw error
                 } catch (error: Throwable) {
                     logNonFatal(error)
-                    failGuardianCheckIfCurrent(checkIdentity)
+                    postToOwner("guardian check failure") { failGuardianCheckIfCurrent(checkIdentity) }
                 }
             }
         }
@@ -2965,7 +2968,7 @@ class AppRuleBlocker(
                     throw error
                 } catch (error: Throwable) {
                     logNonFatal(error)
-                    failGuardianCheckIfCurrent(identity)
+                    postToOwner("guardian check failure") { failGuardianCheckIfCurrent(identity) }
                 }
             }
         }
@@ -3782,7 +3785,10 @@ class AppRuleBlocker(
                     if (!isReadyForChecks(connectionGeneration)) return@launch
                     refreshMutex.withLock {
                         if (isReadyForChecks(connectionGeneration)) {
-                            refreshPackageScope(connectionGeneration = connectionGeneration)
+                            refreshPackageScope(
+                                connectionGeneration = connectionGeneration,
+                                writeOnOwner = true
+                            )
                         }
                     }
                     if (!isReadyForChecks(connectionGeneration)) return@launch
@@ -3811,49 +3817,62 @@ class AppRuleBlocker(
         connectionGeneration = null
     )
 
+    /**
+     * Reads the package sets where it is called. With [writeOnOwner] the sets are written by a
+     * main looper task posted before the caller's later publication, so the post order keeps the
+     * write ahead of it. The result is then always false because nothing has changed yet.
+     */
     private fun refreshPackageScope(
         runtimeRevision: RuntimeRevision? = null,
-        connectionGeneration: Long? = null
+        connectionGeneration: Long? = null,
+        writeOnOwner: Boolean = false
     ): Boolean {
         if (!::service.isInitialized) return false
         if (connectionGeneration != null && !isReadyForChecks(connectionGeneration)) return false
         val reader = packageScopeReader ?: return false
-        val previousLaunchable = launchablePackages
-        val previousEssential = essentialPackages
-        try {
+        fun commit(launchable: Set<String>?, essential: Set<String>): Boolean {
+            if (!writeOnOwner) {
+                return writePackageScope(launchable, essential, runtimeRevision, connectionGeneration)
+            }
+            postToOwner("package scope") {
+                writePackageScope(launchable, essential, runtimeRevision, connectionGeneration)
+            }
+            return false
+        }
+        return try {
             // Read both sets before publishing either one so a transient PackageManager failure
             // cannot expose a half-updated all-apps scope.
             val nextLaunchable = reader.readLaunchablePackages()
             val nextEssential = reader.readEssentialPackages()
-            synchronized(runtimeLock) {
-                if (connectionGeneration != null &&
-                    lifecycleGeneration.get() != connectionGeneration
-                ) return false
-                if (runtimeRevision != null &&
-                    runtimeRevision.value <= latestRuntimeRevision.value
-                ) return false
-                launchablePackages = nextLaunchable
-                essentialPackages = nextEssential
-            }
-            return previousLaunchable != nextLaunchable || previousEssential != nextEssential
+            commit(nextLaunchable, nextEssential)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
             // Keep the last successful launcher listing. Only the always-safe exclusions need a
             // conservative fallback when the package provider is unavailable.
-            val fallbackEssential = setOf(service.packageName, Constants.SYSTEM_UI_PACKAGE_NAME)
-            synchronized(runtimeLock) {
-                if (connectionGeneration != null &&
-                    lifecycleGeneration.get() != connectionGeneration
-                ) return false
-                if (runtimeRevision != null &&
-                    runtimeRevision.value <= latestRuntimeRevision.value
-                ) return false
-                essentialPackages = fallbackEssential
-            }
             logNonFatal(error)
-            return previousEssential != fallbackEssential
+            commit(null, setOf(service.packageName, Constants.SYSTEM_UI_PACKAGE_NAME))
         }
+    }
+
+    /** A null [launchable] keeps the current launcher listing. Returns true when a set changed. */
+    private fun writePackageScope(
+        launchable: Set<String>?,
+        essential: Set<String>,
+        runtimeRevision: RuntimeRevision?,
+        connectionGeneration: Long?
+    ): Boolean = synchronized(runtimeLock) {
+        if (connectionGeneration != null && lifecycleGeneration.get() != connectionGeneration) {
+            return false
+        }
+        if (runtimeRevision != null && runtimeRevision.value <= latestRuntimeRevision.value) {
+            return false
+        }
+        val changed = (launchable != null && launchable != launchablePackages) ||
+            essential != essentialPackages
+        if (launchable != null) launchablePackages = launchable
+        essentialPackages = essential
+        changed
     }
 
     private fun readEssentialPackagesForEvaluation(
