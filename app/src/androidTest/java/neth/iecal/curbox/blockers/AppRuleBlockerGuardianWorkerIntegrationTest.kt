@@ -490,6 +490,7 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 ).toList()
                 assertEquals(listOf("guardian-remaining-denial"), denialRows.map { it.ruleId })
                 assertEquals(listOf("Remaining target rule"), denialRows.map { it.ruleName })
+                awaitQuiescent(fixture.blocker)
                 assertEquals(
                     "only the reevaluated denial may be broadcast",
                     1,
@@ -838,6 +839,7 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                     checkB,
                     GuardianApprovalCoordinator.ConfirmationPhase.TIMED_OUT
                 )
+                awaitQuiescent(fixture.blocker)
                 assertEquals(
                     listOf(checkB to GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT),
                     fixture.confirmationResults()
@@ -1033,6 +1035,7 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                     checkB,
                     GuardianApprovalCoordinator.ConfirmationPhase.TIMED_OUT
                 )
+                awaitQuiescent(fixture.blocker)
                 assertEquals(
                     listOf(
                         checkA to GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT,

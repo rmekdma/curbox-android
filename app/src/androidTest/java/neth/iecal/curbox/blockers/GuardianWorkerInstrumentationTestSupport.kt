@@ -229,9 +229,9 @@ internal fun createConfirmationHostFixture(
         }
         val createdBlocker = checkNotNull(blocker)
         beforeBlockerSetup?.invoke(createdBlocker)
-        createdBlocker.setup(service)
+        onMain { createdBlocker.setup(service) }
         awaitReady(createdBlocker)
-        createdBlocker.setupReceivers()
+        onMain { createdBlocker.setupReceivers() }
         val serviceConnectionId = getField(createdBlocker, "serviceConnectionId") as String
         return ConfirmationHostFixture(
             context = context,
@@ -253,7 +253,7 @@ internal fun createConfirmationHostFixture(
         )
     } catch (error: Throwable) {
         try {
-            blocker?.onDestroy()
+            blocker?.let { onMain { it.onDestroy() } }
         } catch (cleanupError: Throwable) {
             if (cleanupError !== error) error.addSuppressed(cleanupError)
         }
@@ -626,20 +626,23 @@ internal class ConfirmationHostFixture(
     }
 
     fun receiveCheckSynchronously(action: String, checkId: String) {
-        invokePrivate(
-            blocker,
-            "receiveGuardianApprovalCheck",
-            approvalCheckIntent(
-                action = action,
-                screenRequestId = screenRequestId,
-                operationId = operationId,
-                checkId = checkId,
-                receipt = receipt,
-                connectionId = serviceConnectionId
-            ),
-            action == GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
-            action == GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER
+        val check = approvalCheckIntent(
+            action = action,
+            screenRequestId = screenRequestId,
+            operationId = operationId,
+            checkId = checkId,
+            receipt = receipt,
+            connectionId = serviceConnectionId
         )
+        onMain {
+            invokePrivate(
+                blocker,
+                "receiveGuardianApprovalCheck",
+                check,
+                action == GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
+                action == GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER
+            )
+        }
     }
 
     fun awaitWorkerOutcome(
@@ -752,7 +755,7 @@ internal class ConfirmationHostFixture(
             }
         }
         try {
-            blocker.onDestroy()
+            onMain { blocker.onDestroy() }
         } catch (error: Throwable) {
             recordCleanupError(error)
         }

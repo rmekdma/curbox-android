@@ -30,7 +30,9 @@ import neth.iecal.curbox.R
 import neth.iecal.curbox.blockers.AppRuleBlocker
 import neth.iecal.curbox.blockers.DefaultAppRuleDepsFactory
 import neth.iecal.curbox.blockers.SnapshotForegroundObservation
+import neth.iecal.curbox.blockers.awaitQuiescent
 import neth.iecal.curbox.blockers.awaitReady
+import neth.iecal.curbox.blockers.onMain
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.AppRuleOverrideState
@@ -1756,10 +1758,10 @@ class GuardianApprovalActivityLifecycleTest {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         try {
-            blocker.setup(service)
+            onMain { blocker.setup(service) }
             blockerStarted = true
             awaitReady(blocker)
-            blocker.setupReceivers()
+            onMain { blocker.setupReceivers() }
             val serviceConnectionId = AppRuleBlocker::class.java
                 .getDeclaredField("serviceConnectionId")
                 .apply { isAccessible = true }
@@ -1873,6 +1875,7 @@ class GuardianApprovalActivityLifecycleTest {
                     Lifecycle.State.DESTROYED,
                     scenario.state
                 )
+                awaitQuiescent(blocker)
                 assertEquals(
                     storedOverrides,
                     runBlocking { dataStore.settings.first().appRuleOverrideState }
@@ -1882,7 +1885,7 @@ class GuardianApprovalActivityLifecycleTest {
             releaseFirstLookup.countDown()
             releaseReissuedLookup.countDown()
             GuardianApprovalActivity.launchIntentLookupForTest = null
-            if (blockerStarted) blocker.onDestroy()
+            if (blockerStarted) onMain { blocker.onDestroy() }
             fakeServiceConnectionId.set("test-service-connection-1")
             context.unregisterReceiver(requestReceiver)
             context.unregisterReceiver(invalidatedReceiver)
