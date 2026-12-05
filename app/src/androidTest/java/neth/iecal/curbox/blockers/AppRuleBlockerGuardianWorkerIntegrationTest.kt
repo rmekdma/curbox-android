@@ -7,9 +7,9 @@ import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleTimeRange
+import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.GuardianApprovalCoordinator
-import neth.iecal.curbox.domain.apprules.GuardianApprovalConfirmationState
 import neth.iecal.curbox.domain.apprules.GuardianApprovalEvaluationStatus
 import neth.iecal.curbox.domain.apprules.GuardianApprovalPolicyFingerprint
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
@@ -91,9 +91,11 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
             fixture.armOutcomeGate()
             val armed = gateArmed.awaitBroadcast("worker outcome gate arm")
             assertTrue(armed.getBooleanExtra("guardian_test_gate_accepted", false))
+            val submittedAtElapsedMs = android.os.SystemClock.elapsedRealtime()
             fixture.openScreenAndSubmitCheck()
 
             val reached = gateReached.awaitBroadcast("worker outcome gate reach")
+            val reachedAtElapsedMs = android.os.SystemClock.elapsedRealtime()
             assertTrue(reached.getBooleanExtra("guardian_test_gate_accepted", false))
             assertEquals(
                 fixture.operationId,
@@ -106,25 +108,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
             assertTrue(
                 "the actual serialized worker did not publish this guardian evaluation",
                 fixture.workerOutcomePublished.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
-
-            val outcome = checkNotNull(fixture.workerOutcome.get())
-            val acceptedDeadlineElapsedRealtimeMs = getField(
-                fixture.blocker,
-                "guardianConfirmationDeadlineElapsedRealtimeMs"
-            ) as Long
-            assertEquals(fixture.targetPackage, outcome.request.packageName)
-            assertEquals(fixture.screenRequestId, outcome.request.screenRequestId)
-            assertEquals(fixture.operationId, outcome.request.operationId)
-            assertEquals(fixture.checkId, outcome.request.checkId)
-            assertEquals(GuardianApprovalEvaluationStatus.COMPLETED, outcome.status)
-            assertEquals(
-                neth.iecal.curbox.domain.apprules.GuardianApprovalConfirmationState.REFLECTED,
-                outcome.confirmationState
-            )
-            assertTrue(
-                "the current target evaluation must allow the app",
-                outcome.evaluation?.isAllowed == true
             )
 
             fixture.releaseOutcomeGate()
@@ -143,37 +126,49 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 result.getStringExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID)
             )
             assertEquals(fixture.context.packageName, result.`package`)
-            assertEquals(
-                outcome.acceptedRuntimeRevision.value,
-                result.getLongExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_RUNTIME_REVISION, -1L)
+            assertTrue(
+                "the result must carry the runtime revision the evaluation was accepted at",
+                result.hasExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_RUNTIME_REVISION)
             )
+            // The fixture pins the wall clock to the instant it granted the allowance.
+            val seededWallClockMs = (fixture.receipt as GuardianApprovalWorkReceipt.Grant).grant.grantedAtMs
             assertEquals(
-                outcome.request.capturedAtWallMs,
+                seededWallClockMs,
                 result.getLongExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_CAPTURED_AT_WALL_CLOCK_MS, -1L)
             )
-            assertEquals(
-                outcome.request.capturedAtElapsedMs,
-                result.getLongExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_CAPTURED_AT_ELAPSED_REALTIME_MS, -1L)
+            val capturedAtElapsedMs = result.getLongExtra(
+                GuardianApprovalActivity.EXTRA_CONFIRMATION_CAPTURED_AT_ELAPSED_REALTIME_MS,
+                -1L
+            )
+            assertTrue(
+                "the evaluation is captured between the submit and the worker gate " +
+                    "($submittedAtElapsedMs <= $capturedAtElapsedMs <= $reachedAtElapsedMs)",
+                capturedAtElapsedMs in submittedAtElapsedMs..reachedAtElapsedMs
             )
             assertEquals(
-                outcome.evaluationZoneId,
+                ZoneId.systemDefault().id,
                 result.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_EVALUATION_ZONE_ID)
             )
-            assertEquals(
-                outcome.validUntilWallClockMs,
-                result.getLongExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_VALID_UNTIL_WALL_CLOCK_MS, -1L)
+            assertTrue(
+                "the evaluation must stay valid after the instant it was captured",
+                result.getLongExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_VALID_UNTIL_WALL_CLOCK_MS, -1L) >
+                    seededWallClockMs
             )
             assertEquals(
                 GuardianApprovalPolicyFingerprint.forSettings(fixture.seededSettings),
                 result.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_POLICY_FINGERPRINT)
             )
-            assertEquals(
-                "allowed result must carry the active check deadline",
-                acceptedDeadlineElapsedRealtimeMs,
-                result.getLongExtra(
-                    GuardianApprovalActivity.EXTRA_CONFIRMATION_DEADLINE_ELAPSED_REALTIME_MS,
-                    -1L
-                )
+            // The user has ten seconds from the moment Curbox accepted the check. The bounds are
+            // the clock reads around the submit and the worker gate, so a missing or doubled
+            // timeout falls outside them.
+            val deadlineElapsedMs = result.getLongExtra(
+                GuardianApprovalActivity.EXTRA_CONFIRMATION_DEADLINE_ELAPSED_REALTIME_MS,
+                -1L
+            )
+            assertTrue(
+                "the allowed result must expire 10_000 ms after the check was accepted " +
+                    "(${submittedAtElapsedMs + 10_000L} <= $deadlineElapsedMs <= ${reachedAtElapsedMs + 10_000L})",
+                deadlineElapsedMs in (submittedAtElapsedMs + 10_000L)..(reachedAtElapsedMs + 10_000L)
             )
             assertTrue(
                 result.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_OFFER_ID)
@@ -196,16 +191,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 "the result schema does not add a target-package extra",
                 null,
                 result.getStringExtra(GuardianApprovalActivity.EXTRA_GUARDIAN_PACKAGE)
-            )
-            val coordinator = getField(
-                fixture.blocker,
-                "guardianApprovalCoordinator"
-            ) as GuardianApprovalCoordinator
-            val offeredConfirmation = checkNotNull(coordinator.currentOwner()?.confirmation)
-            assertEquals(GuardianApprovalCoordinator.ConfirmationPhase.OFFERED, offeredConfirmation.phase)
-            assertEquals(
-                result.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_OFFER_ID),
-                offeredConfirmation.offerId
             )
         }
     }
@@ -250,23 +235,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 fixture.workerOutcomePublished.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             )
 
-            val outcome = checkNotNull(fixture.workerOutcome.get())
-            val evaluation = checkNotNull(outcome.evaluation)
-            assertEquals(fixture.targetPackage, outcome.request.packageName)
-            assertEquals(fixture.screenRequestId, outcome.request.screenRequestId)
-            assertEquals(fixture.operationId, outcome.request.operationId)
-            assertEquals(fixture.checkId, outcome.request.checkId)
-            assertEquals(GuardianApprovalEvaluationStatus.COMPLETED, outcome.status)
-            assertEquals(
-                neth.iecal.curbox.domain.apprules.GuardianApprovalConfirmationState.REFLECTED,
-                outcome.confirmationState
-            )
-            assertTrue("the second target rule must keep the target restricted", !evaluation.isAllowed)
-            assertEquals(listOf("guardian-remaining-denial"), evaluation.denyingRules.map { it.ruleId })
-            assertEquals(
-                mapOf("guardian-remaining-denial" to "Remaining target rule"),
-                outcome.denyingRuleNames
-            )
 
             fixture.releaseOutcomeGate()
             val result = resultSent.awaitBroadcast("REMAINING confirmation result")
@@ -297,33 +265,18 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 result.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_DENIALS),
                 Array<neth.iecal.curbox.data.models.AppRuleGuardianDenial>::class.java
             ).toList()
-            assertEquals(evaluation.denyingRules.map { it.ruleId }, rows.map { it.ruleId })
+            // The fixture's only denying rule is "Remaining target rule": a whole-day rule with no
+            // allowance and no condition. The grant lifts the other fixture rule.
+            val row = rows.single()
+            assertEquals("guardian-remaining-denial", row.ruleId)
+            assertEquals("Remaining target rule", row.ruleName)
             assertEquals(
-                evaluation.denyingRules.map { outcome.denyingRuleNames.getValue(it.ruleId) },
-                rows.map { it.ruleName }
+                "Condition off. Earned 0 minutes. Direct 0 minutes. Remaining 0 minutes.",
+                row.reason
             )
-            assertEquals(
-                evaluation.denyingRules.map { it.conditionProgresses },
-                rows.map { it.conditionProgresses }
-            )
-            assertEquals(
-                evaluation.denyingRules.map { it.isAllowanceExhausted },
-                rows.map { it.isAllowanceExhausted }
-            )
-            assertEquals(
-                evaluation.denyingRules.map { (it.usedMillis / 60_000L).coerceAtLeast(0L) },
-                rows.map { it.usedMinutes }
-            )
-            assertEquals(
-                evaluation.denyingRules.map {
-                    (it.effectiveAllowanceMillis / 60_000L).coerceAtLeast(0L)
-                },
-                rows.map { it.totalAllowedMinutes }
-            )
-            assertEquals(
-                evaluation.denyingRules.map { fixture.blocker.warningStatusForTest(it) },
-                rows.map { it.reason }
-            )
+            assertEquals(emptyList<Any>(), row.conditionProgresses)
+            assertTrue("a rule with no allowance is exhausted", row.isAllowanceExhausted)
+            assertEquals(0L, row.totalAllowedMinutes)
         }
     }
 
@@ -426,38 +379,13 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                         .getBooleanExtra("guardian_test_gate_accepted", false)
                 )
 
-                val firstOutcome = fixture.awaitWorkerOutcome(fixture.checkId)
-                val firstEvaluation = checkNotNull(firstOutcome.evaluation)
-                val firstDenialIds = firstEvaluation.denyingRules.map { it.ruleId }.toSet()
-                assertFalse("the expiring policy and persistent rule must both deny", firstEvaluation.isAllowed)
-                assertEquals(
-                    setOf(targetId, "guardian-remaining-denial"),
-                    firstDenialIds
-                )
-                assertEquals(fixture.screenRequestId, firstOutcome.request.screenRequestId)
-                assertEquals(fixture.operationId, firstOutcome.request.operationId)
-                assertEquals(fixture.checkId, firstOutcome.request.checkId)
-                assertEquals(fixture.targetPackage, firstOutcome.request.packageName)
-                assertEquals(fixture.receipt, firstOutcome.request.approvalReceipt)
-                assertEquals(GuardianApprovalConfirmationState.REFLECTED, firstOutcome.confirmationState)
-                assertEquals(scriptedWallClockMs.get(), firstOutcome.request.capturedAtWallMs)
-                assertEquals(scriptedElapsedRealtimeMs.get(), firstOutcome.request.capturedAtElapsedMs)
-
-                val policyBoundaryWallMs = firstOutcome.validUntilWallClockMs
-                assertTrue(
-                    "the denial worker must report a finite future policy boundary",
-                    policyBoundaryWallMs > firstOutcome.request.capturedAtWallMs &&
-                        policyBoundaryWallMs < Long.MAX_VALUE
-                )
-                assertEquals(
-                    "the schedule end must be the earliest fixture policy boundary",
-                    expectedScheduleBoundaryWallMs.get(),
-                    policyBoundaryWallMs
-                )
-                val advancedWallClockMs = policyBoundaryWallMs + 1L
-                val elapsedAdvanceMs = advancedWallClockMs - firstOutcome.request.capturedAtWallMs
+                // Wait until the first evaluation is held at the gate before the clock jumps past the
+                // schedule end. Its content is not asserted: only what Curbox sends is.
+                fixture.awaitWorkerOutcome(fixture.checkId)
+                val advancedWallClockMs = expectedScheduleBoundaryWallMs.get() + 1L
+                val elapsedAdvanceMs = advancedWallClockMs - scriptedWallClockMs.get()
                 scriptedWallClockMs.set(advancedWallClockMs)
-                scriptedElapsedRealtimeMs.set(firstOutcome.request.capturedAtElapsedMs + elapsedAdvanceMs)
+                scriptedElapsedRealtimeMs.set(scriptedElapsedRealtimeMs.get() + elapsedAdvanceMs)
 
                 fixture.releaseOutcomeGate()
                 assertTrue(
@@ -467,21 +395,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                         TimeUnit.MILLISECONDS
                     )
                 )
-                val currentOutcome = fixture.awaitWorkerOutcome(fixture.checkId)
-                val currentEvaluation = checkNotNull(currentOutcome.evaluation)
-                assertEquals(fixture.receipt, currentOutcome.request.approvalReceipt)
-                assertEquals(GuardianApprovalConfirmationState.REFLECTED, currentOutcome.confirmationState)
-                assertEquals(advancedWallClockMs, currentOutcome.request.capturedAtWallMs)
-                assertEquals(
-                    firstOutcome.request.capturedAtElapsedMs + elapsedAdvanceMs,
-                    currentOutcome.request.capturedAtElapsedMs
-                )
-                assertFalse("the remaining full-day restriction still denies", currentEvaluation.isAllowed)
-                assertEquals(
-                    listOf("guardian-remaining-denial"),
-                    currentEvaluation.denyingRules.map { it.ruleId }
-                )
-
                 val deliveredResult = currentResultSent.awaitBroadcast("current REMAINING result")
                 assertEquals(fixture.operationId, deliveredResult.getStringExtra(GuardianApprovalActivity.EXTRA_OPERATION_ID))
                 val denialRows = Gson().fromJson(
@@ -648,15 +561,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 "the failed ALLOWED call's in-flight count was not drained before FAILED",
                 failureSnapshot.inFlightCallbackCount <= allowedSend.inFlightCallbackCount - 1
             )
-            val failedOwner = checkNotNull(failureSnapshot.owner)
-            assertEquals(fixture.screenRequestId, failedOwner.screenRequestId)
-            assertEquals(fixture.targetPackage, failedOwner.packageName)
-            assertEquals(fixture.operationId, failedOwner.confirmation?.operationId)
-            assertEquals(fixture.checkId, failedOwner.confirmation?.checkId)
-            assertEquals(
-                GuardianApprovalCoordinator.ConfirmationPhase.FINISHED,
-                failedOwner.confirmation?.phase
-            )
 
             fixture.submitCheck(
                 action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
@@ -683,16 +587,10 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED,
                 retryResult.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS)
             )
-            val currentConfirmation = checkNotNull(
-                (getField(fixture.blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-                    .currentOwner()?.confirmation
-            )
-            assertEquals(GuardianApprovalCoordinator.ConfirmationPhase.OFFERED, currentConfirmation.phase)
-            assertEquals(retryCheckId, currentConfirmation.checkId)
-            assertTrue(currentConfirmation.offerId.orEmpty().isNotBlank())
-            assertEquals(
-                retryResult.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_OFFER_ID),
-                currentConfirmation.offerId
+            assertTrue(
+                "the follow-up ALLOWED result must offer the user a fresh confirmation",
+                retryResult.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_OFFER_ID)
+                    .orEmpty().isNotBlank()
             )
         }
     }

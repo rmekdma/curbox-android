@@ -18,7 +18,6 @@ import neth.iecal.curbox.data.models.GuardianApprovalGrantOrigin
 import neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.data.models.Settings
-import neth.iecal.curbox.domain.apprules.AppRuleEvaluation
 import neth.iecal.curbox.domain.apprules.AppRuleReceiverLifecycle
 import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
 import neth.iecal.curbox.domain.apprules.BlockOverlayWindows
@@ -797,11 +796,6 @@ internal fun setField(target: Any, name: String, value: Any?) {
 
 internal fun getField(target: Any, name: String): Any? =
     target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
-
-internal fun AppRuleBlocker.warningStatusForTest(evaluation: AppRuleEvaluation): String =
-    javaClass.getDeclaredMethod("warningStatus", AppRuleEvaluation::class.java).apply {
-        isAccessible = true
-    }.invoke(this, evaluation) as String
 
 internal fun invokePrivate(target: Any, name: String, vararg args: Any?) {
     val method = target.javaClass.declaredMethods.first { it.name == name && it.parameterTypes.size == args.size }
