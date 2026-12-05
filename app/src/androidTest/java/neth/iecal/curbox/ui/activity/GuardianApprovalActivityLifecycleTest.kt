@@ -2318,10 +2318,24 @@ class GuardianApprovalActivityLifecycleTest {
         }
         @Suppress("UNCHECKED_CAST")
         val dialogs = dialogsField.get(activity) as Set<androidx.appcompat.app.AlertDialog>
-        val dialog = dialogs.lastOrNull() ?: error("The skip duration dialog was not shown")
+        val dialog = dialogs.lastOrNull()
+            ?: error("The skip duration dialog was not shown: ${skipRequestState(activity)}")
         val listView = dialog.listView
         require(position in 0 until listView.adapter.count)
         listView.performItemClick(null, position, listView.adapter.getItemId(position))
+    }
+
+    // Reports why requestSkip may have returned without a dialog. The fields are private, so read them by reflection.
+    private fun skipRequestState(activity: GuardianApprovalActivity): String {
+        fun field(name: String): String = runCatching {
+            GuardianApprovalActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.get(activity)
+        }.fold({ it.toString() }, { "unreadable(${it.javaClass.simpleName})" })
+        val skip = activity.findViewById<android.view.View>(R.id.approval_skip_rule)
+        return "isFinishing=${activity.isFinishing}, isDestroyed=${activity.isDestroyed}, " +
+            "isDestroying=${field("isDestroying")}, confirmationChecking=${field("confirmationChecking")}, " +
+            "confirmationFailed=${field("confirmationFailed")}, grantInProgress=${field("grantInProgress")}, " +
+            "selectedRuleId=${field("selectedRuleId")}, skipVisibility=${skip?.visibility}, " +
+            "skipHasOnClickListeners=${skip?.hasOnClickListeners()}"
     }
 
     private fun assertViewVisibility(
