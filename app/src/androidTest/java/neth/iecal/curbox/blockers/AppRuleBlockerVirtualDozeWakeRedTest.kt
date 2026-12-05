@@ -144,7 +144,8 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
             // The separately advanced values make the no-retroactive-use boundary observable.
             clock.advanceWallBy(SLEEP_DURATION_MS)
             clock.advanceElapsedBy(SLEEP_DURATION_MS)
-            scheduler.runDue()
+            onMain { scheduler.runDue() }
+            awaitQuiescent(blocker)
 
             assertEquals(BASE_TIME_MS + SLEEP_DURATION_MS, clock.wallClockMs)
             assertEquals(INITIAL_ELAPSED_REALTIME_MS + SLEEP_DURATION_MS, clock.elapsedRealtimeMs)
@@ -164,14 +165,15 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
             val decisionsBeforeWake = decisions.size
             val activitiesBeforeWake = service.covers.size
             sendScreenAction(blocker, Intent.ACTION_SCREEN_ON)
-            scheduler.advanceBy(USER_PRESENT_RECOVERY_DELAY_MS)
+            onMain { scheduler.advanceBy(USER_PRESENT_RECOVERY_DELAY_MS) }
+            awaitQuiescent(blocker)
 
             if (keyguardAtWake) {
                 assertEquals("keyguard must defer decisions", decisionsBeforeWake, decisions.size)
                 assertEquals("keyguard must not cover the app", activitiesBeforeWake, service.covers.size)
                 keyguardLocked = false
                 sendScreenAction(blocker, Intent.ACTION_USER_PRESENT)
-                scheduler.advanceBy(USER_PRESENT_RECOVERY_DELAY_MS)
+                onMain { scheduler.advanceBy(USER_PRESENT_RECOVERY_DELAY_MS) }
             }
 
             assertTrue(
@@ -219,7 +221,7 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
                 )
             }
         } finally {
-            blocker.onDestroy()
+            onMain { blocker.onDestroy() }
         }
     }
 
@@ -263,7 +265,7 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
         )
         try {
             event.packageName = TARGET_PACKAGE
-            blocker.doAppRuleCheck(event)
+            onMain { blocker.doAppRuleCheck(event) }
         } finally {
             AccessibilityFrameworkTestObjects.releaseEvent(event)
         }
@@ -271,7 +273,7 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
 
     private fun sendScreenAction(blocker: AppRuleBlocker, action: String) {
         val receiver = getField(blocker, "screenReceiver") as BroadcastReceiver
-        receiver.onReceive(null, Intent(action))
+        onMain { receiver.onReceive(null, Intent(action)) }
     }
 
     private data class DecisionObservation(

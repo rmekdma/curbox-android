@@ -84,7 +84,7 @@ class AppRuleBlockerCoherentOutcomeTest {
             )
             try {
                 event.packageName = TARGET_PACKAGE
-                blocker.doAppRuleCheck(event)
+                onMain { blocker.doAppRuleCheck(event) }
             } finally {
                 AccessibilityFrameworkTestObjects.releaseEvent(event)
             }
@@ -99,9 +99,10 @@ class AppRuleBlockerCoherentOutcomeTest {
             assertEquals(RULE_ID, evaluatedDenial.ruleId)
 
             assertTrue("the denied app must be covered", awaitCondition { overlay.isCovered(TARGET_PACKAGE) })
+            awaitQuiescent(blocker)
             assertTrue("a denial must not launch the guardian screen", service.startedActivities.isEmpty())
         } finally {
-            blocker.onDestroy()
+            onMain { blocker.onDestroy() }
         }
     }
 

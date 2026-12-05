@@ -3,6 +3,7 @@ package neth.iecal.curbox.blockers
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.test.platform.app.InstrumentationRegistry
 import neth.iecal.curbox.domain.apprules.FakeWakeScheduler
 import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
 import java.util.concurrent.CountDownLatch
@@ -61,6 +62,21 @@ internal fun awaitReady(blocker: AppRuleBlocker, timeoutMs: Long = 10_000L) {
         Thread.sleep(5L)
     }
     awaitQuiescent(blocker, deadline - SystemClock.elapsedRealtime())
+}
+
+/**
+ * Runs [block] on the main looper and returns its result, the way the framework calls the
+ * blocker. Use it for every blocker entry point a test calls: events, receivers, destroy. Keep
+ * waits and asserts outside it, because the test thread must stay free to await the worker.
+ * A throwable from [block] is rethrown on the calling thread, not on main where it would end the
+ * test process.
+ */
+internal fun <T> onMain(block: () -> T): T {
+    var outcome: Result<T>? = null
+    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+        outcome = runCatching(block)
+    }
+    return checkNotNull(outcome) { "main did not run the block" }.getOrThrow()
 }
 
 /**

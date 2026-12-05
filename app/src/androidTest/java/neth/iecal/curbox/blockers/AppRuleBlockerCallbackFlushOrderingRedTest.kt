@@ -138,14 +138,11 @@ class AppRuleBlockerCallbackFlushOrderingRedTest {
         val callbackStartedAtMs = AtomicLong(0L)
         val callbackReturnedAtMs = AtomicLong(0L)
         val callbackFailure = AtomicReference<Throwable?>(null)
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
         val callbackThread = Thread {
             callbackStartedAtMs.set(SystemClock.elapsedRealtime())
             val event = windowEvent(TARGET_PACKAGE)
             try {
-                instrumentation.runOnMainSync {
-                    blocker.doAppRuleCheck(event)
-                }
+                onMain { blocker.doAppRuleCheck(event) }
                 timeline += "callback-return"
             } catch (error: Throwable) {
                 callbackFailure.set(error)
@@ -201,7 +198,7 @@ class AppRuleBlockerCallbackFlushOrderingRedTest {
             repository.release()
             callbackThread.join(WAIT_TIMEOUT_MS)
             if (callbackThread.isAlive) callbackThread.interrupt()
-            blocker.onDestroy()
+            onMain { blocker.onDestroy() }
         }
     }
 
@@ -319,7 +316,7 @@ class AppRuleBlockerCallbackFlushOrderingRedTest {
             }
         } finally {
             repository.releaseCommit()
-            blocker.onDestroy()
+            onMain { blocker.onDestroy() }
         }
     }
 
@@ -384,7 +381,7 @@ class AppRuleBlockerCallbackFlushOrderingRedTest {
         visiblePackage = packageName
         withWindowEvent(packageName) {
             event ->
-            blocker.doAppRuleCheck(event)
+            onMain { blocker.doAppRuleCheck(event) }
             afterCallback()
         }
     }

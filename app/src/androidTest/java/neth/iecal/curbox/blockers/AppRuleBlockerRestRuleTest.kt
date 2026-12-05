@@ -274,7 +274,7 @@ class AppRuleBlockerRestRuleTest {
             )
             try {
                 event.packageName = packageName
-                blocker.doAppRuleCheck(event)
+                onMain { blocker.doAppRuleCheck(event) }
             } finally {
                 AccessibilityFrameworkTestObjects.releaseEvent(event)
             }
@@ -282,7 +282,7 @@ class AppRuleBlockerRestRuleTest {
         }
 
         fun reconnect() {
-            invokePrivate(blocker, "createDecisionWorker", 1L)
+            onMain { invokePrivate(blocker, "createDecisionWorker", 1L) }
         }
 
         fun advance(millis: Long) = clock.advanceWhenQuiescent(blocker, millis)
@@ -313,25 +313,23 @@ class AppRuleBlockerRestRuleTest {
 
         private fun receiveApprovalLifecycle(action: String, intent: Intent) {
             val receiver = getField(blocker, "guardianReceiver") as BroadcastReceiver
-            receiver.onReceive(
-                service,
-                guardianLifecycleIntent(
-                    action = action,
-                    packageName = requireNotNull(intent.getStringExtra(GuardianApprovalActivity.EXTRA_PACKAGE)),
-                    screenRequestId = requireNotNull(intent.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)),
-                    connectionId = CONNECTION
-                ).putExtra(
-                    GuardianApprovalActivity.EXTRA_CLOSE_REASON,
-                    GuardianApprovalActivity.REASON_AUTO_DISMISSED
-                )
+            val lifecycle = guardianLifecycleIntent(
+                action = action,
+                packageName = requireNotNull(intent.getStringExtra(GuardianApprovalActivity.EXTRA_PACKAGE)),
+                screenRequestId = requireNotNull(intent.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)),
+                connectionId = CONNECTION
+            ).putExtra(
+                GuardianApprovalActivity.EXTRA_CLOSE_REASON,
+                GuardianApprovalActivity.REASON_AUTO_DISMISSED
             )
+            onMain { receiver.onReceive(service, lifecycle) }
         }
 
         fun screenOff() {
             val before = processed.get()
             interactive = false
             val receiver = getField(blocker, "screenReceiver") as BroadcastReceiver
-            receiver.onReceive(service, Intent(Intent.ACTION_SCREEN_OFF))
+            onMain { receiver.onReceive(service, Intent(Intent.ACTION_SCREEN_OFF)) }
             await("screen off observation") { processed.get() > before }
         }
 
@@ -354,7 +352,7 @@ class AppRuleBlockerRestRuleTest {
         }
 
         override fun close() {
-            blocker.onDestroy()
+            onMain { blocker.onDestroy() }
             storageDirectory.deleteRecursively()
         }
     }
