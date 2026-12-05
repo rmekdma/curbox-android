@@ -3,6 +3,7 @@ package neth.iecal.curbox.blockers
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import neth.iecal.curbox.domain.apprules.FakeWakeScheduler
 import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -60,4 +61,47 @@ internal fun awaitReady(blocker: AppRuleBlocker, timeoutMs: Long = 10_000L) {
         Thread.sleep(5L)
     }
     awaitQuiescent(blocker, deadline - SystemClock.elapsedRealtime())
+}
+
+/**
+ * Makes [FakeWakeScheduler] deliver wakes the way production does: on the main looper. Without it
+ * the fake runs [AppRuleBlocker.onWakeFromScheduler] on whichever thread advances the clock.
+ */
+internal fun FakeWakeScheduler.deliverWakesOnMain(blocker: AppRuleBlocker) {
+    val main = Handler(Looper.getMainLooper())
+    onWake = { key, token -> main.post { blocker.onWakeFromScheduler(key, token) } }
+}
+
+/**
+ * Moves the virtual clock only while [blocker] is settled, then keeps firing wakes that are due.
+ * A wake the blocker registers while the clock moves is already due, and the fake never fires a
+ * registration made after the clock moved. Production fires it at once, so this does too: it
+ * repeats settle, then fire what is due, until nothing is due. Call it from the test thread, with
+ * [deliverWakesOnMain] installed.
+ */
+internal fun FakeWakeScheduler.advanceWhenQuiescent(
+    blocker: AppRuleBlocker,
+    millis: Long,
+    timeoutMs: Long = 10_000L
+) {
+    awaitQuiescent(blocker, timeoutMs)
+    advanceTimeBy(millis)
+    fireDueWakesWhenQuiescent(blocker, timeoutMs)
+}
+
+/** Fires every wake that is already due, once [blocker] settles. See [advanceWhenQuiescent]. */
+internal fun FakeWakeScheduler.fireDueWakesWhenQuiescent(
+    blocker: AppRuleBlocker,
+    timeoutMs: Long = 10_000L
+) {
+    val deadline = SystemClock.elapsedRealtime() + timeoutMs
+    while (true) {
+        awaitQuiescent(blocker, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+        val hasDueWake = scheduledKeys().any { key ->
+            getScheduled(key)?.let { it.effectiveDueElapsedMs <= currentElapsedRealtimeMs } == true
+        }
+        if (!hasDueWake) return
+        check(SystemClock.elapsedRealtime() < deadline) { "due wakes did not settle" }
+        advanceTimeBy(0L)
+    }
 }

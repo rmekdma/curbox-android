@@ -255,7 +255,7 @@ class AppRuleBlockerRestRuleTest {
                     )
                 )
             )
-            clock.onWake = blocker::onWakeFromScheduler
+            clock.deliverWakesOnMain(blocker)
         }
 
         fun observe(packageName: String) {
@@ -277,7 +277,7 @@ class AppRuleBlockerRestRuleTest {
             invokePrivate(blocker, "createDecisionWorker", 1L)
         }
 
-        fun advance(millis: Long) = clock.advanceTimeBy(millis)
+        fun advance(millis: Long) = clock.advanceWhenQuiescent(blocker, millis)
 
         fun awaitWakeIn(millis: Long) {
             val expectedTime = clock.currentWallClockMs + millis

@@ -78,7 +78,7 @@ class AppRuleBlockerRecheckTest {
             wallClockMsProvider = { scheduler.currentWallClockMs }
             elapsedRealtimeMsProvider = { scheduler.currentElapsedRealtimeMs }
         }
-        scheduler.onWake = blocker::onWakeFromScheduler
+        scheduler.deliverWakesOnMain(blocker)
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
         installRecordingBlockOverlay(blocker)
@@ -118,11 +118,11 @@ class AppRuleBlockerRecheckTest {
                 scheduler.getScheduled(it)?.dueAtWallClockMs == atMs
             }
             assertTrue(awaitCondition { hasWakeAt(startMs + 30_000L) })
-            scheduler.advanceTimeBy(30_000L)
+            scheduler.advanceWhenQuiescent(blocker, 30_000L)
             assertTrue(awaitCondition { hasWakeAt(startMs + 90_000L) })
             assertTrue(dismissals().isEmpty())
 
-            scheduler.advanceTimeBy(60_000L)
+            scheduler.advanceWhenQuiescent(blocker, 60_000L)
             assertTrue(awaitCondition { dismissals().isNotEmpty() })
             assertEquals(
                 requestId,
@@ -1774,7 +1774,8 @@ class AppRuleBlockerRecheckTest {
                 scheduledKeys(blocker).isNotEmpty()
             }
         )
-        fakeScheduler.advanceTimeBy(4_500L)
+        fakeScheduler.deliverWakesOnMain(blocker)
+        fakeScheduler.advanceWhenQuiescent(blocker, 4_500L)
 
         assertTrue(
             "a recent target event must not lose its expiration check to a stale other-app window " +
@@ -1847,7 +1848,8 @@ class AppRuleBlockerRecheckTest {
                 scheduledKeys(blocker).isNotEmpty()
             }
         )
-        fakeScheduler.advanceTimeBy(4_500L)
+        fakeScheduler.deliverWakesOnMain(blocker)
+        fakeScheduler.advanceWhenQuiescent(blocker, 4_500L)
 
         assertTrue(
             "a provider exception must not lose the target expiration check",
