@@ -221,11 +221,13 @@ internal fun createConfirmationHostFixture(
         val createdBlocker = checkNotNull(blocker)
         beforeBlockerSetup?.invoke(createdBlocker)
         createdBlocker.setup(service)
-        createdBlocker.setupReceivers()
         // Setup uses Android's live source. The production outcome handler below still reads
         // these same host gates; this only makes the attached instrumentation service's
         // display and foreground facts deterministic.
         setField(createdBlocker, "foregroundObservationSource", null)
+        // The ready work checks the screen once, so the source must be swapped before it runs.
+        awaitReady(createdBlocker)
+        createdBlocker.setupReceivers()
         val serviceConnectionId = getField(createdBlocker, "serviceConnectionId") as String
         return ConfirmationHostFixture(
             context = context,

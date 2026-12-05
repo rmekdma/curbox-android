@@ -37,7 +37,6 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -440,6 +439,8 @@ class AppRuleBlocker(
     private var packageScopeReader: AppRulePackageScopeReader? = null
     private var receiverLifecycle: AppRuleReceiverLifecycle? = null
     @Volatile private var setupReady = false
+    /** The connection generation that has set up but not yet applied its first settings; 0 if none. */
+    @Volatile private var awaitingSettingsGeneration = 0L
     @Volatile private var destroyed = false
     @Volatile private var resetTime = UseDayResetTime()
     @Volatile private var useDayGenerationStartedAtMs = 0L
@@ -670,10 +671,11 @@ class AppRuleBlocker(
     val isReady: Boolean get() = setupReady
 
     /**
-     * Connects the blocker to [service]. [onReady] runs once, on the thread that makes this
-     * connection ready, after the blocker accepts events. It is the place for work that needs a
-     * ready blocker: it never runs for a connection that did not become ready. An exception
-     * thrown by [onReady] propagates to the caller of [setup].
+     * Connects the blocker to [service]. It returns before the blocker is ready: the connection
+     * becomes ready on the main looper when its first settings arrive, and until then every
+     * input is dropped. [onReady] runs once in that same main looper task, after [isReady] turns
+     * true and before the current screen is checked. It never runs for a connection that ended
+     * first. If the first settings cannot be read, the connection stays not ready.
      */
     fun setup(service: BaseBlockingService, onReady: () -> Unit = {}) {
         servicePackageName = service.packageName
@@ -683,6 +685,7 @@ class AppRuleBlocker(
         val cancelledExternalEffects = synchronized(runtimeLock) {
             destroyed = false
             setupReady = false
+            awaitingSettingsGeneration = 0L
             currentWorkerInstanceToken = null
             latestRecheckPlanSourceOrderByPackage.clear()
             pendingSchedulerWakeByPackage.clear()
@@ -783,42 +786,37 @@ class AppRuleBlocker(
         effects = deps.effects
 
         refreshPackageScope()
-        try {
-            val initialSettings = runBlocking(Dispatchers.IO) { settingsInput.readInitial() }
-            synchronized(runtimeLock) {
-                resetTime = safeResetTime(initialSettings.useDayResetHour, initialSettings.useDayResetMinute)
-                useDayGenerationStartedAtMs = initialSettings.useDayGenerationStartedAtMs
-                overrideState = initialSettings.appRuleOverrideState
-                val initial = initialSettings.appRuleSnapshot
-                snapshot.accept(initial)
-                usageTrackingDecision = AppUsageTrackingPolicy.decide(
-                    statisticsTrackingEnabled = initialSettings.isAppUsageTrackingEnabled,
-                    hasActiveTimeBasedRules = initial.appRules.any { it.isActive }
-                )
-            }
-            createDecisionWorker(connectionGeneration)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            logNonFatal(error)
-        }
+        // Enforcement starts when the first settings are applied. Until then every input is
+        // dropped at captureLifecycleBoundary and the legacy usage tracker keeps recording.
+        awaitingSettingsGeneration = connectionGeneration
         settingsJob = scope.launch {
             try {
                 settingsInput.updates.collect { settings ->
-                    if (!isReadyForChecks(connectionGeneration)) return@collect
+                    if (!acceptsSettings(connectionGeneration)) return@collect
                     // Allocate ordering at the source observation, before this emission can
-                    // wait for the shared publication path.
-                    val reservation = sourceOrderSequencer.reserveRuntimePublication()
+                    // wait for the shared publication path. A value seen before ready has no
+                    // place in that order yet; the main task reserves one if it needs it.
+                    val reservation = if (isReadyForChecks(connectionGeneration)) {
+                        sourceOrderSequencer.reserveRuntimePublication()
+                    } else {
+                        null
+                    }
                     // Serialize settings emissions with the explicit refresh receiver. The
                     // post happens under the mutex, so the main looper applies publications in
                     // the same order the mutex admitted them.
                     refreshMutex.withLock {
                         postToOwner("settings refresh") {
+                            // The first settings may be this change instead of the initial
+                            // read. Newer than the initial value, so it is the one applied.
+                            if (applyFirstSettings(connectionGeneration, settings, onReady)) {
+                                return@postToOwner
+                            }
+                            val published = reservation ?: sourceOrderSequencer.reserveRuntimePublication()
                             val accepted = applyAndSubmitRuntimePublication(
                                 connectionGeneration = connectionGeneration,
                                 settings = settings,
-                                sourceOrderIdentity = reservation.sourceOrderIdentity,
-                                runtimeRevision = reservation.runtimeRevision
+                                sourceOrderIdentity = published.sourceOrderIdentity,
+                                runtimeRevision = published.runtimeRevision
                             )
                             if (!isReadyForChecks(connectionGeneration)) return@postToOwner
                             if (accepted) {
@@ -837,15 +835,76 @@ class AppRuleBlocker(
                 logNonFatal(error)
             }
         }
+        scope.launch {
+            try {
+                val initialSettings = settingsInput.readInitial()
+                postToOwner("initial settings") {
+                    // Dropped when a change already made this connection ready, or when the
+                    // connection ended while the read was running.
+                    applyFirstSettings(connectionGeneration, initialSettings, onReady)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // Not ready. The change flow may still deliver the first settings.
+                logNonFatal(error)
+            }
+        }
+    }
+
+    /** True while [connectionGeneration] is the live connection and can still take settings. */
+    private fun acceptsSettings(connectionGeneration: Long): Boolean =
+        !destroyed && lifecycleGeneration.get() == connectionGeneration &&
+            (setupReady || awaitingSettingsGeneration == connectionGeneration)
+
+    /**
+     * Main thread. Returns false when this connection is not waiting for settings: it is already
+     * ready, or it ended. Otherwise [settings] is consumed and the result is true, including
+     * when applying them failed and the connection keeps waiting.
+     * The generation is checked here, in the same task that makes the transition, so a read
+     * that finishes after [onDestroy] or a reconnect changes nothing.
+     */
+    private fun applyFirstSettings(
+        connectionGeneration: Long,
+        settings: Settings,
+        onReady: () -> Unit
+    ): Boolean {
+        if (destroyed ||
+            lifecycleGeneration.get() != connectionGeneration ||
+            awaitingSettingsGeneration != connectionGeneration
+        ) return false
+        try {
+            synchronized(runtimeLock) {
+                resetTime = safeResetTime(settings.useDayResetHour, settings.useDayResetMinute)
+                useDayGenerationStartedAtMs = settings.useDayGenerationStartedAtMs
+                overrideState = settings.appRuleOverrideState
+                val initial = settings.appRuleSnapshot
+                snapshot.accept(initial)
+                usageTrackingDecision = AppUsageTrackingPolicy.decide(
+                    statisticsTrackingEnabled = settings.isAppUsageTrackingEnabled,
+                    hasActiveTimeBasedRules = initial.appRules.any { it.isActive }
+                )
+            }
+            createDecisionWorker(connectionGeneration)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // Still waiting. A later settings value tries again.
+            logNonFatal(error)
+            return true
+        }
+        awaitingSettingsGeneration = 0L
         setupReady = true
         startNotificationTicker(connectionGeneration)
         updateLiveNotification()
-        // Reconnection does not guarantee a new WINDOW_STATE_CHANGED event. Reconcile what is
-        // already visible while the service is alive.
-        postVisibleApplicationCheck(connectionGeneration = connectionGeneration)
         scheduleNextSettlementAlarm()
         startPluginSettlement()
+        // The work that needs a ready blocker, then one look at what is already on screen.
+        // Reconnection does not guarantee a new window event, and an app that the rules deny
+        // may have opened while the settings were loading.
         onReady()
+        postVisibleApplicationCheck(connectionGeneration = connectionGeneration)
+        return true
     }
 
 
@@ -1978,6 +2037,7 @@ class AppRuleBlocker(
         val nextLifecycleGeneration = lifecycleGeneration.incrementAndGet()
         val cancelledExternalEffects = synchronized(runtimeLock) {
             setupReady = false
+            awaitingSettingsGeneration = 0L
             destroyed = true
             currentWorkerInstanceToken = null
             recheckGeneration.incrementAndGet()

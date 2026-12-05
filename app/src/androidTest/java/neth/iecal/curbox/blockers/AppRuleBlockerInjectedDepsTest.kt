@@ -48,6 +48,7 @@ class AppRuleBlockerInjectedDepsTest {
             // Setup and reconnect must both keep serving captures from the injected source.
             for (package_ in listOf("com.example.injected.first", "com.example.injected.second")) {
                 blocker.setup(service)
+                awaitReady(blocker)
                 val event = AccessibilityFrameworkTestObjects.createEvent(
                     AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 )

@@ -165,6 +165,7 @@ class AppRuleBlockerDestroyFaultRedTest {
 
         try {
             blocker.setup(service)
+            awaitReady(blocker)
             blocker.setupReceivers()
             installDeterministicRuntime()
             check(oldNotificationEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
@@ -207,6 +208,7 @@ class AppRuleBlockerDestroyFaultRedTest {
 
             reconnectStarted.set(true)
             blocker.setup(service)
+            awaitReady(blocker)
             blocker.setupReceivers()
             installDeterministicRuntime()
             check(reconnectNotificationPublished.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
@@ -649,6 +651,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             blocker.onDestroy()
             blocker.evaluationResultObserver = null
             blocker.setup(service)
+            awaitReady(blocker)
             // The first event resumes after this real setup, so make its fallback observation
             // deterministic while retaining the new connection generation and worker.
             setField(blocker, "foregroundObservationSource", null)
@@ -730,6 +733,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             providerRelease.countDown()
             providerThread.join(WAIT_TIMEOUT_MS)
             check(!providerThread.isAlive) { "stale application-window provider remained blocked" }
+            awaitReady(blocker)
 
             val source = getField(blocker, "foregroundObservationSource") as AndroidForegroundObservationSource
             val cache = source.windowProvenanceCache
@@ -837,6 +841,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             blocker.onDestroy()
             queuedChecks.clear()
             blocker.setup(service)
+            awaitReady(blocker)
             val newSource = AndroidForegroundObservationSource(
                 factProvider = { trigger ->
                     val packageName = trigger.eventPackage?.takeIf { it == otherPackage }
@@ -1497,6 +1502,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(newSettingsJob == null || awaitJobCompleted(newSettingsJob)) {
                 "the new settings collector did not stop for the test fixture"
             }
+            // The first settings still arrive through the initial read.
+            awaitReady(blocker)
             val newCoordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
             val snapshotBeforeRelease = newCoordinator.snapshot()
             postedChecks.clear()

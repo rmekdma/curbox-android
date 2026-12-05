@@ -145,7 +145,7 @@ class AppRuleEnforcementThroughPortsTest {
                 }
             )
             instrumentation.runOnMainSync { blocker.setup(service) }
-            awaitQuiescent(blocker)
+            awaitReady(blocker)
         }
 
         fun bringToFront(packageName: String) {

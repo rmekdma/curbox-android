@@ -28,6 +28,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.core.content.ContextCompat
 import neth.iecal.curbox.R
 import neth.iecal.curbox.blockers.AppRuleBlocker
+import neth.iecal.curbox.blockers.awaitReady
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.AppRuleOverrideState
@@ -1753,6 +1754,8 @@ class GuardianApprovalActivityLifecycleTest {
                 .getDeclaredField("foregroundObservationSource")
                 .apply { isAccessible = true }
                 .set(blocker, null)
+            // The ready work checks the screen once, so the source must be swapped before it runs.
+            awaitReady(blocker)
             blocker.setupReceivers()
             val serviceConnectionId = AppRuleBlocker::class.java
                 .getDeclaredField("serviceConnectionId")
