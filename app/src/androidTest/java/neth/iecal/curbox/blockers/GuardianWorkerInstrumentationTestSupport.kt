@@ -512,12 +512,17 @@ internal fun processThreadDiagnostics(): String = buildString {
     val current = Thread.currentThread()
     append("main thread state=").append(main.state).append('\n')
     appendStack(main.stackTrace)
+    var matched = 0
     Thread.getAllStackTraces().forEach { (thread, stack) ->
         if (thread === main || thread === current) return@forEach
         if (stack.none { it.className.contains("SerializedDecisionWorker") ||
                 it.className.contains("AppRuleBlocker") }) return@forEach
+        matched++
         append("thread ").append(thread.name).append(" state=").append(thread.state).append('\n')
         appendStack(stack)
+    }
+    if (matched == 0) {
+        append("no other thread has AppRuleBlocker or SerializedDecisionWorker frames\n")
     }
 }
 
