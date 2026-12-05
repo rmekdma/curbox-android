@@ -653,20 +653,38 @@ class AppRuleBlockerRecheckTest {
                 "(wake=${scheduledWake.dueAtWallClockMs}, boundary=${activeBoundary.toInstant().toEpochMilli()})",
             scheduledWake.dueAtWallClockMs >= activeBoundary.toInstant().toEpochMilli()
         )
+        // Records what the fake really delivers: it hands over the token in its map at drain time,
+        // which can differ from the token read above if main registered again in between.
+        val deliveredWakes = CopyOnWriteArrayList<String>()
+        val blockerOnWake = checkNotNull(fakeScheduler.onWake)
+        fakeScheduler.onWake = { key, token ->
+            deliveredWakes += "$key#$token"
+            blockerOnWake(key, token)
+        }
+        val outcomesBeforeAdvance = observedOutcomes.size
         fakeScheduler.advanceTimeTo(
             wallClockMs = scheduledWake.dueAtWallClockMs,
             elapsedRealtimeMs = scheduledWake.effectiveDueElapsedMs
         )
 
-        assertTrue(
-            "a scheduler-driven synthetic recheck must deny through the now-active global rule",
-            awaitCondition {
-                observedOutcomes.filterIsInstance<DecisionOutcome.EvaluationReady>().any { outcome ->
-                    outcome.request.reason == ObservationKind.SYNTHETIC_RECHECK &&
-                        !outcome.evaluation.isAllowed &&
-                        outcome.evaluation.denyingRules.any { it.ruleId == "global" }
-                }
+        val sawGlobalDenialRecheck = awaitCondition {
+            observedOutcomes.filterIsInstance<DecisionOutcome.EvaluationReady>().any { outcome ->
+                outcome.request.reason == ObservationKind.SYNTHETIC_RECHECK &&
+                    !outcome.evaluation.isAllowed &&
+                    outcome.evaluation.denyingRules.any { it.ruleId == "global" }
             }
+        }
+        assertTrue(
+            "a scheduler-driven synthetic recheck must deny through the now-active global rule " +
+                "(read token=${scheduledWake.token}, due=${scheduledWake.dueAtWallClockMs}, " +
+                "advanceTo wall=${scheduledWake.dueAtWallClockMs} elapsed=${scheduledWake.effectiveDueElapsedMs}, " +
+                "delivered=$deliveredWakes, " +
+                "remaining=${fakeScheduler.getScheduled(PACKAGE)?.let { "token=${it.token}, dueElapsed=${it.effectiveDueElapsedMs}" }}, " +
+                "nowElapsed=${fakeScheduler.currentElapsedRealtimeMs}, " +
+                "evaluationsAfterAdvance=${observedOutcomes.drop(outcomesBeforeAdvance)
+                    .filterIsInstance<DecisionOutcome.EvaluationReady>()
+                    .map { "${it.request.reason} allowed=${it.evaluation.isAllowed} denying=${it.evaluation.denyingRules.map { r -> r.ruleId }}" }})",
+            sawGlobalDenialRecheck
         )
 
         assertTrue(
