@@ -90,17 +90,22 @@ class AppRuleBlockerRefreshOrderingRedTest {
         setField(blocker, "currentForegroundPackage", TARGET_PACKAGE)
         setField(blocker, "sourceOrderSequencer", sourceOrderSequencer)
         blocker.wallClockMsProvider = { NOW_MS }
-        blocker.applicationWindowSnapshotProvider = {
-            AppRuleBlocker.ApplicationWindowSnapshot(
-                packages = setOf(TARGET_PACKAGE),
-                hasApplicationWindow = true,
-                hasUnknownApplicationWindow = false,
-                applicationWindowCount = 1
-            )
-        }
-        blocker.activeWindowSnapshotProvider = {
-            AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
-        }
+        setField(
+            blocker,
+            "foregroundObservationSource",
+            SnapshotForegroundObservation(
+                activeWindow = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
+                applicationWindows = {
+                    AppRuleBlocker.ApplicationWindowSnapshot(
+                        packages = setOf(TARGET_PACKAGE),
+                        hasApplicationWindow = true,
+                        hasUnknownApplicationWindow = false,
+                        applicationWindowCount = 1
+                    )
+                },
+                displayState = { DisplayState.UNLOCKED }
+            ).source
+        )
         blocker.screenInteractiveProvider = { true }
         blocker.keyguardLockedProvider = { false }
         blocker.evaluationResultObserver = { evaluation -> visibleChecks += evaluation }
@@ -749,17 +754,22 @@ class AppRuleBlockerRefreshOrderingRedTest {
         setField(blocker, "currentForegroundPackage", TARGET_PACKAGE)
         setField(blocker, "sourceOrderSequencer", sourceOrderSequencer)
         blocker.wallClockMsProvider = { NOW_MS }
-        blocker.applicationWindowSnapshotProvider = {
-            AppRuleBlocker.ApplicationWindowSnapshot(
-                packages = setOf(TARGET_PACKAGE),
-                hasApplicationWindow = true,
-                hasUnknownApplicationWindow = false,
-                applicationWindowCount = 1
-            )
-        }
-        blocker.activeWindowSnapshotProvider = {
-            AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
-        }
+        setField(
+            blocker,
+            "foregroundObservationSource",
+            SnapshotForegroundObservation(
+                activeWindow = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
+                applicationWindows = {
+                    AppRuleBlocker.ApplicationWindowSnapshot(
+                        packages = setOf(TARGET_PACKAGE),
+                        hasApplicationWindow = true,
+                        hasUnknownApplicationWindow = false,
+                        applicationWindowCount = 1
+                    )
+                },
+                displayState = { DisplayState.UNLOCKED }
+            ).source
+        )
         blocker.screenInteractiveProvider = { true }
         blocker.keyguardLockedProvider = { false }
         blocker.evaluationResultObserver = { evaluation -> visibleChecks += evaluation }

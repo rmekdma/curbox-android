@@ -15,8 +15,11 @@ import java.util.concurrent.CopyOnWriteArrayList
  * Feeds a test's scripted window snapshots to [AppRuleBlocker] through the production
  * observation seam. Inject [source] with `setField(blocker, "foregroundObservationSource", ...)`.
  *
- * The facts follow the blocker's old snapshot conversion. The event time rule is not copied: the
- * production [AndroidForegroundObservationSource] applies it around [source]'s fact provider.
+ * The snapshots are raw reads, as the framework would return them. They go through the production
+ * [AndroidForegroundObservationSource], including its window provenance cache, so a later empty
+ * or partial read carries the earlier resolved packages as stale. The blocker's old provider path
+ * skipped that cache and always left stalePackages empty. The event time rule is applied by the
+ * production source around [source]'s fact provider, not here.
  * Display state is explicit because a test knows it. The blocker's own screen and keyguard
  * providers still serve its non observation reads.
  */
