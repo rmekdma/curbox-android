@@ -72,7 +72,7 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
     @Test
     fun actualGuardianWorkerSendsAllowedOfferForAcceptedRequest() {
         val fixture = createConfirmationHostFixture(includeRemainingRule = false)
-        try {
+        fixture.use {
             val gateArmed = fixture.service.expectBroadcast {
                 it.action == AppRuleBlocker.INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE &&
                     it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
@@ -207,15 +207,13 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 result.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_OFFER_ID),
                 offeredConfirmation.offerId
             )
-        } finally {
-            fixture.close()
         }
     }
 
     @Test
     fun actualGuardianWorkerSendsRemainingRowsFromItsEvaluation() {
         val fixture = createConfirmationHostFixture(includeRemainingRule = true)
-        try {
+        fixture.use {
             val gateArmed = fixture.service.expectBroadcast {
                 it.action == AppRuleBlocker.INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE &&
                     it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
@@ -326,8 +324,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 evaluation.denyingRules.map { fixture.blocker.warningStatusForTest(it) },
                 rows.map { it.reason }
             )
-        } finally {
-            fixture.close()
         }
     }
 
@@ -402,119 +398,120 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 secondGuardianOutcomePublished.countDown()
             }
         }
-        try {
-            val gateArmed = fixture.service.expectBroadcast {
-                it.action == AppRuleBlocker.INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE &&
-                    it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
-            }
-            val gateReached = fixture.service.expectBroadcast {
-                it.action == AppRuleBlocker.INTENT_ACTION_TEST_GUARDIAN_EVALUATION_GATE_REACHED &&
-                    it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
-            }
-            val currentResultSent = fixture.service.expectBroadcast {
-                it.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT &&
-                    it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == fixture.checkId &&
-                    it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
-                    GuardianApprovalActivity.CONFIRMATION_STATUS_REMAINING
-            }
+        fixture.use {
+            try {
+                val gateArmed = fixture.service.expectBroadcast {
+                    it.action == AppRuleBlocker.INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE &&
+                        it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
+                }
+                val gateReached = fixture.service.expectBroadcast {
+                    it.action == AppRuleBlocker.INTENT_ACTION_TEST_GUARDIAN_EVALUATION_GATE_REACHED &&
+                        it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
+                }
+                val currentResultSent = fixture.service.expectBroadcast {
+                    it.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT &&
+                        it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == fixture.checkId &&
+                        it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
+                        GuardianApprovalActivity.CONFIRMATION_STATUS_REMAINING
+                }
 
-            assertTrue("the worker outcome gate must arm", fixture.armOutcomeGate())
-            assertTrue(
-                gateArmed.awaitBroadcast("worker outcome gate arm")
-                    .getBooleanExtra("guardian_test_gate_accepted", false)
-            )
-            fixture.openScreenAndSubmitCheck()
-            assertTrue(
-                gateReached.awaitBroadcast("completed denial at the production handler gate")
-                    .getBooleanExtra("guardian_test_gate_accepted", false)
-            )
-
-            val firstOutcome = fixture.awaitWorkerOutcome(fixture.checkId)
-            val firstEvaluation = checkNotNull(firstOutcome.evaluation)
-            val firstDenialIds = firstEvaluation.denyingRules.map { it.ruleId }.toSet()
-            assertFalse("the expiring policy and persistent rule must both deny", firstEvaluation.isAllowed)
-            assertEquals(
-                setOf(targetId, "guardian-remaining-denial"),
-                firstDenialIds
-            )
-            assertEquals(fixture.screenRequestId, firstOutcome.request.screenRequestId)
-            assertEquals(fixture.operationId, firstOutcome.request.operationId)
-            assertEquals(fixture.checkId, firstOutcome.request.checkId)
-            assertEquals(fixture.targetPackage, firstOutcome.request.packageName)
-            assertEquals(fixture.receipt, firstOutcome.request.approvalReceipt)
-            assertEquals(GuardianApprovalConfirmationState.REFLECTED, firstOutcome.confirmationState)
-            assertEquals(scriptedWallClockMs.get(), firstOutcome.request.capturedAtWallMs)
-            assertEquals(scriptedElapsedRealtimeMs.get(), firstOutcome.request.capturedAtElapsedMs)
-
-            val policyBoundaryWallMs = firstOutcome.validUntilWallClockMs
-            assertTrue(
-                "the denial worker must report a finite future policy boundary",
-                policyBoundaryWallMs > firstOutcome.request.capturedAtWallMs &&
-                    policyBoundaryWallMs < Long.MAX_VALUE
-            )
-            assertEquals(
-                "the schedule end must be the earliest fixture policy boundary",
-                expectedScheduleBoundaryWallMs.get(),
-                policyBoundaryWallMs
-            )
-            val advancedWallClockMs = policyBoundaryWallMs + 1L
-            val elapsedAdvanceMs = advancedWallClockMs - firstOutcome.request.capturedAtWallMs
-            scriptedWallClockMs.set(advancedWallClockMs)
-            scriptedElapsedRealtimeMs.set(firstOutcome.request.capturedAtElapsedMs + elapsedAdvanceMs)
-
-            fixture.releaseOutcomeGate()
-            assertTrue(
-                "the stale denial handler must cause a second real worker evaluation",
-                secondGuardianOutcomePublished.await(
-                    GUARDIAN_WORKER_TEST_TIMEOUT_MS,
-                    TimeUnit.MILLISECONDS
+                assertTrue("the worker outcome gate must arm", fixture.armOutcomeGate())
+                assertTrue(
+                    gateArmed.awaitBroadcast("worker outcome gate arm")
+                        .getBooleanExtra("guardian_test_gate_accepted", false)
                 )
-            )
-            val currentOutcome = fixture.awaitWorkerOutcome(fixture.checkId)
-            val currentEvaluation = checkNotNull(currentOutcome.evaluation)
-            assertEquals(fixture.receipt, currentOutcome.request.approvalReceipt)
-            assertEquals(GuardianApprovalConfirmationState.REFLECTED, currentOutcome.confirmationState)
-            assertEquals(advancedWallClockMs, currentOutcome.request.capturedAtWallMs)
-            assertEquals(
-                firstOutcome.request.capturedAtElapsedMs + elapsedAdvanceMs,
-                currentOutcome.request.capturedAtElapsedMs
-            )
-            assertFalse("the remaining full-day restriction still denies", currentEvaluation.isAllowed)
-            assertEquals(
-                listOf("guardian-remaining-denial"),
-                currentEvaluation.denyingRules.map { it.ruleId }
-            )
+                fixture.openScreenAndSubmitCheck()
+                assertTrue(
+                    gateReached.awaitBroadcast("completed denial at the production handler gate")
+                        .getBooleanExtra("guardian_test_gate_accepted", false)
+                )
 
-            val deliveredResult = currentResultSent.awaitBroadcast("current REMAINING result")
-            assertEquals(fixture.operationId, deliveredResult.getStringExtra(GuardianApprovalActivity.EXTRA_OPERATION_ID))
-            val denialRows = Gson().fromJson(
-                deliveredResult.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_DENIALS),
-                Array<neth.iecal.curbox.data.models.AppRuleGuardianDenial>::class.java
-            ).toList()
-            assertEquals(listOf("guardian-remaining-denial"), denialRows.map { it.ruleId })
-            assertEquals(listOf("Remaining target rule"), denialRows.map { it.ruleName })
-            assertEquals(
-                "only the reevaluated denial may be broadcast",
-                1,
-                fixture.confirmationResults().size
-            )
+                val firstOutcome = fixture.awaitWorkerOutcome(fixture.checkId)
+                val firstEvaluation = checkNotNull(firstOutcome.evaluation)
+                val firstDenialIds = firstEvaluation.denyingRules.map { it.ruleId }.toSet()
+                assertFalse("the expiring policy and persistent rule must both deny", firstEvaluation.isAllowed)
+                assertEquals(
+                    setOf(targetId, "guardian-remaining-denial"),
+                    firstDenialIds
+                )
+                assertEquals(fixture.screenRequestId, firstOutcome.request.screenRequestId)
+                assertEquals(fixture.operationId, firstOutcome.request.operationId)
+                assertEquals(fixture.checkId, firstOutcome.request.checkId)
+                assertEquals(fixture.targetPackage, firstOutcome.request.packageName)
+                assertEquals(fixture.receipt, firstOutcome.request.approvalReceipt)
+                assertEquals(GuardianApprovalConfirmationState.REFLECTED, firstOutcome.confirmationState)
+                assertEquals(scriptedWallClockMs.get(), firstOutcome.request.capturedAtWallMs)
+                assertEquals(scriptedElapsedRealtimeMs.get(), firstOutcome.request.capturedAtElapsedMs)
 
-            val storedSettings = runBlocking { dataStore.settings.first() }
-            assertEquals(
-                "reevaluation must reuse the stored grant receipt without applying its effect again",
-                fixture.seededSettings.appRuleOverrideState.grants,
-                storedSettings.appRuleOverrideState.grants
-            )
-        } finally {
-            fixture.blocker.decisionOutcomeSinkObserver = originalOutcomeObserver
-            fixture.close()
+                val policyBoundaryWallMs = firstOutcome.validUntilWallClockMs
+                assertTrue(
+                    "the denial worker must report a finite future policy boundary",
+                    policyBoundaryWallMs > firstOutcome.request.capturedAtWallMs &&
+                        policyBoundaryWallMs < Long.MAX_VALUE
+                )
+                assertEquals(
+                    "the schedule end must be the earliest fixture policy boundary",
+                    expectedScheduleBoundaryWallMs.get(),
+                    policyBoundaryWallMs
+                )
+                val advancedWallClockMs = policyBoundaryWallMs + 1L
+                val elapsedAdvanceMs = advancedWallClockMs - firstOutcome.request.capturedAtWallMs
+                scriptedWallClockMs.set(advancedWallClockMs)
+                scriptedElapsedRealtimeMs.set(firstOutcome.request.capturedAtElapsedMs + elapsedAdvanceMs)
+
+                fixture.releaseOutcomeGate()
+                assertTrue(
+                    "the stale denial handler must cause a second real worker evaluation",
+                    secondGuardianOutcomePublished.await(
+                        GUARDIAN_WORKER_TEST_TIMEOUT_MS,
+                        TimeUnit.MILLISECONDS
+                    )
+                )
+                val currentOutcome = fixture.awaitWorkerOutcome(fixture.checkId)
+                val currentEvaluation = checkNotNull(currentOutcome.evaluation)
+                assertEquals(fixture.receipt, currentOutcome.request.approvalReceipt)
+                assertEquals(GuardianApprovalConfirmationState.REFLECTED, currentOutcome.confirmationState)
+                assertEquals(advancedWallClockMs, currentOutcome.request.capturedAtWallMs)
+                assertEquals(
+                    firstOutcome.request.capturedAtElapsedMs + elapsedAdvanceMs,
+                    currentOutcome.request.capturedAtElapsedMs
+                )
+                assertFalse("the remaining full-day restriction still denies", currentEvaluation.isAllowed)
+                assertEquals(
+                    listOf("guardian-remaining-denial"),
+                    currentEvaluation.denyingRules.map { it.ruleId }
+                )
+
+                val deliveredResult = currentResultSent.awaitBroadcast("current REMAINING result")
+                assertEquals(fixture.operationId, deliveredResult.getStringExtra(GuardianApprovalActivity.EXTRA_OPERATION_ID))
+                val denialRows = Gson().fromJson(
+                    deliveredResult.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_DENIALS),
+                    Array<neth.iecal.curbox.data.models.AppRuleGuardianDenial>::class.java
+                ).toList()
+                assertEquals(listOf("guardian-remaining-denial"), denialRows.map { it.ruleId })
+                assertEquals(listOf("Remaining target rule"), denialRows.map { it.ruleName })
+                assertEquals(
+                    "only the reevaluated denial may be broadcast",
+                    1,
+                    fixture.confirmationResults().size
+                )
+
+                val storedSettings = runBlocking { dataStore.settings.first() }
+                assertEquals(
+                    "reevaluation must reuse the stored grant receipt without applying its effect again",
+                    fixture.seededSettings.appRuleOverrideState.grants,
+                    storedSettings.appRuleOverrideState.grants
+                )
+            } finally {
+                fixture.blocker.decisionOutcomeSinkObserver = originalOutcomeObserver
+            }
         }
     }
 
     @Test
     fun failedAllowedSendCleansPermitBeforeFailedAndAcceptsNextCheck() {
         val fixture = createConfirmationHostFixture(includeRemainingRule = false)
-        try {
+        fixture.use {
             val gateArmed = fixture.service.expectBroadcast {
                 it.action == AppRuleBlocker.INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE &&
                     it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
@@ -696,8 +693,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 retryResult.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_OFFER_ID),
                 currentConfirmation.offerId
             )
-        } finally {
-            fixture.close()
         }
     }
 
@@ -739,122 +734,120 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
             it.action == AppRuleBlocker.INTENT_ACTION_TEST_GUARDIAN_EVALUATION_GATE_REACHED &&
                 it.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID) == checkB
         }
-        try {
-            setField(fixture.blocker, "guardianTimeoutPostDelayObserverForTest", timeoutObserver)
-            setField(
-                fixture.blocker,
-                "guardianOutcomeHandlerFinishedObserverForTest",
-                outcomeHandledObserver
-            )
-            val gateAArmed = fixture.service.expectBroadcast {
-                it.action == AppRuleBlocker.INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE &&
-                    it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
-            }
-            fixture.armOutcomeGate()
-            assertTrue(
-                gateAArmed.awaitBroadcast("A worker gate arm")
-                    .getBooleanExtra("guardian_test_gate_accepted", false)
-            )
-            fixture.openScreenAndSubmitCheck()
-            val reachedA = gateAReached.awaitBroadcast("A worker gate reach")
-            assertTrue(reachedA.getBooleanExtra("guardian_test_gate_accepted", false))
-            assertEquals(checkA, reachedA.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID))
-            val outcomeA = fixture.awaitWorkerOutcome(checkA)
-            assertTrue("A must remain gated before its timeout", outcomeA.evaluation?.isAllowed == true)
-
-            val gateBId = run {
+        fixture.use {
+            try {
+                setField(fixture.blocker, "guardianTimeoutPostDelayObserverForTest", timeoutObserver)
+                setField(
+                    fixture.blocker,
+                    "guardianOutcomeHandlerFinishedObserverForTest",
+                    outcomeHandledObserver
+                )
+                val gateAArmed = fixture.service.expectBroadcast {
+                    it.action == AppRuleBlocker.INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE &&
+                        it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
+                }
+                fixture.armOutcomeGate()
                 assertTrue(
-                    "A's production delay did not reach the pre-lock boundary",
-                    timeoutAReachedBeforeLock.await(30_000L, TimeUnit.MILLISECONDS)
+                    gateAArmed.awaitBroadcast("A worker gate arm")
+                        .getBooleanExtra("guardian_test_gate_accepted", false)
                 )
-                assertConfirmation(
-                    fixture,
-                    checkA,
-                    GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-                )
+                fixture.openScreenAndSubmitCheck()
+                val reachedA = gateAReached.awaitBroadcast("A worker gate reach")
+                assertTrue(reachedA.getBooleanExtra("guardian_test_gate_accepted", false))
+                assertEquals(checkA, reachedA.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID))
+                val outcomeA = fixture.awaitWorkerOutcome(checkA)
+                assertTrue("A must remain gated before its timeout", outcomeA.evaluation?.isAllowed == true)
 
-                fixture.receiveCheckSynchronously(
-                    action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
-                    checkId = checkB
-                )
-                assertConfirmation(
-                    fixture,
-                    checkA,
-                    GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-                )
+                val gateBId = run {
+                    assertTrue(
+                        "A's production delay did not reach the pre-lock boundary",
+                        timeoutAReachedBeforeLock.await(30_000L, TimeUnit.MILLISECONDS)
+                    )
+                    assertConfirmation(
+                        fixture,
+                        checkA,
+                        GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
+                    )
 
-                fixture.receiveCheckSynchronously(
-                    action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER,
-                    checkId = checkB
+                    fixture.receiveCheckSynchronously(
+                        action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
+                        checkId = checkB
+                    )
+                    assertConfirmation(
+                        fixture,
+                        checkA,
+                        GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
+                    )
+
+                    fixture.receiveCheckSynchronously(
+                        action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER,
+                        checkId = checkB
+                    )
+                    assertConfirmation(
+                        fixture,
+                        checkB,
+                        GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
+                    )
+
+                    fixture.releaseOutcomeGate(fixture.gateId)
+                    val acceptedGateId = fixture.armOutcomeGateWhenAvailable("guardian-host-gate-b")
+                    val replacementTimer = getField(fixture.blocker, "guardianConfirmationTimeoutJob")
+                        as kotlinx.coroutines.Job
+                    assertTrue("B's replacement timeout job must still be active", replacementTimer.isActive)
+                    acceptedGateId
+                }
+                // B is current and has its own deadline. Now A's late timeout may proceed, and it
+                // must find that it no longer owns the confirmation.
+                releaseTimeoutA.countDown()
+
+                val reachedB = gateBReached.awaitBroadcast("B worker gate reach")
+                assertTrue(reachedB.getBooleanExtra("guardian_test_gate_accepted", false))
+                assertEquals(checkB, reachedB.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID))
+                assertTrue(
+                    "A's stale handler did not finish after its gate was released",
+                    handledByCheck.computeIfAbsent(checkA) { CountDownLatch(1) }
+                        .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 )
+                val outcomeB = fixture.awaitWorkerOutcome(checkB)
+                assertEquals(fixture.targetPackage, outcomeB.request.packageName)
+                assertEquals(fixture.operationId, outcomeB.request.operationId)
+                assertTrue(outcomeB.evaluation?.isAllowed == true)
                 assertConfirmation(
                     fixture,
                     checkB,
                     GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
                 )
 
-                fixture.releaseOutcomeGate(fixture.gateId)
-                val acceptedGateId = fixture.armOutcomeGateWhenAvailable("guardian-host-gate-b")
-                val replacementTimer = getField(fixture.blocker, "guardianConfirmationTimeoutJob")
-                    as kotlinx.coroutines.Job
-                assertTrue("B's replacement timeout job must still be active", replacementTimer.isActive)
-                acceptedGateId
-            }
-            // B is current and has its own deadline. Now A's late timeout may proceed, and it
-            // must find that it no longer owns the confirmation.
-            releaseTimeoutA.countDown()
-
-            val reachedB = gateBReached.awaitBroadcast("B worker gate reach")
-            assertTrue(reachedB.getBooleanExtra("guardian_test_gate_accepted", false))
-            assertEquals(checkB, reachedB.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID))
-            assertTrue(
-                "A's stale handler did not finish after its gate was released",
-                handledByCheck.computeIfAbsent(checkA) { CountDownLatch(1) }
-                    .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
-            val outcomeB = fixture.awaitWorkerOutcome(checkB)
-            assertEquals(fixture.targetPackage, outcomeB.request.packageName)
-            assertEquals(fixture.operationId, outcomeB.request.operationId)
-            assertTrue(outcomeB.evaluation?.isAllowed == true)
-            assertConfirmation(
-                fixture,
-                checkB,
-                GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-            )
-
-            val timeoutResult = timeoutBResult.awaitBroadcast(
-                "B timeout at its own deadline",
-                timeoutMs = 25_000L
-            )
-            assertTimeoutIdentity(fixture, timeoutResult, checkB)
-            assertTrue(
-                "B's timeout delay did not reach its pre-lock signal",
-                timeoutBReachedBeforeLock.await(5_000L, TimeUnit.MILLISECONDS)
-            )
-            fixture.releaseOutcomeGate(gateBId)
-            assertTrue(
-                "B's stale handler did not finish after timeout released its gate",
-                handledByCheck.computeIfAbsent(checkB) { CountDownLatch(1) }
-                    .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
-            assertConfirmation(
-                fixture,
-                checkB,
-                GuardianApprovalCoordinator.ConfirmationPhase.TIMED_OUT
-            )
-            assertEquals(
-                listOf(checkB to GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT),
-                fixture.confirmationResults()
-                    .map { it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) to
-                        it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) }
-            )
-        } finally {
-            releaseTimeoutA.countDown()
-            try {
+                val timeoutResult = timeoutBResult.awaitBroadcast(
+                    "B timeout at its own deadline",
+                    timeoutMs = 25_000L
+                )
+                assertTimeoutIdentity(fixture, timeoutResult, checkB)
+                assertTrue(
+                    "B's timeout delay did not reach its pre-lock signal",
+                    timeoutBReachedBeforeLock.await(5_000L, TimeUnit.MILLISECONDS)
+                )
+                fixture.releaseOutcomeGate(gateBId)
+                assertTrue(
+                    "B's stale handler did not finish after timeout released its gate",
+                    handledByCheck.computeIfAbsent(checkB) { CountDownLatch(1) }
+                        .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                )
+                assertConfirmation(
+                    fixture,
+                    checkB,
+                    GuardianApprovalCoordinator.ConfirmationPhase.TIMED_OUT
+                )
+                assertEquals(
+                    listOf(checkB to GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT),
+                    fixture.confirmationResults()
+                        .map { it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) to
+                            it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) }
+                )
+            } finally {
+                releaseTimeoutA.countDown()
                 setField(fixture.blocker, "guardianTimeoutPostDelayObserverForTest", null)
                 setField(fixture.blocker, "guardianOutcomeHandlerFinishedObserverForTest", null)
-            } finally {
-                fixture.close()
             }
         }
     }
@@ -914,150 +907,151 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 timeoutASendCompleted.countDown()
             }
         }
-        try {
-            setField(
-                fixture.blocker,
-                "guardianOutcomeHandlerFinishedObserverForTest",
-                outcomeHandledObserver
-            )
-            fixture.blocker.decisionOutcomeSinkObserver = { outcome ->
-                originalOutcomeSinkObserver?.invoke(outcome)
-                if (outcome is DecisionOutcome.GuardianApprovalEvaluationReady &&
-                    outcome.request.checkId == checkB
-                ) {
-                    bOutcomeAtSink.countDown()
-                    if (!releaseBOutcomeAtSink.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                        bOutcomeSinkTimedOut.set(true)
+        fixture.use {
+            try {
+                setField(
+                    fixture.blocker,
+                    "guardianOutcomeHandlerFinishedObserverForTest",
+                    outcomeHandledObserver
+                )
+                fixture.blocker.decisionOutcomeSinkObserver = { outcome ->
+                    originalOutcomeSinkObserver?.invoke(outcome)
+                    if (outcome is DecisionOutcome.GuardianApprovalEvaluationReady &&
+                        outcome.request.checkId == checkB
+                    ) {
+                        bOutcomeAtSink.countDown()
+                        if (!releaseBOutcomeAtSink.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                            bOutcomeSinkTimedOut.set(true)
+                        }
                     }
                 }
-            }
-            val gateAArmed = fixture.service.expectBroadcast {
-                it.action == AppRuleBlocker.INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE &&
-                    it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
-            }
-            fixture.armOutcomeGate()
-            assertTrue(
-                gateAArmed.awaitBroadcast("A worker gate arm")
-                    .getBooleanExtra("guardian_test_gate_accepted", false)
-            )
-            fixture.openScreenAndSubmitCheck()
-            val reachedA = gateAReached.awaitBroadcast("A worker gate reach")
-            assertTrue(reachedA.getBooleanExtra("guardian_test_gate_accepted", false))
-            assertEquals(checkA, reachedA.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID))
-            assertTrue(fixture.awaitWorkerOutcome(checkA).evaluation?.isAllowed == true)
+                val gateAArmed = fixture.service.expectBroadcast {
+                    it.action == AppRuleBlocker.INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE &&
+                        it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
+                }
+                fixture.armOutcomeGate()
+                assertTrue(
+                    gateAArmed.awaitBroadcast("A worker gate arm")
+                        .getBooleanExtra("guardian_test_gate_accepted", false)
+                )
+                fixture.openScreenAndSubmitCheck()
+                val reachedA = gateAReached.awaitBroadcast("A worker gate reach")
+                assertTrue(reachedA.getBooleanExtra("guardian_test_gate_accepted", false))
+                assertEquals(checkA, reachedA.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID))
+                assertTrue(fixture.awaitWorkerOutcome(checkA).evaluation?.isAllowed == true)
 
-            assertTrue(
-                "A's timeout did not reach the recording service outside the lock",
-                timeoutSendEntered.await(30_000L, TimeUnit.MILLISECONDS)
-            )
-            assertTimeoutIdentity(
-                fixture,
-                timeoutAResult.awaitBroadcast("A timeout send entered"),
-                checkA
-            )
-            assertConfirmation(
-                fixture,
-                checkA,
-                GuardianApprovalCoordinator.ConfirmationPhase.TIMED_OUT
-            )
+                assertTrue(
+                    "A's timeout did not reach the recording service outside the lock",
+                    timeoutSendEntered.await(30_000L, TimeUnit.MILLISECONDS)
+                )
+                assertTimeoutIdentity(
+                    fixture,
+                    timeoutAResult.awaitBroadcast("A timeout send entered"),
+                    checkA
+                )
+                assertConfirmation(
+                    fixture,
+                    checkA,
+                    GuardianApprovalCoordinator.ConfirmationPhase.TIMED_OUT
+                )
 
-            fixture.receiveCheckSynchronously(
-                action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
-                checkId = checkB
-            )
-            assertConfirmation(
-                fixture,
-                checkB,
-                GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-            )
-            val replacementTimer = getField(fixture.blocker, "guardianConfirmationTimeoutJob")
-                as kotlinx.coroutines.Job
-            assertTrue("B's retry timeout job must be active", replacementTimer.isActive)
+                fixture.receiveCheckSynchronously(
+                    action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
+                    checkId = checkB
+                )
+                assertConfirmation(
+                    fixture,
+                    checkB,
+                    GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
+                )
+                val replacementTimer = getField(fixture.blocker, "guardianConfirmationTimeoutJob")
+                    as kotlinx.coroutines.Job
+                assertTrue("B's retry timeout job must be active", replacementTimer.isActive)
 
-            // A and B use the single-slot production gate. Hold B at the real outcome sink after
-            // A's gate is released, then install B's gate before allowing handler dispatch.
-            fixture.releaseOutcomeGate(fixture.gateId)
-            assertTrue(
-                "B's actual worker did not reach the outcome sink before production handling",
-                bOutcomeAtSink.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
-            assertTrue(
-                "A's stale worker result did not finish after B became current",
-                handledByCheck.computeIfAbsent(checkA) { CountDownLatch(1) }
-                    .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
-            assertEquals(
-                GuardianApprovalEvaluationStatus.COMPLETED,
-                fixture.awaitWorkerOutcome(checkB).status
-            )
-            assertTrue(fixture.awaitWorkerOutcome(checkB).evaluation?.isAllowed == true)
-            assertConfirmation(
-                fixture,
-                checkB,
-                GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-            )
+                // A and B use the single-slot production gate. Hold B at the real outcome sink after
+                // A's gate is released, then install B's gate before allowing handler dispatch.
+                fixture.releaseOutcomeGate(fixture.gateId)
+                assertTrue(
+                    "B's actual worker did not reach the outcome sink before production handling",
+                    bOutcomeAtSink.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                )
+                assertTrue(
+                    "A's stale worker result did not finish after B became current",
+                    handledByCheck.computeIfAbsent(checkA) { CountDownLatch(1) }
+                        .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                )
+                assertEquals(
+                    GuardianApprovalEvaluationStatus.COMPLETED,
+                    fixture.awaitWorkerOutcome(checkB).status
+                )
+                assertTrue(fixture.awaitWorkerOutcome(checkB).evaluation?.isAllowed == true)
+                assertConfirmation(
+                    fixture,
+                    checkB,
+                    GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
+                )
 
-            val gateBId = fixture.armOutcomeGateWhenAvailable("guardian-host-gate-after-timeout")
-            releaseBOutcomeAtSink.countDown()
-            assertFalse("B outcome sink synchronization must release promptly", bOutcomeSinkTimedOut.get())
+                val gateBId = fixture.armOutcomeGateWhenAvailable("guardian-host-gate-after-timeout")
+                releaseBOutcomeAtSink.countDown()
+                assertFalse("B outcome sink synchronization must release promptly", bOutcomeSinkTimedOut.get())
 
-            val reachedB = gateBReached.awaitBroadcast("B worker gate reach")
-            assertTrue(reachedB.getBooleanExtra("guardian_test_gate_accepted", false))
-            assertEquals(checkB, reachedB.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID))
+                val reachedB = gateBReached.awaitBroadcast("B worker gate reach")
+                assertTrue(reachedB.getBooleanExtra("guardian_test_gate_accepted", false))
+                assertEquals(checkB, reachedB.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID))
 
-            releaseTimeoutSend.countDown()
-            assertTrue(
-                "A's delayed timeout send did not complete after B became current",
-                timeoutASendCompleted.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
-            val lateTimeoutA = fixture.confirmationResults().single {
-                it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == checkA &&
-                    it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
-                    GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT
-            }
-            assertTimeoutIdentity(fixture, lateTimeoutA, checkA)
-            assertConfirmation(
-                fixture,
-                checkB,
-                GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-            )
+                releaseTimeoutSend.countDown()
+                assertTrue(
+                    "A's delayed timeout send did not complete after B became current",
+                    timeoutASendCompleted.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                )
+                val lateTimeoutA = fixture.confirmationResults().single {
+                    it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == checkA &&
+                        it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
+                        GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT
+                }
+                assertTimeoutIdentity(fixture, lateTimeoutA, checkA)
+                assertConfirmation(
+                    fixture,
+                    checkB,
+                    GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
+                )
 
-            assertEquals(fixture.operationId, fixture.awaitWorkerOutcome(checkB).request.operationId)
-            val timeoutResult = timeoutBResult.awaitBroadcast(
-                "B timeout after late A delivery",
-                timeoutMs = 25_000L
-            )
-            assertTimeoutIdentity(fixture, timeoutResult, checkB)
-            fixture.releaseOutcomeGate(gateBId)
-            assertTrue(
-                "B's held worker result did not finish behind stale fencing",
-                handledByCheck.computeIfAbsent(checkB) { CountDownLatch(1) }
-                    .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
-            assertConfirmation(
-                fixture,
-                checkB,
-                GuardianApprovalCoordinator.ConfirmationPhase.TIMED_OUT
-            )
-            assertEquals(
-                listOf(
-                    checkA to GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT,
-                    checkB to GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT
-                ),
-                fixture.confirmationResults()
-                    .map { it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) to
-                        it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) }
-            )
-        } finally {
-            releaseTimeoutSend.countDown()
-            releaseBOutcomeAtSink.countDown()
-            try {
-                fixture.blocker.decisionOutcomeSinkObserver = originalOutcomeSinkObserver
-                setField(fixture.blocker, "guardianOutcomeHandlerFinishedObserverForTest", null)
+                assertEquals(fixture.operationId, fixture.awaitWorkerOutcome(checkB).request.operationId)
+                val timeoutResult = timeoutBResult.awaitBroadcast(
+                    "B timeout after late A delivery",
+                    timeoutMs = 25_000L
+                )
+                assertTimeoutIdentity(fixture, timeoutResult, checkB)
+                fixture.releaseOutcomeGate(gateBId)
+                assertTrue(
+                    "B's held worker result did not finish behind stale fencing",
+                    handledByCheck.computeIfAbsent(checkB) { CountDownLatch(1) }
+                        .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                )
+                assertConfirmation(
+                    fixture,
+                    checkB,
+                    GuardianApprovalCoordinator.ConfirmationPhase.TIMED_OUT
+                )
+                assertEquals(
+                    listOf(
+                        checkA to GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT,
+                        checkB to GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT
+                    ),
+                    fixture.confirmationResults()
+                        .map { it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) to
+                            it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) }
+                )
             } finally {
-                fixture.service.sendBroadcastObserver = null
-                fixture.service.sendBroadcastCompletionObserver = null
-                fixture.close()
+                releaseTimeoutSend.countDown()
+                releaseBOutcomeAtSink.countDown()
+                try {
+                    fixture.blocker.decisionOutcomeSinkObserver = originalOutcomeSinkObserver
+                    setField(fixture.blocker, "guardianOutcomeHandlerFinishedObserverForTest", null)
+                } finally {
+                    fixture.service.sendBroadcastObserver = null
+                    fixture.service.sendBroadcastCompletionObserver = null
+                }
             }
         }
     }

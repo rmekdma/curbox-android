@@ -19,6 +19,7 @@ import neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.AppRuleEvaluation
+import neth.iecal.curbox.domain.apprules.AppRuleReceiverLifecycle
 import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
 import neth.iecal.curbox.domain.apprules.BlockOverlayWindows
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
@@ -473,15 +474,55 @@ internal class BroadcastExpectation(
         }
     }
 
+    /**
+     * Waits for a matching broadcast. A timeout message carries [processThreadDiagnostics] and the
+     * caller's [diagnostics], because the cause is on other threads and is gone by the time the
+     * test reports. Collecting them never replaces the timeout itself.
+     */
     fun awaitBroadcast(
         description: String,
-        timeoutMs: Long = 10_000L
+        timeoutMs: Long = 10_000L,
+        diagnostics: (() -> String)? = null
     ): Intent {
         check(received.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-            "Timed out waiting for $description"
+            buildString {
+                append("Timed out waiting for ").append(description)
+                append(" (").append(timeoutMs).append(" ms)")
+                diagnostics?.let { append("\n").append(safeDiagnostics(it)) }
+                append("\n").append(safeDiagnostics(::processThreadDiagnostics))
+            }
         }
         return checkNotNull(result.get())
     }
+}
+
+private fun safeDiagnostics(collect: () -> String): String = try {
+    collect()
+} catch (error: Throwable) {
+    "diagnostics unavailable: $error"
+}
+
+/**
+ * The main thread stack and every other thread whose stack passes through the app-rule
+ * enforcement classes. The decision worker runs on Dispatchers.IO and has no thread name of its
+ * own, so frames are the only way to find it. A suspended coroutine has no thread and no frames.
+ */
+internal fun processThreadDiagnostics(): String = buildString {
+    val main = android.os.Looper.getMainLooper().thread
+    val current = Thread.currentThread()
+    append("main thread state=").append(main.state).append('\n')
+    appendStack(main.stackTrace)
+    Thread.getAllStackTraces().forEach { (thread, stack) ->
+        if (thread === main || thread === current) return@forEach
+        if (stack.none { it.className.contains("SerializedDecisionWorker") ||
+                it.className.contains("AppRuleBlocker") }) return@forEach
+        append("thread ").append(thread.name).append(" state=").append(thread.state).append('\n')
+        appendStack(stack)
+    }
+}
+
+private fun StringBuilder.appendStack(stack: Array<StackTraceElement>) {
+    stack.take(25).forEach { append("    at ").append(it).append('\n') }
 }
 
 internal data class ExternalEffectSnapshot(
@@ -511,7 +552,7 @@ internal class ConfirmationHostFixture(
         ConcurrentHashMap<String, DecisionOutcome.GuardianApprovalEvaluationReady>,
     private val workerOutcomesPublishedByCheckId: ConcurrentHashMap<String, CountDownLatch>,
     private val restoreSettings: () -> Unit
-) {
+) : AutoCloseable {
     private val gateIdsToRelease = linkedSetOf<String>()
     private val acceptedGateIds = linkedSetOf<String>()
     private val releasedGateIds = linkedSetOf<String>()
@@ -533,7 +574,8 @@ internal class ConfirmationHostFixture(
         )
         val accepted = acknowledgement.awaitBroadcast(
             "worker outcome gate arm",
-            timeoutMs = 2_000L
+            timeoutMs = 2_000L,
+            diagnostics = { gateDiagnostics(gateId) }
         ).getBooleanExtra("guardian_test_gate_accepted", false)
         if (accepted) acceptedGateIds += gateId
         return accepted
@@ -637,7 +679,10 @@ internal class ConfirmationHostFixture(
             Intent(AppRuleBlocker.INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE)
                 .putExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID, gateId)
         )
-        val acknowledgement = released.awaitBroadcast("worker outcome gate release")
+        val acknowledgement = released.awaitBroadcast(
+            "worker outcome gate release",
+            diagnostics = { gateDiagnostics(gateId) }
+        )
         check(
             !requireAccepted ||
                 acknowledgement.getBooleanExtra("guardian_test_gate_accepted", false)
@@ -647,7 +692,34 @@ internal class ConfirmationHostFixture(
         releasedGateIds += gateId
     }
 
-    fun close() {
+    /**
+     * What the gate protocol looked like when an arm or release acknowledgement did not arrive.
+     * An unanswered arm means the blocker's receiver never ran. A release can also go unanswered
+     * by design, when the production gate holder no longer knows the id.
+     */
+    private fun gateDiagnostics(gateId: String): String = buildString {
+        append("gate id=").append(gateId)
+        append(" armed(sent)=").append(gateIdsToRelease)
+        append(" accepted=").append(acceptedGateIds)
+        append(" released=").append(releasedGateIds).append('\n')
+        val lifecycle = getField(blocker, "receiverLifecycle")
+        if (lifecycle == null) {
+            append("receiverLifecycle=null (no receivers registered)")
+        } else {
+            val lifecycleClass = AppRuleReceiverLifecycle::class.java
+            val total = (lifecycleClass.getDeclaredField("registrations")
+                .apply { isAccessible = true }.get(lifecycle) as List<*>).size
+            val registered = (lifecycleClass.getDeclaredField("registered")
+                .apply { isAccessible = true }.get(lifecycle) as List<*>).size
+            append("receivers registered=").append(registered).append('/').append(total)
+            append(" (the gate receiver is registered last)")
+        }
+        append(" setupReady=").append(getField(blocker, "setupReady")).append('\n')
+        append("last broadcasts sent by the service: ")
+        append(service.sentBroadcasts.takeLast(8).joinToString { it.action.orEmpty().substringAfterLast('.') })
+    }
+
+    override fun close() {
         if (closed) return
         closed = true
 
