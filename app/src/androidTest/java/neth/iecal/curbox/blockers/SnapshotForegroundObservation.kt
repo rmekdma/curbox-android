@@ -9,11 +9,14 @@ import neth.iecal.curbox.domain.apprules.ForegroundObservationSource
 import neth.iecal.curbox.domain.apprules.ForegroundReadState
 import neth.iecal.curbox.domain.apprules.ObservationTrigger
 import neth.iecal.curbox.domain.apprules.SignalFact
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Feeds a test's scripted window snapshots to [AppRuleBlocker] through the production
- * observation seam. Inject [source] with `setField(blocker, "foregroundObservationSource", ...)`.
+ * observation seam. Inject [source] through the blocker's deps factory:
+ * `DefaultAppRuleDepsFactory.create(host, ctx).copy(foregroundObservationSource = source)`.
+ * A blocker that never runs `setup` has no deps yet, so its fixture sets the field once.
  *
  * The snapshots are raw reads, as the framework would return them. They go through the production
  * [AndroidForegroundObservationSource], including its window provenance cache, so a later empty
@@ -75,6 +78,10 @@ internal class SnapshotForegroundObservation(
 
     private inline fun <T> read(failed: T, block: () -> T): T = try {
         block()
+    } catch (error: CancellationException) {
+        // The blocker's old reads and the production source both rethrow cancellation, so a
+        // test that scripts a cancelling read still reaches the blocker's own boundary.
+        throw error
     } catch (error: Throwable) {
         errors += error
         failed

@@ -14,6 +14,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(AndroidJUnit4::class)
 class ForegroundObservationSourceContractInstrumentedTest {
@@ -240,6 +243,80 @@ class ForegroundObservationSourceContractInstrumentedTest {
             displayStateProvider = { facts.displayState }
         )
         return listOf(DeterministicForegroundObservationSource(facts), production)
+    }
+
+    @Test
+    fun aReadFinishingLateOnARetiredSourceLeavesTheReplacementSourceFresh() {
+        val targetPackage = "com.example.reader"
+        val readEntered = CountDownLatch(1)
+        val readRelease = CountDownLatch(1)
+        val retiredIsBlocking = AtomicBoolean(true)
+        fun windowFacts(trigger: ObservationTrigger, packages: Set<String>) = ForegroundFacts(
+            capturedAtWallMs = trigger.requestedAtWallMs,
+            capturedAtElapsedMs = trigger.requestedAtElapsedMs,
+            signal = SignalFact(kind = trigger.kind),
+            applicationWindows = ApplicationWindowsFact(
+                packages = packages,
+                readState = if (packages.isEmpty()) {
+                    ForegroundReadState.EMPTY
+                } else {
+                    ForegroundReadState.AVAILABLE
+                }
+            ),
+            displayState = DisplayState.UNLOCKED
+        )
+        // A connection gets its own source. The retired one is still reading when the next
+        // connection starts.
+        val retired = AndroidForegroundObservationSource(
+            factProvider = { trigger ->
+                if (retiredIsBlocking.get()) {
+                    readEntered.countDown()
+                    readRelease.await(5, TimeUnit.SECONDS)
+                    windowFacts(trigger, setOf(targetPackage))
+                } else {
+                    windowFacts(trigger, emptySet())
+                }
+            },
+            errorReporter = { throw AssertionError(it) }
+        )
+        val replacement = AndroidForegroundObservationSource(
+            factProvider = { trigger -> windowFacts(trigger, emptySet()) },
+            errorReporter = { throw AssertionError(it) }
+        )
+        fun emptyProbe(source: AndroidForegroundObservationSource): ForegroundFacts = source.capture(
+            ObservationTrigger(
+                sourceOrderIdentity = SourceOrderIdentity(20L),
+                kind = ObservationKind.SYNTHETIC_RECHECK,
+                requestedAtWallMs = 2_000L,
+                requestedAtElapsedMs = 20_000L
+            )
+        )
+
+        val lateRead = Thread { retired.capture(trigger(targetPackage)) }
+        lateRead.start()
+        try {
+            assertTrue("the retired source did not start its read", readEntered.await(5, TimeUnit.SECONDS))
+            readRelease.countDown()
+            lateRead.join(5_000L)
+            assertTrue("the retired read did not finish", !lateRead.isAlive)
+            retiredIsBlocking.set(false)
+
+            // Control: the late read really did record its window on the retired source.
+            val retiredAfter = emptyProbe(retired).applicationWindows
+            assertTrue(
+                "the late read left no provenance on its own source: $retiredAfter",
+                targetPackage in retiredAfter.stalePackages
+            )
+            val replacementAfter = emptyProbe(replacement).applicationWindows
+            assertEquals(ApplicationWindowsFreshness.FRESH, replacementAfter.freshness)
+            assertTrue(
+                "the late read leaked into the replacement source: $replacementAfter",
+                replacementAfter.stalePackages.isEmpty()
+            )
+        } finally {
+            readRelease.countDown()
+            lateRead.join(5_000L)
+        }
     }
 
     private fun facts(

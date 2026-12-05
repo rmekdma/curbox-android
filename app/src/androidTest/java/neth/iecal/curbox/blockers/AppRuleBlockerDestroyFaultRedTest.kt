@@ -37,6 +37,7 @@ import neth.iecal.curbox.domain.apprules.ApplicationWindowsFreshness
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.DisplayState
 import neth.iecal.curbox.domain.apprules.ForegroundFacts
+import neth.iecal.curbox.domain.apprules.ForegroundObservationSource
 import neth.iecal.curbox.domain.apprules.ForegroundReadState
 import neth.iecal.curbox.domain.apprules.ObservationTrigger
 import neth.iecal.curbox.domain.apprules.ObservationKind
@@ -79,7 +80,6 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
         }
 
-        val blocker = AppRuleBlocker()
         val postedCallbacks = CopyOnWriteArrayList<Runnable>()
         val applicationWindowReads = AtomicInteger(0)
         val evaluationCount = AtomicInteger(0)
@@ -96,20 +96,25 @@ class AppRuleBlockerDestroyFaultRedTest {
         val oldNotificationCompleted = CountDownLatch(1)
         val oldNotificationRelease = CountDownLatch(1)
 
+        // A new source for every connection, as production builds one per setup.
+        val blocker = AppRuleBlocker(
+            depsFactory = depsFactoryFor { _ ->
+                scriptedObservation(
+                    active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
+                    windows = {
+                        applicationWindowReads.incrementAndGet()
+                        AppRuleBlocker.ApplicationWindowSnapshot(
+                            packages = setOf(TARGET_PACKAGE),
+                            hasApplicationWindow = true,
+                            hasUnknownApplicationWindow = false,
+                            applicationWindowCount = 1
+                        )
+                    }
+                ).source
+            }
+        )
         blocker.screenInteractiveProvider = { true }
         blocker.keyguardLockedProvider = { false }
-        blocker.applicationWindowSnapshotProvider = {
-            applicationWindowReads.incrementAndGet()
-            AppRuleBlocker.ApplicationWindowSnapshot(
-                packages = setOf(TARGET_PACKAGE),
-                hasApplicationWindow = true,
-                hasUnknownApplicationWindow = false,
-                applicationWindowCount = 1
-            )
-        }
-        blocker.activeWindowSnapshotProvider = {
-            AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
-        }
         blocker.visibleApplicationCheckPostDelayed = { runnable, _ ->
             postedCallbacks += runnable
             true
@@ -154,9 +159,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(coordinator.accept(snapshotWithGlobalDeny())) {
                 "could not install the real-host snapshot"
             }
-            // Keep setup/teardown real while making the framework read deterministic on the
-            // attached test service, which is not an actual AccessibilityService connection.
-            setField(blocker, "foregroundObservationSource", null)
+            // Setup and teardown stay real. The framework read is deterministic through the
+            // injected source, because the attached test service is not a real connection.
             installRecordingBlockOverlay(blocker) { service.covers += it }
             setField(blocker, "launchablePackages", setOf(TARGET_PACKAGE))
             val generation = (getField(blocker, "lifecycleGeneration") as AtomicLong).get()
@@ -508,23 +512,27 @@ class AppRuleBlockerDestroyFaultRedTest {
             repository = repository,
             service = service,
             snapshot = snapshotWithGlobalDeny(),
-            observer = {}
+            observer = {},
+            observationOf = { _ ->
+                scriptedObservation(
+                    windows = {
+                        providerEntered.countDown()
+                        providerRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        AppRuleBlocker.ApplicationWindowSnapshot(
+                            packages = setOf(TARGET_PACKAGE),
+                            hasApplicationWindow = true,
+                            hasUnknownApplicationWindow = false,
+                            applicationWindowCount = 1
+                        )
+                    }
+                ).source
+            }
         ).apply {
             visibleApplicationCheckPostDelayed = { runnable, _ ->
                 postedCallbacks += runnable
                 true
             }
             visibleApplicationCheckRemoveCallbacks = {}
-            applicationWindowSnapshotProvider = {
-                providerEntered.countDown()
-                providerRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                AppRuleBlocker.ApplicationWindowSnapshot(
-                    packages = setOf(TARGET_PACKAGE),
-                    hasApplicationWindow = true,
-                    hasUnknownApplicationWindow = false,
-                    applicationWindowCount = 1
-                )
-            }
             foregroundEvidenceRecordObserver = { recordedEvidence += it }
         }
         try {
@@ -616,22 +624,24 @@ class AppRuleBlockerDestroyFaultRedTest {
             repository = repository,
             service = service,
             snapshot = snapshotWithGlobalDeny(),
-            observer = { evaluations += it }
+            observer = { evaluations += it },
+            observationOf = { _ ->
+                scriptedObservation(
+                    active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
+                    windows = {
+                        AppRuleBlocker.ApplicationWindowSnapshot(
+                            packages = setOf(TARGET_PACKAGE),
+                            hasApplicationWindow = true,
+                            hasUnknownApplicationWindow = false,
+                            applicationWindowCount = 1
+                        )
+                    }
+                ).source
+            }
         ).apply {
             foregroundEvidenceBeforeRecordObserver = {
                 eventObservationEntered.countDown()
                 eventObservationRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            }
-            applicationWindowSnapshotProvider = {
-                AppRuleBlocker.ApplicationWindowSnapshot(
-                    packages = setOf(TARGET_PACKAGE),
-                    hasApplicationWindow = true,
-                    hasUnknownApplicationWindow = false,
-                    applicationWindowCount = 1
-                )
-            }
-            activeWindowSnapshotProvider = {
-                AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
             }
             // Reconnect is real, but its automatic reconciliation must remain undelivered so the
             // only candidate publication is the blocked first-generation event.
@@ -652,9 +662,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             blocker.evaluationResultObserver = null
             blocker.setup(service)
             awaitReady(blocker)
-            // The first event resumes after this real setup, so make its fallback observation
-            // deterministic while retaining the new connection generation and worker.
-            setField(blocker, "foregroundObservationSource", null)
+            // The first event resumes after this real setup and observes through the source that
+            // setup installed, which reads the same scripted windows.
             installRecordingBlockOverlay(blocker) { service.covers += it }
             blocker.evaluationResultObserver = {
                 evaluations += it
@@ -687,63 +696,6 @@ class AppRuleBlockerDestroyFaultRedTest {
                     service.dataStoreManager.updateAppRuleSnapshot(originalSnapshot)
                 }
             }
-        }
-    }
-
-    @Test
-    fun staleApplicationWindowProviderCannotRepopulateCacheAfterReconnect() {
-        val repository = DestroyRaceRepository()
-        val service = recordingService()
-        val providerEntered = CountDownLatch(1)
-        val providerRelease = CountDownLatch(1)
-        val blocker = configureBlocker(
-            repository = repository,
-            service = service,
-            snapshot = snapshotWithGlobalDeny(),
-            observer = {}
-        ).apply {
-            applicationWindowSnapshotProvider = {
-                providerEntered.countDown()
-                providerRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                AppRuleBlocker.ApplicationWindowSnapshot(
-                    packages = setOf(TARGET_PACKAGE),
-                    hasApplicationWindow = true,
-                    hasUnknownApplicationWindow = false,
-                    applicationWindowCount = 1
-                )
-            }
-            activeWindowSnapshotProvider = {
-                AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
-            }
-            visibleApplicationCheckPostDelayed = { _, _ -> true }
-            visibleApplicationCheckRemoveCallbacks = {}
-        }
-        val providerThread = Thread(
-            { sendWindowEvent(blocker, TARGET_PACKAGE) },
-            "ticket15-stale-provenance-provider"
-        )
-        try {
-            providerThread.start()
-            check(providerEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "application-window provider did not reach its reconnect barrier"
-            }
-
-            blocker.onDestroy()
-            blocker.setup(service)
-            providerRelease.countDown()
-            providerThread.join(WAIT_TIMEOUT_MS)
-            check(!providerThread.isAlive) { "stale application-window provider remained blocked" }
-            awaitReady(blocker)
-
-            val source = getField(blocker, "foregroundObservationSource") as AndroidForegroundObservationSource
-            val cache = source.windowProvenanceCache
-            check(getField(cache, "cached") == null) {
-                "stale provider repopulated application provenance after reconnect"
-            }
-        } finally {
-            providerRelease.countDown()
-            providerThread.join(WAIT_TIMEOUT_MS)
-            blocker.onDestroy()
         }
     }
 
@@ -791,16 +743,27 @@ class AppRuleBlockerDestroyFaultRedTest {
             },
             errorReporter = { throw AssertionError(it) }
         )
+        val newSource = AndroidForegroundObservationSource(
+            factProvider = { trigger ->
+                val packageName = trigger.eventPackage?.takeIf { it == otherPackage }
+                if (packageName == null && trigger.kind == ObservationKind.RECONNECT) {
+                    newEmptyObservation.countDown()
+                }
+                facts(trigger, packageName)
+            },
+            errorReporter = { throw AssertionError(it) }
+        )
+        // The fixture starts on the old source. The reconnect's setup installs the new one.
         val blocker = configureBlocker(
             repository = repository,
             service = service,
             snapshot = snapshotWithSpentTargetAllowance(),
-            observer = { oldEvaluation.countDown() }
+            observer = { oldEvaluation.countDown() },
+            observationOf = { connection -> if (connection == 0) oldSource else newSource }
         ).apply {
             visibleApplicationCheckPostDelayed = { callback, _ -> queuedChecks += callback; true }
             visibleApplicationCheckRemoveCallbacks = {}
         }
-        setField(blocker, "foregroundObservationSource", oldSource)
         val scheduler = checkNotNull(blocker.wakeScheduler as? FakeWakeScheduler)
         val callbackFailure = AtomicReference<Throwable?>()
         var oldCallbackThread: Thread? = null
@@ -842,17 +805,6 @@ class AppRuleBlockerDestroyFaultRedTest {
             queuedChecks.clear()
             blocker.setup(service)
             awaitReady(blocker)
-            val newSource = AndroidForegroundObservationSource(
-                factProvider = { trigger ->
-                    val packageName = trigger.eventPackage?.takeIf { it == otherPackage }
-                    if (packageName == null && trigger.kind == ObservationKind.RECONNECT) {
-                        newEmptyObservation.countDown()
-                    }
-                    facts(trigger, packageName)
-                },
-                errorReporter = { throw AssertionError(it) }
-            )
-            setField(blocker, "foregroundObservationSource", newSource)
             setField(blocker, "launchablePackages", setOf(TARGET_PACKAGE, otherPackage))
             blocker.decisionOutcomeSinkObserver = { outcome ->
                 if (outcome is DecisionOutcome.EvaluationReady) {
@@ -1122,18 +1074,22 @@ class AppRuleBlockerDestroyFaultRedTest {
             repository = repository,
             service = service,
             snapshot = snapshotWithSpentTargetAllowance(),
-            observer = { evaluations += it }
+            observer = { evaluations += it },
+            observationOf = { _ ->
+                scriptedObservation(
+                    active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
+                    windows = {
+                        AppRuleBlocker.ApplicationWindowSnapshot(
+                            packages = setOf(TARGET_PACKAGE), hasApplicationWindow = true,
+                            hasUnknownApplicationWindow = false
+                        )
+                    }
+                ).source
+            }
         ).apply {
             wakeScheduler = scheduler
             wallClockMsProvider = { delegate.currentWallClockMs }
             elapsedRealtimeMsProvider = { delegate.currentElapsedRealtimeMs }
-            activeWindowSnapshotProvider = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) }
-            applicationWindowSnapshotProvider = {
-                AppRuleBlocker.ApplicationWindowSnapshot(
-                    packages = setOf(TARGET_PACKAGE), hasApplicationWindow = true,
-                    hasUnknownApplicationWindow = false
-                )
-            }
             visibleApplicationCheckPostDelayed = { _, _ -> postAttempts.incrementAndGet(); false }
         }
         val triggerFailure = AtomicReference<Throwable?>()
@@ -1448,11 +1404,34 @@ class AppRuleBlockerDestroyFaultRedTest {
         val postedChecks = CopyOnWriteArrayList<Runnable>()
         val handoffRevisions = CopyOnWriteArrayList<Long>()
         val freshEvaluation = CountDownLatch(1)
+        // Until the test scripts the windows, the reads are what an unconnected service returns.
+        val windowsScripted = AtomicBoolean(false)
         val blocker = configureBlocker(
             repository = FaultRepository(FaultMode.HEALTHY),
             service = service,
             snapshot = snapshotWithGlobalDeny(),
-            observer = {}
+            observer = {},
+            observationOf = { _ ->
+                scriptedObservation(
+                    active = {
+                        if (windowsScripted.get()) {
+                            AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
+                        } else {
+                            UNCONNECTED_ACTIVE
+                        }
+                    },
+                    windows = {
+                        if (windowsScripted.get()) {
+                            AppRuleBlocker.ApplicationWindowSnapshot(
+                                packages = setOf(TARGET_PACKAGE), hasApplicationWindow = true,
+                                hasUnknownApplicationWindow = false
+                            )
+                        } else {
+                            UNCONNECTED_WINDOWS
+                        }
+                    }
+                ).source
+            }
         ).apply {
             visibleApplicationCheckPostDelayed = { callback, _ -> postedChecks += callback; true }
             visibleApplicationCheckRemoveCallbacks = {}
@@ -1522,20 +1501,11 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(handoffRevisions.none { it > 100L }) { "an old refresh published its runtime revision" }
             check(postedChecks.isEmpty()) { "an old refresh posted a visible reconciliation" }
 
-            setField(blocker, "foregroundObservationSource", null)
             installRecordingBlockOverlay(blocker) { service.covers += it }
             setField(blocker, "launchablePackages", setOf(TARGET_PACKAGE))
             blocker.screenInteractiveProvider = { true }
             blocker.keyguardLockedProvider = { false }
-            blocker.applicationWindowSnapshotProvider = {
-                AppRuleBlocker.ApplicationWindowSnapshot(
-                    packages = setOf(TARGET_PACKAGE), hasApplicationWindow = true,
-                    hasUnknownApplicationWindow = false
-                )
-            }
-            blocker.activeWindowSnapshotProvider = {
-                AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
-            }
+            windowsScripted.set(true)
             blocker.evaluationResultObserver = { freshEvaluation.countDown() }
             val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
             check(coordinator.accept(snapshotWithGlobalDeny()))
@@ -1574,17 +1544,21 @@ class AppRuleBlockerDestroyFaultRedTest {
             repository = repository,
             service = service,
             snapshot = snapshotWithSpentTargetAllowance(),
-            observer = { evaluations += it }
+            observer = { evaluations += it },
+            observationOf = { _ ->
+                scriptedObservation(
+                    active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
+                    windows = {
+                        AppRuleBlocker.ApplicationWindowSnapshot(
+                            packages = setOf(TARGET_PACKAGE),
+                            hasApplicationWindow = true,
+                            hasUnknownApplicationWindow = false
+                        )
+                    }
+                ).source
+            }
         ).apply {
             notificationPublicationObserver = { notifications += it }
-            activeWindowSnapshotProvider = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) }
-            applicationWindowSnapshotProvider = {
-                AppRuleBlocker.ApplicationWindowSnapshot(
-                    packages = setOf(TARGET_PACKAGE),
-                    hasApplicationWindow = true,
-                    hasUnknownApplicationWindow = false
-                )
-            }
             visibleApplicationCheckPostDelayed = { runnable, _ -> visibleCallbacks.post(runnable) }
             visibleApplicationCheckRemoveCallbacks = visibleCallbacks::removeAll
         }
@@ -1780,18 +1754,27 @@ class AppRuleBlockerDestroyFaultRedTest {
         val capturedCallback = AtomicReference<Runnable?>(null)
         val evaluations = CopyOnWriteArrayList<AppRulesEvaluation>()
         val service = recordingService()
+        val windowReadCancels = AtomicBoolean(false)
         val blocker = configureBlocker(
             repository = repository,
             service = service,
             snapshot = snapshotWithGlobalDeny(),
-            observer = { evaluation -> evaluations += evaluation }
+            observer = { evaluation -> evaluations += evaluation },
+            observationOf = { _ ->
+                scriptedObservation(
+                    windows = {
+                        if (windowReadCancels.get()) {
+                            callbackFaultExecuted.countDown()
+                            throw CancellationException("injected handler callback cancellation")
+                        }
+                        UNCONNECTED_WINDOWS
+                    }
+                ).source
+            }
         )
 
         try {
-            blocker.applicationWindowSnapshotProvider = {
-                callbackFaultExecuted.countDown()
-                throw CancellationException("injected handler callback cancellation")
-            }
+            windowReadCancels.set(true)
             blocker.visibleApplicationCheckPostDelayed = { callback, _ ->
                 capturedCallback.set(callback)
                 true
@@ -1814,7 +1797,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "handler CancellationException escaped its callback boundary: $escaped"
             }
 
-            blocker.applicationWindowSnapshotProvider = null
+            windowReadCancels.set(false)
             val beforeHealthyEvent = evaluations.size
             sendWindowEvent(blocker, TARGET_PACKAGE)
             val failure = healthyDenialFailure(
@@ -2002,26 +1985,66 @@ class AppRuleBlockerDestroyFaultRedTest {
         return ""
     }
 
+    /**
+     * Builds the ports the way production does on every `setup`, but with the observation source
+     * [observationOf] picks. `connection` counts the real `setup` calls, starting at 1.
+     */
+    private fun depsFactoryFor(
+        observationOf: (connection: Int) -> ForegroundObservationSource
+    ): AppRuleDepsFactory {
+        val setups = AtomicInteger(0)
+        return AppRuleDepsFactory { host, ctx ->
+            DefaultAppRuleDepsFactory.create(host, ctx).copy(
+                foregroundObservationSource = observationOf(setups.incrementAndGet())
+            )
+        }
+    }
+
+    private fun scriptedObservation(
+        active: () -> AppRuleBlocker.ActiveWindowSnapshot = { UNCONNECTED_ACTIVE },
+        windows: () -> AppRuleBlocker.ApplicationWindowSnapshot = { UNCONNECTED_WINDOWS }
+    ) = SnapshotForegroundObservation(
+        activeWindow = active,
+        applicationWindows = windows,
+        displayState = { SnapshotForegroundObservation.displayStateOf(true, false) }
+    )
+
+    /**
+     * [observationOf] null keeps the blocker's own window reads. Otherwise `connection` 0 is the
+     * source this fixture installs, because the fixture skips `setup`, and each real `setup` after
+     * that gets the next one.
+     */
     private fun configureBlocker(
         repository: CurrentUseDaySessionRepository,
         service: RecordingService,
         snapshot: AppRuleSnapshot,
-        observer: (AppRulesEvaluation) -> Unit
-    ): AppRuleBlocker = AppRuleBlocker().apply {
-        wakeScheduler = FakeWakeScheduler()
-        screenInteractiveProvider = { true }
-        keyguardLockedProvider = { false }
-        evaluationResultObserver = observer
-        setField(this, "service", service)
-        installRecordingBlockOverlay(this) { service.covers += it }
-        setField(this, "servicePackageName", service.packageName)
-        setField(this, "sessionRepository", repository)
-        setField(this, "usageResetRepository", RoomUsageResetRepository(AppDatabase.getInstance(service)))
-        setField(this, "enforcement", AppRuleEnforcement(repository))
-        setField(this, "setupReady", true)
-        setField(this, "launchablePackages", setOf(TARGET_PACKAGE))
-        val coordinator = getField(this, "snapshot") as AppRuleSnapshotCoordinator
-        check(coordinator.accept(snapshot)) { "test snapshot must be valid" }
+        observer: (AppRulesEvaluation) -> Unit,
+        observationOf: ((connection: Int) -> ForegroundObservationSource)? = null
+    ): AppRuleBlocker {
+        val deps: AppRuleDepsFactory = if (observationOf == null) {
+            DefaultAppRuleDepsFactory
+        } else {
+            depsFactoryFor(observationOf)
+        }
+        return AppRuleBlocker(depsFactory = deps).apply {
+            if (observationOf != null) {
+                setField(this, "foregroundObservationSource", observationOf(0))
+            }
+            wakeScheduler = FakeWakeScheduler()
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+            evaluationResultObserver = observer
+            setField(this, "service", service)
+            installRecordingBlockOverlay(this) { service.covers += it }
+            setField(this, "servicePackageName", service.packageName)
+            setField(this, "sessionRepository", repository)
+            setField(this, "usageResetRepository", RoomUsageResetRepository(AppDatabase.getInstance(service)))
+            setField(this, "enforcement", AppRuleEnforcement(repository))
+            setField(this, "setupReady", true)
+            setField(this, "launchablePackages", setOf(TARGET_PACKAGE))
+            val coordinator = getField(this, "snapshot") as AppRuleSnapshotCoordinator
+            check(coordinator.accept(snapshot)) { "test snapshot must be valid" }
+        }
     }
 
     private fun snapshotWithGlobalDeny(): AppRuleSnapshot {
@@ -2370,5 +2393,14 @@ class AppRuleBlockerDestroyFaultRedTest {
         const val WAIT_TIMEOUT_MS = 2_000L
         const val TOTAL_DRAIN_BUDGET_MS = 5_000L
         const val SESSION_DURATION_MS = 60_000L
+
+        /** What the blocker's own read returns on a recording service that is not connected. */
+        val UNCONNECTED_ACTIVE = AppRuleBlocker.ActiveWindowSnapshot(packageName = null)
+        val UNCONNECTED_WINDOWS = AppRuleBlocker.ApplicationWindowSnapshot(
+            packages = emptySet(),
+            hasApplicationWindow = false,
+            hasUnknownApplicationWindow = true,
+            providerFailed = false
+        )
     }
 }
