@@ -21,6 +21,7 @@ import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
 import neth.iecal.curbox.domain.apprules.AppRulesEvaluation
 import neth.iecal.curbox.domain.apprules.AppUsageTrackingPolicy
 import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
+import neth.iecal.curbox.domain.apprules.DisplayState
 import neth.iecal.curbox.domain.apprules.ForegroundUsageCheckpoint
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
@@ -38,6 +39,33 @@ import java.util.concurrent.atomic.AtomicReference
 /** Phase 0 RED contracts for callback latency and flush-before-decision ordering. */
 @RunWith(AndroidJUnit4::class)
 class AppRuleBlockerCallbackFlushOrderingRedTest {
+    /**
+     * Until a test sends a window event nothing is visible. That is what the blocker used to read
+     * from [RecordingService]: its windows fail and it has no active root.
+     */
+    @Volatile private var visiblePackage: String? = null
+    private val observation = SnapshotForegroundObservation(
+        activeWindow = { AppRuleBlocker.ActiveWindowSnapshot(packageName = visiblePackage) },
+        applicationWindows = {
+            val visible = visiblePackage
+            if (visible == null) {
+                AppRuleBlocker.ApplicationWindowSnapshot(
+                    packages = emptySet(),
+                    hasApplicationWindow = false,
+                    hasUnknownApplicationWindow = true,
+                    providerFailed = true
+                )
+            } else {
+                AppRuleBlocker.ApplicationWindowSnapshot(
+                    packages = setOf(visible),
+                    hasApplicationWindow = true,
+                    hasUnknownApplicationWindow = false
+                )
+            }
+        },
+        displayState = { DisplayState.UNLOCKED }
+    )
+
     @Test
     fun trackerCallbackFinishesBeforeWorkerOwnershipHandoff() {
         val repository = BlockingTrackerRepository()
@@ -303,6 +331,7 @@ class AppRuleBlockerCallbackFlushOrderingRedTest {
     ): AppRuleBlocker = AppRuleBlocker().apply {
         screenInteractiveProvider = { true }
         keyguardLockedProvider = { false }
+        setField(this, "foregroundObservationSource", observation.source)
         evaluationResultObserver = observer
         setField(this, "service", service)
         setField(this, "sessionRepository", repository)
@@ -352,16 +381,7 @@ class AppRuleBlockerCallbackFlushOrderingRedTest {
         packageName: String,
         afterCallback: () -> Unit
     ) {
-        blocker.applicationWindowSnapshotProvider = {
-            AppRuleBlocker.ApplicationWindowSnapshot(
-                packages = setOf(packageName),
-                hasApplicationWindow = true,
-                hasUnknownApplicationWindow = false
-            )
-        }
-        blocker.activeWindowSnapshotProvider = {
-            AppRuleBlocker.ActiveWindowSnapshot(packageName = packageName)
-        }
+        visiblePackage = packageName
         withWindowEvent(packageName) {
             event ->
             blocker.doAppRuleCheck(event)

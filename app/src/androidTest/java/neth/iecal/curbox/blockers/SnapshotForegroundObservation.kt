@@ -1,0 +1,81 @@
+package neth.iecal.curbox.blockers
+
+import neth.iecal.curbox.domain.apprules.ActiveRootFact
+import neth.iecal.curbox.domain.apprules.AndroidForegroundObservationSource
+import neth.iecal.curbox.domain.apprules.ApplicationWindowsFact
+import neth.iecal.curbox.domain.apprules.DisplayState
+import neth.iecal.curbox.domain.apprules.ForegroundFacts
+import neth.iecal.curbox.domain.apprules.ForegroundObservationSource
+import neth.iecal.curbox.domain.apprules.ForegroundReadState
+import neth.iecal.curbox.domain.apprules.ObservationTrigger
+import neth.iecal.curbox.domain.apprules.SignalFact
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * Feeds a test's scripted window snapshots to [AppRuleBlocker] through the production
+ * observation seam. Inject [source] with `setField(blocker, "foregroundObservationSource", ...)`.
+ *
+ * The facts follow the blocker's old snapshot conversion. The event time rule is not copied: the
+ * production [AndroidForegroundObservationSource] applies it around [source]'s fact provider.
+ * Display state is explicit because a test knows it. The blocker's own screen and keyguard
+ * providers still serve its non observation reads.
+ */
+internal class SnapshotForegroundObservation(
+    private val activeWindow: () -> AppRuleBlocker.ActiveWindowSnapshot,
+    private val applicationWindows: () -> AppRuleBlocker.ApplicationWindowSnapshot,
+    private val displayState: () -> DisplayState
+) {
+    /** Failures the production source caught while reading the scripted snapshots. */
+    val errors = CopyOnWriteArrayList<Throwable>()
+
+    val source: ForegroundObservationSource = AndroidForegroundObservationSource(
+        factProvider = ::facts,
+        errorReporter = { errors += it }
+    )
+
+    private fun facts(trigger: ObservationTrigger): ForegroundFacts {
+        val active = activeWindow()
+        return ForegroundFacts(
+            capturedAtWallMs = trigger.requestedAtWallMs,
+            capturedAtElapsedMs = trigger.requestedAtElapsedMs,
+            signal = SignalFact(
+                kind = trigger.kind,
+                eventPackage = trigger.eventPackage,
+                eventWallMs = trigger.eventPackage?.let { trigger.requestedAtWallMs },
+                eventElapsedMs = trigger.eventPackage?.let { trigger.requestedAtElapsedMs }
+            ),
+            activeRoot = ActiveRootFact(
+                packageName = active.packageName,
+                readState = when {
+                    active.readFailed -> ForegroundReadState.FAILED
+                    active.packageName == null -> ForegroundReadState.EMPTY
+                    else -> ForegroundReadState.AVAILABLE
+                }
+            ),
+            applicationWindows = applicationWindows().toFact(),
+            displayState = displayState()
+        )
+    }
+
+    private fun AppRuleBlocker.ApplicationWindowSnapshot.toFact(): ApplicationWindowsFact =
+        ApplicationWindowsFact(
+            packages = packages,
+            unknownSlotCount = unknownSlotCount,
+            readState = when {
+                providerFailed -> ForegroundReadState.FAILED
+                !hasApplicationWindow -> ForegroundReadState.EMPTY
+                else -> ForegroundReadState.AVAILABLE
+            },
+            freshness = freshness,
+            stalePackages = stalePackages
+        )
+
+    companion object {
+        /** Same mapping as the blocker's display read, minus its screen on latch. */
+        fun displayStateOf(interactive: Boolean, keyguardLocked: Boolean): DisplayState = when {
+            !interactive -> DisplayState.SCREEN_OFF
+            keyguardLocked -> DisplayState.KEYGUARD
+            else -> DisplayState.UNLOCKED
+        }
+    }
+}

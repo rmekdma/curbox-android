@@ -72,16 +72,6 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
                 screenInteractive
             }
             keyguardLockedProvider = { keyguardLocked }
-            applicationWindowSnapshotProvider = {
-                AppRuleBlocker.ApplicationWindowSnapshot(
-                    packages = setOf(TARGET_PACKAGE),
-                    hasApplicationWindow = true,
-                    hasUnknownApplicationWindow = false
-                )
-            }
-            activeWindowSnapshotProvider = {
-                AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
-            }
             evaluationResultObserver = { evaluation ->
                 decisions += DecisionObservation(
                     wallClockMs = clock.wallClockMs,
@@ -92,6 +82,24 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
             }
         }
 
+        val observation = SnapshotForegroundObservation(
+            activeWindow = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
+            applicationWindows = {
+                AppRuleBlocker.ApplicationWindowSnapshot(
+                    packages = setOf(TARGET_PACKAGE),
+                    hasApplicationWindow = true,
+                    hasUnknownApplicationWindow = false
+                )
+            },
+            // Follows the same flags the blocker's providers read, with the same guard.
+            displayState = {
+                check(!rejectDisplayRead) {
+                    "SCREEN_OFF must not depend on a fresh display-state read"
+                }
+                SnapshotForegroundObservation.displayStateOf(screenInteractive, keyguardLocked)
+            }
+        )
+        setField(blocker, "foregroundObservationSource", observation.source)
         setField(blocker, "service", service)
         installRecordingBlockOverlay(blocker) { service.recordCover(it) }
         setField(blocker, "sessionRepository", repository)

@@ -203,6 +203,21 @@ class AppRuleBlockerRestRuleTest {
         private val screens = AtomicInteger()
         @Volatile private var rootPackage = READER
         @Volatile private var interactive = true
+        // The blocker's own screen provider stays for its non observation reads. Display state is
+        // explicit here and follows the same flag, so screenOff() flips both together.
+        private val observation = SnapshotForegroundObservation(
+            activeWindow = { AppRuleBlocker.ActiveWindowSnapshot(rootPackage) },
+            applicationWindows = {
+                AppRuleBlocker.ApplicationWindowSnapshot(
+                    packages = setOf(rootPackage),
+                    hasApplicationWindow = true,
+                    hasUnknownApplicationWindow = false
+                )
+            },
+            displayState = {
+                SnapshotForegroundObservation.displayStateOf(interactive, keyguardLocked = false)
+            }
+        )
 
         private val blocker = AppRuleBlocker(wakeScheduler = clock).apply {
             restCycleStoreProvider = { AtomicRestCycleStore(storageDirectory) }
@@ -210,20 +225,13 @@ class AppRuleBlockerRestRuleTest {
             elapsedRealtimeMsProvider = { clock.currentElapsedRealtimeMs }
             screenInteractiveProvider = { interactive }
             keyguardLockedProvider = { false }
-            activeWindowSnapshotProvider = { AppRuleBlocker.ActiveWindowSnapshot(rootPackage) }
-            applicationWindowSnapshotProvider = {
-                AppRuleBlocker.ApplicationWindowSnapshot(
-                    packages = setOf(rootPackage),
-                    hasApplicationWindow = true,
-                    hasUnknownApplicationWindow = false
-                )
-            }
             decisionOutcomeSinkObserver = { if (it is DecisionOutcome.EnforcementOutcome) processed.incrementAndGet() }
         }
 
         init {
             val repository = EmptySessions()
             service.lastBackPressTimeStamp = 0L
+            setField(blocker, "foregroundObservationSource", observation.source)
             setField(blocker, "service", service)
             // The first denied observation after the screen is gone stands for the guardian screen
             // the Activity would report, so the tests can keep driving its OPENED and CLOSED signals.

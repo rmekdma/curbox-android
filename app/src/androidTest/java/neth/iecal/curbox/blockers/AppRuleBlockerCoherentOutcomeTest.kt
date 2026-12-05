@@ -17,6 +17,7 @@ import neth.iecal.curbox.domain.apprules.AppRuleScope
 import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
 import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
+import neth.iecal.curbox.domain.apprules.DisplayState
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
 import org.junit.Assert.assertEquals
@@ -40,17 +41,19 @@ class AppRuleBlockerCoherentOutcomeTest {
             elapsedRealtimeMsProvider = { SystemClock.elapsedRealtime() }
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
-            activeWindowSnapshotProvider = {
-                AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
-            }
-            applicationWindowSnapshotProvider = {
+        }
+        val observation = SnapshotForegroundObservation(
+            activeWindow = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
+            applicationWindows = {
                 AppRuleBlocker.ApplicationWindowSnapshot(
                     packages = setOf(TARGET_PACKAGE),
                     hasApplicationWindow = true,
                     hasUnknownApplicationWindow = false
                 )
-            }
-        }
+            },
+            displayState = { DisplayState.UNLOCKED }
+        )
+        setField(blocker, "foregroundObservationSource", observation.source)
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
         val overlay = installRecordingBlockOverlay(blocker)
