@@ -853,7 +853,9 @@ class GuardianApprovalActivityLifecycleTest {
                             )
                         )
                 )
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                // sendBroadcast is delivered through system_server, so waitForIdleSync cannot
+                // tell whether the REMAINING result has reached the activity yet.
+                awaitChoiceCount(scenario, expected = 2)
                 scenario.onActivity { activity ->
                     val choices = activity.findViewById<RadioGroup>(R.id.approval_choices)
                     assertEquals(2, choices.childCount)
@@ -2561,6 +2563,27 @@ class GuardianApprovalActivityLifecycleTest {
             SystemClock.sleep(50L)
         } while (SystemClock.uptimeMillis() < deadline)
         throw AssertionError("Timed out waiting for $matcher to be displayed", lastFailure)
+    }
+
+    private fun awaitChoiceCount(
+        scenario: ActivityScenario<GuardianApprovalActivity>,
+        expected: Int,
+        timeoutMs: Long = 5_000L
+    ) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        var lastCount = -1
+        do {
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                lastCount = activity.findViewById<RadioGroup>(R.id.approval_choices).childCount
+            }
+            if (lastCount == expected) return
+            SystemClock.sleep(50L)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError(
+            "Timed out waiting for approval_choices to have $expected children; last childCount=$lastCount"
+        )
     }
 
     private fun awaitDialogViewDismissed(viewId: Int, timeoutMs: Long = 5_000L) {
