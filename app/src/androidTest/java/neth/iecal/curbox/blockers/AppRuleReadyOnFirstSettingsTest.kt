@@ -33,6 +33,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The blocker becomes ready when its first settings are applied, not when setup returns. The
@@ -217,6 +218,30 @@ class AppRuleReadyOnFirstSettingsTest {
         }
     }
 
+    @Test
+    fun refreshBroadcastAppliesAnEssentialSetThatNoLongerHoldsTheApp() {
+        // The app starts as essential, so its rule is ignored. Once the package reader stops
+        // listing it, a refresh broadcast must bring the rule back on the app still on screen.
+        val essential = AtomicReference(setOf(DENIED))
+        Fixture(listOf(GatedInput(deniedSettings())), essential).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            fixture.inputs[0].release()
+            awaitReady(fixture.blocker)
+            awaitQuiescent(fixture.blocker)
+            assertTrue("an essential app was covered", fixture.windows.shown.isEmpty())
+            assertEquals(0, fixture.effects.homeCount.get())
+
+            essential.set(emptySet())
+            fixture.sendRefreshBroadcast()
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+            assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
     /** The first read waits for [release]. [changes] is the change flow the test drives. */
     private class GatedInput(
         private val settings: Settings,
@@ -295,7 +320,10 @@ class AppRuleReadyOnFirstSettingsTest {
     }
 
     /** Each call of setup takes the next input, so a reconnect can have its own. */
-    private class Fixture(val inputs: List<GatedInput>) : AutoCloseable {
+    private class Fixture(
+        val inputs: List<GatedInput>,
+        private val essential: AtomicReference<Set<String>> = AtomicReference(emptySet())
+    ) : AutoCloseable {
         private val instrumentation = InstrumentationRegistry.getInstrumentation()
         private val service = RecordingService().also {
             it.attach(instrumentation.targetContext)
@@ -323,7 +351,7 @@ class AppRuleReadyOnFirstSettingsTest {
                         sessionRepository = SpentSessions(now),
                         packageScopeReader = AppRulePackageScopeReader(
                             launchableReader = { setOf(DENIED, ALLOWED) },
-                            essentialReader = { emptySet() }
+                            essentialReader = { essential.get() }
                         ),
                         foregroundObservationSource = source,
                         effects = effects,
@@ -339,6 +367,14 @@ class AppRuleReadyOnFirstSettingsTest {
             instrumentation.runOnMainSync {
                 blocker.setup(service, onReady = { readyCount.incrementAndGet() })
             }
+        }
+
+        fun sendRefreshBroadcast() {
+            val context = instrumentation.targetContext
+            context.sendBroadcast(
+                android.content.Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)
+                    .setPackage(context.packageName)
+            )
         }
 
         fun destroy() = instrumentation.runOnMainSync { blocker.onDestroy() }

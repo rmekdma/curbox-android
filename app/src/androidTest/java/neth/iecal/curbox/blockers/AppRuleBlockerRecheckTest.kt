@@ -516,40 +516,6 @@ class AppRuleBlockerRecheckTest {
     }
 
     @Test
-    fun packageChangeBroadcastPublishesTheNewLauncherListing() {
-        val service = RecordingService().also { it.attach(InstrumentationContext.context) }
-        service.lastBackPressTimeStamp = 0L
-        val blocker = AppRuleBlocker()
-        val repository = EmptySessionRepository()
-        val installedPackages = java.util.concurrent.atomic.AtomicReference(setOf(OTHER_PACKAGE))
-        val packageReader = AppRulePackageScopeReader(
-            launchableReader = { installedPackages.get() },
-            essentialReader = { emptySet() }
-        )
-        setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
-        setField(blocker, "sessionRepository", repository)
-        setField(blocker, "enforcement", AppRuleEnforcement(repository))
-        setField(blocker, "setupReady", true)
-        setField(blocker, "packageScopeReader", packageReader)
-        invokePrivate(blocker, "refreshPackageScope")
-
-        // The user installs an app after the service started.
-        installedPackages.set(setOf(OTHER_PACKAGE, PACKAGE))
-        val receiver = getField(blocker, "packageReceiver") as android.content.BroadcastReceiver
-        receiver.onReceive(service, Intent(Intent.ACTION_PACKAGE_ADDED))
-
-        assertTrue(
-            "an all-apps scope must include an app installed after the service started",
-            awaitCondition {
-                @Suppress("UNCHECKED_CAST")
-                (getField(blocker, "launchablePackages") as Set<String>).contains(PACKAGE)
-            }
-        )
-        blocker.onDestroy()
-    }
-
-    @Test
     fun scheduledRecheckReevaluatesGlobalDenialAfterTargetUsageAndGuardianExtra() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
