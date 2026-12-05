@@ -34,7 +34,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -2182,7 +2181,7 @@ class AppRuleBlocker(
                             runtimeRevision = reservation.runtimeRevision,
                             connectionGeneration = connectionGeneration
                         )
-                        val settings = service.dataStoreManager.settings.first()
+                        val settings = settingsInput.readCurrent()
                         if (!isReadyForChecks(connectionGeneration)) return@withLock
                         postToOwner("refresh broadcast") {
                             applyAndSubmitRuntimePublication(
@@ -3077,7 +3076,7 @@ class AppRuleBlocker(
     ) {
         val connectionGeneration = checkIdentity.lifecycleGeneration.value
         if (!isReadyForChecks(connectionGeneration)) return
-        val settings = service.dataStoreManager.settings.first()
+        val settings = settingsInput.readCurrent()
         val reservation = sourceOrderSequencer.reserveRuntimePublication()
         refreshMutex.withLock {
             postToOwner("guardian runtime refresh") {
@@ -3319,7 +3318,7 @@ class AppRuleBlocker(
             }
             return
         }
-        val latestSettings = service.dataStoreManager.settings.first()
+        val latestSettings = settingsInput.readCurrent()
         val runtimeMatches = runtimeMatchesSettings(outcome, latestSettings)
         val outcomeStillCurrent = isCurrentGuardianApprovalOutcome(outcome, workerInstanceToken)
         if (!runtimeMatches || !outcomeStillCurrent) {

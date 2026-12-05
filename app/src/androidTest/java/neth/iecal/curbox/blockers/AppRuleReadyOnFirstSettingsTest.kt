@@ -238,6 +238,8 @@ class AppRuleReadyOnFirstSettingsTest {
             }
         }
 
+        override suspend fun readCurrent(): Settings = settings
+
         fun release() = released.countDown()
 
         fun awaitReturned() =

@@ -28,6 +28,9 @@ interface AppRuleSettingsInput {
     /** The settings [AppRuleBlocker.setup] needs before it can enforce. May suspend on IO. */
     suspend fun readInitial(): Settings
 
+    /** The latest settings, for a check that must not act on a stale snapshot. May suspend on IO. */
+    suspend fun readCurrent(): Settings
+
     /** Every later settings change. */
     val updates: Flow<Settings>
 }
@@ -39,6 +42,8 @@ class DataStoreAppRuleSettingsInput(
         dataStoreManager.compactAppRuleOverrides()
         return dataStoreManager.settings.first()
     }
+
+    override suspend fun readCurrent(): Settings = dataStoreManager.settings.first()
 
     override val updates: Flow<Settings> get() = dataStoreManager.settings
 }

@@ -5,6 +5,8 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.data.models.AppRule
@@ -12,6 +14,7 @@ import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.ForegroundSession
+import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.ActiveRootFact
 import neth.iecal.curbox.domain.apprules.AppRuleEffects
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
@@ -63,6 +66,39 @@ class AppRuleEnforcementThroughPortsTest {
         }
     }
 
+    @Test
+    fun settingsChangeThatDeniesTheFrontAppCoversItAndSendsHomeOnce() {
+        val input = ChangingSettings(Settings())
+        Fixture(input).use { fixture ->
+            fixture.bringToFront(DENIED)
+            awaitQuiescent(fixture.blocker)
+            assertTrue("no rule yet, so nothing is covered", fixture.windows.shown.isEmpty())
+            assertEquals(0, fixture.effects.homeCount.get())
+
+            input.change(Settings(appRuleSnapshot = deniedAppRule()))
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+            assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
+    /** Settings the test drives. Nothing here touches the DataStore. */
+    private class ChangingSettings(initial: Settings) : AppRuleSettingsInput {
+        private val current = MutableStateFlow(initial)
+
+        override suspend fun readInitial(): Settings = current.value
+
+        override suspend fun readCurrent(): Settings = current.value
+
+        override val updates: Flow<Settings> get() = current
+
+        fun change(settings: Settings) {
+            current.value = settings
+        }
+    }
+
     private class RecordingEffects : AppRuleEffects {
         val homeCount = AtomicInteger()
         val started = CopyOnWriteArrayList<Intent>()
@@ -102,7 +138,8 @@ class AppRuleEnforcementThroughPortsTest {
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
     }
 
-    private class Fixture : AutoCloseable {
+    /** With [fakeSettings] the blocker reads no DataStore and the rule is not written to it. */
+    private class Fixture(private val fakeSettings: AppRuleSettingsInput? = null) : AutoCloseable {
         private val instrumentation = InstrumentationRegistry.getInstrumentation()
         private val service = RecordingService().also {
             it.attach(instrumentation.targetContext)
@@ -119,9 +156,11 @@ class AppRuleEnforcementThroughPortsTest {
         val blocker: AppRuleBlocker
 
         init {
-            runBlocking {
-                check(service.dataStoreManager.updateAppRuleSnapshot(deniedAppRule())) {
-                    "could not store the rule"
+            if (fakeSettings == null) {
+                runBlocking {
+                    check(service.dataStoreManager.updateAppRuleSnapshot(deniedAppRule())) {
+                        "could not store the rule"
+                    }
                 }
             }
             val now = System.currentTimeMillis()
@@ -132,6 +171,7 @@ class AppRuleEnforcementThroughPortsTest {
             blocker = AppRuleBlocker(
                 depsFactory = { host, context ->
                     DefaultAppRuleDepsFactory.create(host, context).copy(
+                        settingsInput = fakeSettings ?: DataStoreAppRuleSettingsInput(host.dataStoreManager),
                         sessionRepository = SpentSessions(now),
                         packageScopeReader = AppRulePackageScopeReader(
                             launchableReader = { setOf(DENIED, ALLOWED) },
@@ -175,8 +215,10 @@ class AppRuleEnforcementThroughPortsTest {
             try {
                 instrumentation.runOnMainSync { blocker.onDestroy() }
             } finally {
-                runCatching {
-                    runBlocking { service.dataStoreManager.updateAppRuleSnapshot(originalSnapshot) }
+                if (fakeSettings == null) {
+                    runCatching {
+                        runBlocking { service.dataStoreManager.updateAppRuleSnapshot(originalSnapshot) }
+                    }
                 }
             }
         }
