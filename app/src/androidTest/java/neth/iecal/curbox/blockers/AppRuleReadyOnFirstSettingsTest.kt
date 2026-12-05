@@ -228,6 +228,8 @@ class AppRuleReadyOnFirstSettingsTest {
             fixture.setup()
             fixture.inputs[0].release()
             awaitReady(fixture.blocker)
+            // The service registers receivers in a separate step once setup is ready.
+            fixture.setupReceivers()
             awaitQuiescent(fixture.blocker)
             assertTrue("an essential app was covered", fixture.windows.shown.isEmpty())
             assertEquals(0, fixture.effects.homeCount.get())
@@ -368,6 +370,8 @@ class AppRuleReadyOnFirstSettingsTest {
                 blocker.setup(service, onReady = { readyCount.incrementAndGet() })
             }
         }
+
+        fun setupReceivers() = instrumentation.runOnMainSync { blocker.setupReceivers() }
 
         fun sendRefreshBroadcast() {
             val context = instrumentation.targetContext
