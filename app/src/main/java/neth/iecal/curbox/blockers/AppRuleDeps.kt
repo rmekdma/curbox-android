@@ -2,6 +2,8 @@ package neth.iecal.curbox.blockers
 
 import android.content.Intent
 import android.graphics.Rect
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import neth.iecal.curbox.CrashLogger
@@ -22,6 +24,7 @@ import neth.iecal.curbox.domain.apprules.UsageResetRepository
 import neth.iecal.curbox.ui.overlay.BlockOverlayWindowManager
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.DataStoreManager
+import java.io.IOException
 
 /** Where [AppRuleBlocker] reads settings from. Production reads the multi process DataStore. */
 interface AppRuleSettingsInput {
@@ -47,6 +50,50 @@ class DataStoreAppRuleSettingsInput(
 
     override val updates: Flow<Settings> get() = dataStoreManager.settings
 }
+
+/**
+ * Collects [AppRuleSettingsInput.updates] until cancelled. A read failure ([IOException], which
+ * includes the plugin migration failure) is retried after a backoff that doubles from
+ * [baseDelayMs] up to [ceilingDelayMs]. A delivered value resets the backoff.
+ *
+ * [onFailure] gets a read failure only when it differs from the previous one, so a store that
+ * stays broken is logged once, not on every retry. Cancellation is rethrown. Any other exception
+ * ends the collection and reaches the caller.
+ */
+internal suspend fun collectSettingsWithRetry(
+    input: AppRuleSettingsInput,
+    baseDelayMs: Long,
+    ceilingDelayMs: Long,
+    onFailure: (Throwable) -> Unit,
+    pause: suspend (Long) -> Unit = { delay(it) },
+    onSettings: suspend (Settings) -> Unit
+) {
+    var consecutiveFailures = 0
+    var lastLogged: Pair<Class<*>, String?>? = null
+    while (true) {
+        try {
+            input.updates.collect { settings ->
+                consecutiveFailures = 0
+                lastLogged = null
+                onSettings(settings)
+            }
+            return
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            val kind = error.javaClass to error.message
+            if (kind != lastLogged) {
+                lastLogged = kind
+                onFailure(error)
+            }
+            val shift = consecutiveFailures.coerceAtMost(MAX_BACKOFF_SHIFT)
+            consecutiveFailures++
+            pause(minOf(ceilingDelayMs, baseDelayMs shl shift))
+        }
+    }
+}
+
+private const val MAX_BACKOFF_SHIFT = 20
 
 /** What a factory needs from the blocker, which owns the clocks and the error log. */
 class AppRuleDepsContext(

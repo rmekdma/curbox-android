@@ -5,6 +5,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleScope
@@ -29,6 +31,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -130,6 +133,43 @@ class AppRuleReadyOnFirstSettingsTest {
             assertEquals(1, fixture.readyCount.get())
             assertEquals(listOf(DENIED), fixture.windows.shown.toList())
             assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
+    @Test
+    fun collectorRecoversFromAReadFailureAndBecomesReady() {
+        // The initial read fails too, so readiness can only come from the retried collector.
+        val input = GatedInput(deniedSettings(), collectFailures = 1)
+        Fixture(listOf(input)).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            input.awaitCollected(2)
+            input.awaitSubscribed()
+            assertFalse("ready without any settings", fixture.blocker.isReady)
+
+            input.changes.tryEmit(deniedSettings())
+            awaitReady(fixture.blocker)
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(1, fixture.readyCount.get())
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+        }
+    }
+
+    @Test
+    fun destroyWhileRetryingStopsTheRetry() {
+        val input = GatedInput(deniedSettings(), collectFailures = Int.MAX_VALUE)
+        Fixture(listOf(input)).use { fixture ->
+            fixture.setup()
+            input.awaitCollected(2) // the retry loop is live before destroy
+
+            fixture.destroy()
+            val attempts = input.collectCount()
+            Thread.sleep(SECOND_RETRY_WAIT_MS) // longer than the next backoff delay
+
+            assertEquals("the collector kept retrying after destroy", attempts, input.collectCount())
+            assertFalse(fixture.blocker.isReady)
         }
     }
 
@@ -244,18 +284,33 @@ class AppRuleReadyOnFirstSettingsTest {
         }
     }
 
-    /** The first read waits for [release]. [changes] is the change flow the test drives. */
+    /**
+     * The first read waits for [release]. [changes] is the change flow the test drives. With
+     * [collectFailures] above zero the initial read fails at once, and the first [collectFailures]
+     * collections of [changes] fail with an IOException before they subscribe.
+     */
     private class GatedInput(
         private val settings: Settings,
-        private val failure: Exception? = null
+        private val failure: Exception? = null,
+        private val collectFailures: Int = 0
     ) : AppRuleSettingsInput {
         private val released = CountDownLatch(1)
         private val returned = CountDownLatch(1)
+        private val collects = AtomicInteger()
         val changes = MutableSharedFlow<Settings>(extraBufferCapacity = 8)
 
-        override val updates: Flow<Settings> get() = changes
+        override val updates: Flow<Settings> =
+            if (collectFailures == 0) {
+                changes
+            } else {
+                flow {
+                    if (collects.incrementAndGet() <= collectFailures) throw IOException("store unreadable")
+                    emitAll(changes)
+                }
+            }
 
         override suspend fun readInitial(): Settings {
+            if (collectFailures > 0) throw IOException("store unreadable")
             try {
                 check(released.await(WAIT_MS, TimeUnit.MILLISECONDS)) { "the read was never released" }
                 failure?.let { throw it }
@@ -268,6 +323,16 @@ class AppRuleReadyOnFirstSettingsTest {
         override suspend fun readCurrent(): Settings = settings
 
         fun release() = released.countDown()
+
+        fun collectCount(): Int = collects.get()
+
+        fun awaitCollected(count: Int) {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+            while (collectCount() < count) {
+                check(System.nanoTime() < deadline) { "the flow was never collected" }
+                Thread.sleep(5L)
+            }
+        }
 
         fun awaitReturned() =
             check(returned.await(WAIT_MS, TimeUnit.MILLISECONDS)) { "the read did not return" }
@@ -415,6 +480,7 @@ class AppRuleReadyOnFirstSettingsTest {
         const val GROUP = "denied-group"
         const val WAIT_MS = 10_000L
         const val LATE_POST_MS = 300L
+        const val SECOND_RETRY_WAIT_MS = 2_500L
 
         fun deniedSettings() = Settings(
             appRuleSnapshot = AppRuleSnapshot(

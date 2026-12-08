@@ -205,6 +205,8 @@ class AppRuleBlocker(
         private const val MILLIS_PER_MINUTE = 60_000L
         internal const val OWNER_VIOLATION_TAG = "AppRuleOwner"
         private const val MAX_VISIBILITY_RETRIES = 3
+        private const val SETTINGS_RETRY_BASE_DELAY_MS = 1_000L
+        private const val SETTINGS_RETRY_CEILING_DELAY_MS = 30_000L
         private const val MAX_SCHEDULER_POST_ATTEMPTS = 3
         private const val VISIBILITY_RETRY_DELAY_MS = 250L
         private const val UNKNOWN_VISIBILITY_RECOVERY_DELAY_MS = 20_000L
@@ -790,8 +792,13 @@ class AppRuleBlocker(
         awaitingSettingsGeneration = connectionGeneration
         settingsJob = scope.launch {
             try {
-                settingsInput.updates.collect { settings ->
-                    if (!acceptsSettings(connectionGeneration)) return@collect
+                collectSettingsWithRetry(
+                    input = settingsInput,
+                    baseDelayMs = SETTINGS_RETRY_BASE_DELAY_MS,
+                    ceilingDelayMs = SETTINGS_RETRY_CEILING_DELAY_MS,
+                    onFailure = ::logNonFatal
+                ) { settings ->
+                    if (!acceptsSettings(connectionGeneration)) return@collectSettingsWithRetry
                     // Allocate ordering at the source observation, before this emission can
                     // wait for the shared publication path. A value seen before ready has no
                     // place in that order yet; the main task reserves one if it needs it.
