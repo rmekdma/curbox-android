@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.utils.AppLog
 import neth.iecal.curbox.utils.DataStoreManager
 import java.io.File
 
@@ -43,7 +44,7 @@ class TestSettingsPatchReceiver : BroadcastReceiver() {
                 DataStoreManager.getSettingsDataStore(appContext, gson).updateData { current ->
                     TestSettingsPatch.apply(gson, current, patchJson)
                 }
-                Log.i(TAG, "applied patch")
+                AppLog.i(TAG, "applied patch")
                 pending.resultCode = Activity.RESULT_OK
             } catch (e: CancellationException) {
                 throw e
