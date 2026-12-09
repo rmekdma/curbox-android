@@ -812,13 +812,9 @@ class AppRuleBlocker(
                             if (applyFirstSettings(connectionGeneration, settings, onReady)) {
                                 return@postToOwner
                             }
-                            // Reserved on the owner, not on IO, so identity and revision follow apply order.
-                            val published = sourceOrderSequencer.reserveRuntimePublication()
                             val accepted = applyAndSubmitRuntimePublication(
                                 connectionGeneration = connectionGeneration,
-                                settings = settings,
-                                sourceOrderIdentity = published.sourceOrderIdentity,
-                                runtimeRevision = published.runtimeRevision
+                                settings = settings
                             )
                             if (!isReadyForChecks(connectionGeneration)) return@postToOwner
                             if (accepted) {
@@ -1203,13 +1199,19 @@ class AppRuleBlocker(
             usageTrackingDecision = usageTrackingDecision
         )
 
+    /**
+     * Main thread. The one place a runtime publication gets its source order identity and
+     * revision, in the same task that applies [settings], so both follow apply order. False when
+     * the connection is not ready or ended, and then nothing is published.
+     */
     private fun applyAndSubmitRuntimePublication(
         connectionGeneration: Long,
-        settings: Settings,
-        sourceOrderIdentity: SourceOrderIdentity,
-        runtimeRevision: RuntimeRevision
+        settings: Settings
     ): Boolean {
+        checkOwner("applyAndSubmitRuntimePublication")
         if (!isReadyForChecks(connectionGeneration)) return false
+        val sourceOrderIdentity = sourceOrderSequencer.nextSourceOrderIdentity()
+        val runtimeRevision = RuntimeRevision(latestRuntimeRevision.value + 1L)
         applySettingsSnapshot(
             settings = settings,
             runtimeRevision = runtimeRevision,
@@ -1258,28 +1260,9 @@ class AppRuleBlocker(
         checkOwner("publishTriggerPublication")
         if (!isReadyForChecks(connectionGeneration)) return false
         val settings = appliedSettings ?: return false
-        val published = sourceOrderSequencer.reserveRuntimePublication()
         return applyAndSubmitRuntimePublication(
             connectionGeneration = connectionGeneration,
-            settings = settings,
-            sourceOrderIdentity = published.sourceOrderIdentity,
-            runtimeRevision = published.runtimeRevision
-        )
-    }
-
-    /**
-     * Compatibility path for the existing private scheduler test seam. Production refresh paths
-     * allocate both identities before entering their serialized publication section below.
-     */
-    private fun submitRuntimePublication(connectionGeneration: Long) {
-        val reservation = sourceOrderSequencer.reserveRuntimePublication()
-        synchronized(runtimeLock) {
-            latestRuntimeRevision = reservation.runtimeRevision
-        }
-        submitRuntimePublication(
-            connectionGeneration = connectionGeneration,
-            sourceOrderIdentity = reservation.sourceOrderIdentity,
-            runtimeRevision = reservation.runtimeRevision
+            settings = settings
         )
     }
 
@@ -3949,9 +3932,7 @@ class AppRuleBlocker(
             if (connectionGeneration != null &&
                 lifecycleGeneration.get() != connectionGeneration
             ) return@synchronized false
-            if (runtimeRevision != null &&
-                runtimeRevision.value <= latestRuntimeRevision.value
-            ) return@synchronized false
+            // The owner takes latest + 1 in this same task, so no older revision can arrive here.
             runtimeRevision?.let { latestRuntimeRevision = it }
             val previousSnapshot = snapshot.snapshot()
             val nextSnapshot = candidate ?: previousSnapshot

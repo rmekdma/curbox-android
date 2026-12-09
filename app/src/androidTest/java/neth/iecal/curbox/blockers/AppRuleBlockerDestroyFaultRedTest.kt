@@ -164,7 +164,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             installRecordingBlockOverlay(blocker) { service.covers += it }
             setField(blocker, "launchablePackages", setOf(TARGET_PACKAGE))
             val generation = (getField(blocker, "lifecycleGeneration") as AtomicLong).get()
-            invokePrivate(blocker, "submitRuntimePublication", generation)
+            publishInstalledRuntime(blocker, generation)
         }
 
         try {
@@ -354,7 +354,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
         }
         setField(blocker, "sourceOrderSequencer",
-            AtomicConnectionScopedSourceOrderSequencer(initialSourceOrder = 100L, initialRuntimeRevision = 100L))
+            AtomicConnectionScopedSourceOrderSequencer(initialSourceOrder = 100L))
         val refreshMutex = getField(blocker, "refreshMutex") as Mutex
         val scope = getField(blocker, "scope") as CoroutineScope
         val parentJob = checkNotNull(scope.coroutineContext[Job])
@@ -428,7 +428,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(!oldWorker.drainSnapshot().hasWork) { "old decision worker did not finish" }
             check(awaitAtomicZero(getField(blocker, "inFlightCallbacks") as AtomicInteger))
 
-            check(refreshHandoffs.none { it > 100L }) { "old refresh handed off a new revision" }
+            check(refreshHandoffs.isEmpty()) { "old refresh handed off a new revision" }
             check(postedCallbacks.get() == postCountBeforeDestroy) { "old work posted a new visible check" }
             check(evaluations.isEmpty()) {
                 "evaluator side effect occurred after destroy: ${evaluations.size}"
@@ -1449,7 +1449,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         setField(blocker, "packageScopeReader", reader)
         setField(
             blocker, "sourceOrderSequencer",
-            AtomicConnectionScopedSourceOrderSequencer(initialSourceOrder = 100L, initialRuntimeRevision = 100L)
+            AtomicConnectionScopedSourceOrderSequencer(initialSourceOrder = 100L)
         )
         val receiver = getField(blocker, "refreshReceiver") as BroadcastReceiver
         val scope = getField(blocker, "scope") as CoroutineScope
@@ -1498,7 +1498,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(newCoordinator.snapshot() == snapshotBeforeRelease) {
                 "an old refresh replaced the new settings snapshot"
             }
-            check(handoffRevisions.none { it > 100L }) { "an old refresh published its runtime revision" }
+            check(handoffRevisions.isEmpty()) { "an old refresh published its runtime revision" }
             check(postedChecks.isEmpty()) { "an old refresh posted a visible reconciliation" }
 
             installRecordingBlockOverlay(blocker) { service.covers += it }
@@ -1510,7 +1510,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
             check(coordinator.accept(snapshotWithGlobalDeny()))
             val generation = (getField(blocker, "lifecycleGeneration") as AtomicLong).get()
-            invokePrivate(blocker, "submitRuntimePublication", generation)
+            publishInstalledRuntime(blocker, generation)
             sendWindowEvent(blocker, TARGET_PACKAGE)
             check(freshEvaluation.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "the reconnected generation did not process a new event"

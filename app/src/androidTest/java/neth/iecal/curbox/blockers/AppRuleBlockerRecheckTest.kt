@@ -620,7 +620,7 @@ class AppRuleBlockerRecheckTest {
         }
         coordinator.accept(snapshotWithFutureGlobalDeny)
         setField(blocker, "lifecycleGeneration", java.util.concurrent.atomic.AtomicLong(1L))
-        invokePrivate(blocker, "submitRuntimePublication", 0L)
+        publishInstalledRuntime(blocker, 0L)
         val publishedRuntimeRevision = RuntimeRevision(
             (getField(blocker, "latestRuntimeRevision") as Number).toLong()
         )

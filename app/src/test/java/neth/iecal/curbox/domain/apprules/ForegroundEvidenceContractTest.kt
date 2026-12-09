@@ -10,33 +10,26 @@ import java.util.concurrent.TimeUnit
 
 class ForegroundEvidenceContractTest {
     @Test
-    fun runtimePublicationReservationKeepsPairsTogetherAcrossConcurrentObservations() {
+    fun concurrentObservationsGetDistinctConsecutiveSourceOrderIdentities() {
         val sequencer = AtomicConnectionScopedSourceOrderSequencer()
         val observationBarrier = CyclicBarrier(2)
         val executor = Executors.newFixedThreadPool(2)
         try {
             val first = executor.submit(Callable {
                 observationBarrier.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                sequencer.reserveRuntimePublication()
+                sequencer.nextSourceOrderIdentity()
             })
             val second = executor.submit(Callable {
                 observationBarrier.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                sequencer.reserveRuntimePublication()
+                sequencer.nextSourceOrderIdentity()
             })
 
-            val reservations = listOf(
+            val identities = listOf(
                 first.get(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS),
                 second.get(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            ).sortedBy { it.sourceOrderIdentity.value }
+            ).sortedBy { it.value }
 
-            assertEquals(
-                listOf(SourceOrderIdentity(1L), SourceOrderIdentity(2L)),
-                reservations.map { it.sourceOrderIdentity }
-            )
-            assertEquals(
-                listOf(RuntimeRevision(1L), RuntimeRevision(2L)),
-                reservations.map { it.runtimeRevision }
-            )
+            assertEquals(listOf(SourceOrderIdentity(1L), SourceOrderIdentity(2L)), identities)
         } finally {
             executor.shutdownNow()
         }

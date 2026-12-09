@@ -59,44 +59,29 @@ data class ObservationTrigger(
 }
 
 /**
- * The one allocator for source-order and runtime-publication domains.
- *
- * Non-publication observations use [nextSourceOrderIdentity]. Settings and refresh publications
- * use [reserveRuntimePublication], which reserves both values as one atomic pair.
+ * The allocator for source order identities, for every observation and publication. Runtime
+ * revisions are not allocated here: the owner takes the next one in the task that applies a
+ * publication.
  */
 interface ConnectionScopedSourceOrderSequencer {
     /** Reserves the identity for a non-publication source observation. */
     fun nextSourceOrderIdentity(): SourceOrderIdentity
-
-    /** Atomically reserves the source identity and revision for one runtime publication. */
-    fun reserveRuntimePublication(): SourceOrderReservation
 }
 
 /** Simple production-capable connection-scoped allocator. */
 class AtomicConnectionScopedSourceOrderSequencer(
-    initialSourceOrder: Long = 0L,
-    initialRuntimeRevision: Long = 0L
+    initialSourceOrder: Long = 0L
 ) : ConnectionScopedSourceOrderSequencer {
     private val sourceOrder = java.util.concurrent.atomic.AtomicLong(initialSourceOrder)
-    private val runtimeRevision = java.util.concurrent.atomic.AtomicLong(initialRuntimeRevision)
     private val allocationLock = Any()
 
     init {
         require(initialSourceOrder >= 0L) { "source order identity must not be negative" }
-        require(initialRuntimeRevision >= 0L) { "runtime revision must not be negative" }
     }
 
     override fun nextSourceOrderIdentity(): SourceOrderIdentity = synchronized(allocationLock) {
         SourceOrderIdentity(sourceOrder.incrementAndGet())
     }
-
-    override fun reserveRuntimePublication(): SourceOrderReservation =
-        synchronized(allocationLock) {
-            SourceOrderReservation(
-                sourceOrderIdentity = SourceOrderIdentity(sourceOrder.incrementAndGet()),
-                runtimeRevision = RuntimeRevision(runtimeRevision.incrementAndGet())
-            )
-        }
 }
 
 /** Raw read state. The evidence module decides what each state means. */
