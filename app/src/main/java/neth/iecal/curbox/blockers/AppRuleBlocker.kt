@@ -2493,6 +2493,7 @@ class AppRuleBlocker(
     }
 
     private fun startPluginSettlement() {
+        checkOwner("startPluginSettlement")
         pluginSettlementWake.trySend(Unit)
         synchronized(runtimeLock) {
             if (pluginSettlementJob?.isActive == true) return
@@ -3544,6 +3545,7 @@ class AppRuleBlocker(
         identity: GuardianApprovalCoordinator.CheckIdentity,
         confirmationState: neth.iecal.curbox.domain.apprules.GuardianApprovalConfirmationState? = null
     ) {
+        checkOwner("failGuardianCheckIfCurrent")
         val failed = synchronized(runtimeLock) {
             val completed = guardianApprovalCoordinator.completeConfirmation(identity)
             if (completed) {
@@ -3868,18 +3870,21 @@ class AppRuleBlocker(
         essential: Set<String>,
         runtimeRevision: RuntimeRevision?,
         connectionGeneration: Long?
-    ): Boolean = synchronized(runtimeLock) {
-        if (connectionGeneration != null && lifecycleGeneration.get() != connectionGeneration) {
-            return false
+    ): Boolean {
+        checkOwner("writePackageScope")
+        return synchronized(runtimeLock) {
+            if (connectionGeneration != null && lifecycleGeneration.get() != connectionGeneration) {
+                return false
+            }
+            if (runtimeRevision != null && runtimeRevision.value <= latestRuntimeRevision.value) {
+                return false
+            }
+            val changed = (launchable != null && launchable != launchablePackages) ||
+                essential != essentialPackages
+            if (launchable != null) launchablePackages = launchable
+            essentialPackages = essential
+            changed
         }
-        if (runtimeRevision != null && runtimeRevision.value <= latestRuntimeRevision.value) {
-            return false
-        }
-        val changed = (launchable != null && launchable != launchablePackages) ||
-            essential != essentialPackages
-        if (launchable != null) launchablePackages = launchable
-        essentialPackages = essential
-        changed
     }
 
     private fun readEssentialPackagesForEvaluation(
