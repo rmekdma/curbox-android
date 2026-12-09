@@ -248,6 +248,7 @@ function Complete-DeviceTest(
         $hasSettingsBackup = ($script:DeviceTestSettingsBackupPath -eq $resolvedBackupPath)
     }
 
+    $settingsRestoreError = $null
     if ($hasSettingsBackup) {
         try {
             Clear-TestAppRules -PackageName $PackageName | Out-Null
@@ -259,7 +260,9 @@ function Complete-DeviceTest(
             Start-Sleep -Milliseconds 500
             Restore-DeviceSettings -BackupPath $BackupPath -PackageName $PackageName | Out-Null
         } catch {
-            Write-Host "[WARN] Could not restore settings backup: $($_.Exception.Message)" -ForegroundColor Yellow
+            # Remembered and thrown after the remaining cleanup, so the script fails instead of leaving stale live settings unnoticed.
+            $settingsRestoreError = $_.Exception.Message
+            Write-Host "[WARN] Could not restore settings backup: $settingsRestoreError" -ForegroundColor Yellow
         }
     } else {
         Write-Host "[WARN] No current-run settings backup exists; skipped test override cleanup to preserve current grants and skips." -ForegroundColor Yellow
@@ -285,6 +288,9 @@ function Complete-DeviceTest(
         Invoke-TestDeviceShell -Command "input keyevent 3"
     } catch {
         Write-Host "[WARN] Could not return the device to Home: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    if ($settingsRestoreError) {
+        throw "Settings restore failed: $settingsRestoreError"
     }
 }
 
@@ -346,10 +352,46 @@ function Backup-DeviceSettings([string]$DestinationPath, [string]$PackageName = 
     return $rawSettings
 }
 
+# Debug-only seam (TestSettingsPatchReceiver). DataStore only bumps its multi-process version
+# inside its own writes, so a cp of settings.json is invisible to live processes. The receiver
+# applies top-level Settings fields through the app's DataStore, which makes every process re-read.
+# A stopped package suppresses the broadcast and reports result=0, so anything but -1 throws.
+function Set-DeviceSettingsFields(
+    [Parameter(ParameterSetName = 'Fields', Mandatory = $true)]$Fields,
+    [Parameter(ParameterSetName = 'Json', Mandatory = $true)][string]$Json,
+    [string]$PackageName = "neth.iecal.curbox.debug"
+) {
+    if ($PSCmdlet.ParameterSetName -eq 'Fields') {
+        $Json = ConvertTo-Json -InputObject $Fields -Depth 25 -Compress
+    }
+    Push-TempStringToDevice -Content $Json -RemotePath "/data/local/tmp/test_settings_patch.json" | Out-Null
+    Invoke-TestDeviceShell -Command "run-as $PackageName cp /data/local/tmp/test_settings_patch.json files/test_settings_patch.json"
+    Invoke-TestDeviceShell -Command "rm -f /data/local/tmp/test_settings_patch.json"
+    $output = Get-TestDeviceShellOutput -Command "am broadcast -a neth.iecal.curbox.debug.action.APPLY_TEST_SETTINGS_PATCH -p $PackageName"
+    if ($output -notmatch 'Broadcast completed: result=(-?\d+)') {
+        throw "Settings patch broadcast gave no result: $output"
+    }
+    if ([int]$Matches[1] -ne -1) {
+        throw "Settings patch was not applied (result=$($Matches[1])): $output"
+    }
+}
+
 function Restore-DeviceSettings([string]$BackupPath, [string]$PackageName = "neth.iecal.curbox.debug") {
     if (-not (Test-Path $BackupPath)) {
         Write-Error "Backup file not found at: $BackupPath"
         return $false
+    }
+    # Patch first so live processes reload the baseline; the cp below still runs so the file bytes equal the backup.
+    $patchError = $null
+    try {
+        # A stopped package (after force-stop) drops every broadcast, so the patch receiver never runs.
+        if ((Get-TestDeviceShellOutput -Command "dumpsys package $PackageName") -match 'User 0:[^\r\n]*stopped=true') {
+            Start-TestApp -PackageName $PackageName -ActivityName "neth.iecal.curbox.ui.activity.FragmentActivity"
+            Invoke-TestDeviceShell -Command "input keyevent 3"
+        }
+        Set-DeviceSettingsFields -Json ([System.IO.File]::ReadAllText($BackupPath)) -PackageName $PackageName
+    } catch {
+        $patchError = $_.Exception.Message
     }
     Push-TestDeviceFile -LocalPath $BackupPath -RemotePath "/data/local/tmp/settings_backup.json"
     Invoke-TestDeviceShell -Command "run-as $PackageName cp /data/local/tmp/settings_backup.json files/datastore/settings.json"
@@ -357,22 +399,15 @@ function Restore-DeviceSettings([string]$BackupPath, [string]$PackageName = "net
     Invoke-TestDeviceShell -Command "rm -f /data/local/tmp/settings_backup.json"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
+    if ($patchError) {
+        throw "Live settings restore through the patch seam failed (backup file was still restored): $patchError"
+    }
     return $true
 }
 
 function Set-DeviceAppRuleSnapshot($AppRuleSnapshot, [string]$PackageName = "neth.iecal.curbox.debug") {
-    $settingsObj = Get-DeviceSettings -PackageName $PackageName -AsObject
-    if (-not $settingsObj) {
-        Write-Error "Could not read settings before updating the AppRuleSnapshot."
-        return $false
-    }
-
-    $settingsObj.appRuleSnapshot = $AppRuleSnapshot
-    $jsonStr = $settingsObj | ConvertTo-Json -Depth 25 -Compress
-    Push-TempStringToDevice -Content $jsonStr -RemotePath "/data/local/tmp/settings_app_rules.json"
-    Invoke-TestDeviceShell -Command "run-as $PackageName cp /data/local/tmp/settings_app_rules.json files/datastore/settings.json"
-    Invoke-TestDeviceShell -Command "run-as $PackageName chmod 660 files/datastore/settings.json"
-    Invoke-TestDeviceShell -Command "rm -f /data/local/tmp/settings_app_rules.json"
+    # Raw replace on purpose: updateAppRuleSnapshot would apply the change delay gate and guardian revocations.
+    Set-DeviceSettingsFields -Fields @{ appRuleSnapshot = $AppRuleSnapshot } -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
@@ -383,20 +418,10 @@ function Set-DeviceUsageGeneration([long]$GenerationStartedAtMs = 0, [string]$Pa
     if ($GenerationStartedAtMs -le 0) {
         $GenerationStartedAtMs = [System.DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     }
-    $settingsObj = Get-DeviceSettings -PackageName $PackageName -AsObject
-    if ($settingsObj) {
-        $settingsObj.useDayGenerationStartedAtMs = $GenerationStartedAtMs
-
-        $jsonStr = $settingsObj | ConvertTo-Json -Depth 20 -Compress
-        Push-TempStringToDevice -Content $jsonStr -RemotePath "/data/local/tmp/settings_gen.json"
-        adb shell "run-as $PackageName cp /data/local/tmp/settings_gen.json files/datastore/settings.json" | Out-Null
-        adb shell "run-as $PackageName chmod 660 files/datastore/settings.json" | Out-Null
-        adb shell "rm -f /data/local/tmp/settings_gen.json" | Out-Null
-
-        adb shell "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName" | Out-Null
-        adb shell "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName" | Out-Null
-        Start-Sleep -Seconds 1
-    }
+    Set-DeviceSettingsFields -Fields @{ useDayGenerationStartedAtMs = $GenerationStartedAtMs } -PackageName $PackageName
+    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
+    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
+    Start-Sleep -Seconds 1
     return $GenerationStartedAtMs
 }
 
@@ -412,12 +437,14 @@ function Inject-TestAppRules(
         Start-Sleep -Milliseconds 500
     }
 
-    if ($UsageGenerationStartedAtMs -gt 0) {
-        Set-DeviceUsageGeneration -GenerationStartedAtMs $UsageGenerationStartedAtMs -PackageName $PackageName | Out-Null
-    }
-
-    if ($AppRuleRolloverState) {
-        Set-DeviceRolloverState -RolloverState $AppRuleRolloverState -PackageName $PackageName | Out-Null
+    # One patch for both fields so the service sees a single settings emission before the snapshot.
+    # The snapshot itself stays on the BootReceiver seam: it applies the same normalization, change
+    # delay gate, and guardian revocations as the app, which a raw field patch would skip.
+    $preFields = @{}
+    if ($UsageGenerationStartedAtMs -gt 0) { $preFields.useDayGenerationStartedAtMs = $UsageGenerationStartedAtMs }
+    if ($AppRuleRolloverState) { $preFields.appRuleRolloverState = $AppRuleRolloverState }
+    if ($preFields.Count -gt 0) {
+        Set-DeviceSettingsFields -Fields $preFields -PackageName $PackageName
     }
 
     $rulesSnapshotJson = if ($AppRuleSnapshot -is [string]) {
@@ -1223,20 +1250,9 @@ function Test-GuardianAuthConfig($SettingsOrAuth) {
 }
 
 function Set-DeviceGuardianAuthConfig($GuardianAuthConfig, [string]$PackageName = "neth.iecal.curbox.debug") {
-    $settingsObj = Get-DeviceSettings -PackageName $PackageName -AsObject
-    if (-not $settingsObj) {
-        Write-Error "Failed to read settings.json to update guardianAuthConfig!"
-        return $false
-    }
-    $settingsObj.guardianAuthConfig = $GuardianAuthConfig
-    $jsonStr = $settingsObj | ConvertTo-Json -Depth 20 -Compress
-    Push-TempStringToDevice -Content $jsonStr -RemotePath "/data/local/tmp/settings_guardian.json" | Out-Null
-    adb shell "run-as $PackageName cp /data/local/tmp/settings_guardian.json files/datastore/settings.json" | Out-Null
-    adb shell "run-as $PackageName chmod 660 files/datastore/settings.json" | Out-Null
-    adb shell "rm -f /data/local/tmp/settings_guardian.json" | Out-Null
-
-    adb shell "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName" | Out-Null
-    adb shell "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName" | Out-Null
+    Set-DeviceSettingsFields -Fields @{ guardianAuthConfig = $GuardianAuthConfig } -PackageName $PackageName
+    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
+    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $true
 }
@@ -1656,20 +1672,9 @@ function Get-RuleRolloverPool(
 }
 
 function Set-DeviceRolloverState($RolloverState, [string]$PackageName = "neth.iecal.curbox.debug") {
-    $settingsObj = Get-DeviceSettings -PackageName $PackageName -AsObject
-    if (-not $settingsObj) {
-        Write-Error "Failed to read settings.json to update appRuleRolloverState!"
-        return $false
-    }
-    $settingsObj.appRuleRolloverState = $RolloverState
-    $jsonStr = $settingsObj | ConvertTo-Json -Depth 20 -Compress
-    Push-TempStringToDevice -Content $jsonStr -RemotePath "/data/local/tmp/settings_rollover.json" | Out-Null
-    adb shell "run-as $PackageName cp /data/local/tmp/settings_rollover.json files/datastore/settings.json" | Out-Null
-    adb shell "run-as $PackageName chmod 660 files/datastore/settings.json" | Out-Null
-    adb shell "rm -f /data/local/tmp/settings_rollover.json" | Out-Null
-
-    adb shell "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName" | Out-Null
-    adb shell "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName" | Out-Null
+    Set-DeviceSettingsFields -Fields @{ appRuleRolloverState = $RolloverState } -PackageName $PackageName
+    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
+    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $true
 }
@@ -1680,19 +1685,7 @@ function Set-DeviceUseDayResetTime([int]$Hour, [int]$Minute, [string]$PackageNam
         return $false
     }
 
-    $settingsObj = Get-DeviceSettings -PackageName $PackageName -AsObject
-    if (-not $settingsObj) {
-        Write-Error "Failed to read settings.json to update the use-day reset time!"
-        return $false
-    }
-
-    $settingsObj.useDayResetHour = $Hour
-    $settingsObj.useDayResetMinute = $Minute
-    $jsonStr = $settingsObj | ConvertTo-Json -Depth 20 -Compress
-    Push-TempStringToDevice -Content $jsonStr -RemotePath "/data/local/tmp/settings_use_day_reset.json" | Out-Null
-    Invoke-TestDeviceShell -Command "run-as $PackageName cp /data/local/tmp/settings_use_day_reset.json files/datastore/settings.json"
-    Invoke-TestDeviceShell -Command "run-as $PackageName chmod 660 files/datastore/settings.json"
-    Invoke-TestDeviceShell -Command "rm -f /data/local/tmp/settings_use_day_reset.json"
+    Set-DeviceSettingsFields -Fields @{ useDayResetHour = $Hour; useDayResetMinute = $Minute } -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
