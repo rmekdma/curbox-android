@@ -736,6 +736,33 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
         }
     }
 
+    Context "Inject-TestAppRules generation and rollover" {
+        It "sends generation and rollover in one patch before the snapshot is applied" {
+            $script:events = @()
+            $script:DeviceTestTempStringPushHandler = {
+                param($Content, $RemotePath)
+                if ($RemotePath -match "test_settings_patch") { $script:events += "patch:$Content" }
+            }
+            $script:DeviceTestShellHandler = {
+                param($Command)
+                if ($Command -match "inject.sh") { $script:events += "snapshot" }
+            }
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=-1" }
+            $rollover = [PSCustomObject]@{ pools = [PSCustomObject]@{} }
+
+            Inject-TestAppRules -AppRuleSnapshot ([PSCustomObject]@{ appGroups = @(); appRules = @() }) `
+                -UsageGenerationStartedAtMs 1234567890123 -AppRuleRolloverState $rollover -PreserveOverrides
+
+            @($script:events | Where-Object { $_ -like "patch:*" }).Count | Should Be 1
+            $script:events[0] | Should BeLike "patch:*"
+            $patch = ($script:events[0] -replace '^patch:', '') | ConvertFrom-Json
+            (@($patch.PSObject.Properties.Name) | Sort-Object) -join "," | Should Be "appRuleRolloverState,useDayGenerationStartedAtMs"
+            $patch.useDayGenerationStartedAtMs | Should Be 1234567890123
+            $script:events[-1] | Should Be "snapshot"
+            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
+        }
+    }
+
     Context "Get-DeviceTimeInfo" {
         It "parses date string correctly and calculates minutes and remaining seconds" {
             $info = Get-DeviceTimeInfo -DateString "14 30 15"

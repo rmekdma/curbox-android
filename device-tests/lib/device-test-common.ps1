@@ -422,12 +422,14 @@ function Inject-TestAppRules(
         Start-Sleep -Milliseconds 500
     }
 
-    if ($UsageGenerationStartedAtMs -gt 0) {
-        Set-DeviceUsageGeneration -GenerationStartedAtMs $UsageGenerationStartedAtMs -PackageName $PackageName | Out-Null
-    }
-
-    if ($AppRuleRolloverState) {
-        Set-DeviceRolloverState -RolloverState $AppRuleRolloverState -PackageName $PackageName | Out-Null
+    # One patch for both fields so the service sees a single settings emission before the snapshot.
+    # The snapshot itself stays on the BootReceiver seam: it applies the same normalization, change
+    # delay gate, and guardian revocations as the app, which a raw field patch would skip.
+    $preFields = @{}
+    if ($UsageGenerationStartedAtMs -gt 0) { $preFields.useDayGenerationStartedAtMs = $UsageGenerationStartedAtMs }
+    if ($AppRuleRolloverState) { $preFields.appRuleRolloverState = $AppRuleRolloverState }
+    if ($preFields.Count -gt 0) {
+        Set-DeviceSettingsFields -Fields $preFields -PackageName $PackageName
     }
 
     $rulesSnapshotJson = if ($AppRuleSnapshot -is [string]) {
