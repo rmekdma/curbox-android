@@ -620,6 +620,17 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
             $script:broadcasts[0] | Should Be "am broadcast -a neth.iecal.curbox.debug.action.APPLY_TEST_SETTINGS_PATCH -p other.pkg"
         }
 
+        It "sends no refresh broadcast so the settings collector is the only way the service can see the change" {
+            $script:broadcastCommands = @()
+            $script:DeviceTestShellOutputHandler = { param($Command) $script:broadcastCommands += $Command; "Broadcast completed: result=-1" }
+
+            Set-DeviceSettingsFields -Fields @{ appRuleSnapshot = [PSCustomObject]@{ appGroups = @(); appRules = @() } }
+
+            $all = @($script:patchCommands) + @($script:broadcastCommands)
+            @($all | Where-Object { $_ -match 'neth\.iecal\.curbox\.refresh\.' }).Count | Should Be 0
+            @($script:broadcastCommands).Count | Should Be 1
+        }
+
         It "throws on result=0 which is what a stopped package reports" {
             $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=0" }
             { Set-DeviceSettingsFields -Fields @{ a = 1 } } | Should Throw "result=0"

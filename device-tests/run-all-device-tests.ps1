@@ -48,6 +48,7 @@ $knownContributorScripts = @(
     "test-device-apprules.ps1",
     "test-device-contributor-flow.ps1",
     "test-device-guardian-pin-unlock.ps1",
+    "test-device-settings-collector.ps1",
     "test-device-guardian-skip-today.ps1",
     "test-device-service-recovery.ps1"
 )
