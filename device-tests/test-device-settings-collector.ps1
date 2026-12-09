@@ -4,8 +4,9 @@
 .DESCRIPTION
     The change is written in the main process through the debug settings patch seam
     (Set-DeviceSettingsFields), which updates DataStore. This script never sends
-    neth.iecal.curbox.refresh.app_rules or refresh.appblocker, so the refresh receiver cannot be
-    what applies the rule. Only the service's settings collector can.
+    neth.iecal.curbox.refresh.app_rules or refresh.appblocker. A refresh only republishes the
+    last settings the service applied and carries no value, so the new rule can reach the
+    service only through its settings collector.
     The outcome is observed from the target app:
       1. No rule: the target app opens and no denial flow runs.
       2. Rule patched in: launching the target app ends in a denial flow (Home, GuardianApprovalActivity).
