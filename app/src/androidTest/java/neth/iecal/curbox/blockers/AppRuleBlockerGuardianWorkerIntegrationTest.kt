@@ -8,6 +8,7 @@ import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleTimeRange
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
+import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.GuardianApprovalCoordinator
 import neth.iecal.curbox.domain.apprules.GuardianApprovalEvaluationStatus
@@ -192,6 +193,48 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 null,
                 result.getStringExtra(GuardianApprovalActivity.EXTRA_GUARDIAN_PACKAGE)
             )
+        }
+    }
+
+    @Test
+    fun guardianRefreshRepublishesTheAppliedSettingsNotTheStoreRead() {
+        // The gate's own read of the store comes back without the remaining rule, so it never
+        // matches what the blocker applied. If the guardian refresh applied that read, the
+        // blocker would then match it and send ALLOWED. The refresh republishes the applied
+        // settings only, so the check never matches and ends by timeout, which keeps the
+        // target app closed. The collector, not the refresh, is what would deliver a change.
+        val fixture = createConfirmationHostFixture(
+            includeRemainingRule = true,
+            wrapSettingsInput = { real ->
+                object : AppRuleSettingsInput by real {
+                    override suspend fun readCurrent(): Settings {
+                        val stored = real.readCurrent()
+                        return stored.copy(
+                            appRuleSnapshot = stored.appRuleSnapshot.copy(
+                                appRules = stored.appRuleSnapshot.appRules
+                                    .filter { it.id != "guardian-remaining-denial" }
+                            ).normalized()
+                        )
+                    }
+                }
+            }
+        )
+        fixture.use {
+            fun result(status: String) = fixture.service.expectBroadcast {
+                it.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT &&
+                    it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == fixture.checkId &&
+                    it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) == status
+            }
+            val allowed = result(GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED)
+            val remaining = result(GuardianApprovalActivity.CONFIRMATION_STATUS_REMAINING)
+            val timeout = result(GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT)
+
+            fixture.openScreenAndSubmitCheck()
+            timeout.awaitBroadcast("TIMEOUT of a check that never matches", timeoutMs = 30_000L)
+            awaitQuiescent(fixture.blocker)
+
+            assertFalse("a store read the blocker did not apply must not open the app", allowed.isSatisfied)
+            assertFalse("the check never matched, so it has no denial rows", remaining.isSatisfied)
         }
     }
 

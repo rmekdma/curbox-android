@@ -1238,15 +1238,7 @@ class AppRuleBlocker(
      */
     private fun publishRefreshTrigger(connectionGeneration: Long) {
         checkOwner("publishRefreshTrigger")
-        if (!isReadyForChecks(connectionGeneration)) return
-        val settings = appliedSettings ?: return
-        val published = sourceOrderSequencer.reserveRuntimePublication()
-        applyAndSubmitRuntimePublication(
-            connectionGeneration = connectionGeneration,
-            settings = settings,
-            sourceOrderIdentity = published.sourceOrderIdentity,
-            runtimeRevision = published.runtimeRevision
-        )
+        publishTriggerPublication(connectionGeneration)
         if (!isReadyForChecks(connectionGeneration)) return
         // A refresh is also useful when the package reader returned the same set: the
         // window/root provider may have recovered since the last event.
@@ -1255,6 +1247,24 @@ class AppRuleBlocker(
             observationKind = ObservationKind.REFRESH
         )
         updateLiveNotification()
+    }
+
+    /**
+     * Main thread. The publication steps of a trigger without the visible application check.
+     * False when nothing was published: not ready, no settings applied yet, or the connection
+     * ended.
+     */
+    private fun publishTriggerPublication(connectionGeneration: Long): Boolean {
+        checkOwner("publishTriggerPublication")
+        if (!isReadyForChecks(connectionGeneration)) return false
+        val settings = appliedSettings ?: return false
+        val published = sourceOrderSequencer.reserveRuntimePublication()
+        return applyAndSubmitRuntimePublication(
+            connectionGeneration = connectionGeneration,
+            settings = settings,
+            sourceOrderIdentity = published.sourceOrderIdentity,
+            runtimeRevision = published.runtimeRevision
+        )
     }
 
     /**
@@ -3092,17 +3102,12 @@ class AppRuleBlocker(
     ) {
         val connectionGeneration = checkIdentity.lifecycleGeneration.value
         if (!isReadyForChecks(connectionGeneration)) return
-        val settings = settingsInput.readCurrent()
-        val reservation = sourceOrderSequencer.reserveRuntimePublication()
+        // No settings value here: the trigger republishes the applied settings, and only the
+        // settings flow can change them.
         refreshMutex.withLock {
             postToOwner("guardian runtime refresh") {
                 val accepted = try {
-                    applyAndSubmitRuntimePublication(
-                        connectionGeneration = connectionGeneration,
-                        settings = settings,
-                        sourceOrderIdentity = reservation.sourceOrderIdentity,
-                        runtimeRevision = reservation.runtimeRevision
-                    )
+                    publishTriggerPublication(connectionGeneration)
                 } catch (error: CancellationException) {
                     // postToOwner drops it without a record.
                     throw error

@@ -89,6 +89,7 @@ internal fun createConfirmationHostFixture(
     includeRemainingRule: Boolean,
     seededWallClockMs: Long = System.currentTimeMillis(),
     fixtureGrantMillis: Long = 60L * 60_000L,
+    wrapSettingsInput: ((AppRuleSettingsInput) -> AppRuleSettingsInput)? = null,
     beforeBlockerSetup: ((AppRuleBlocker) -> Unit)? = null
 ): ConfirmationHostFixture {
     val context = InstrumentationContext.context
@@ -204,8 +205,11 @@ internal fun createConfirmationHostFixture(
         )
         blocker = AppRuleBlocker(
             depsFactory = { host, depsContext ->
-                DefaultAppRuleDepsFactory.create(host, depsContext)
-                    .copy(foregroundObservationSource = observation.source)
+                val deps = DefaultAppRuleDepsFactory.create(host, depsContext)
+                deps.copy(
+                    foregroundObservationSource = observation.source,
+                    settingsInput = wrapSettingsInput?.invoke(deps.settingsInput) ?: deps.settingsInput
+                )
             }
         ).apply {
             wallClockMsProvider = { seededWallClockMs }
