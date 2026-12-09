@@ -99,6 +99,9 @@ Wait-DeviceMinute -TargetMinute $targetMinute
 On Android 14+ or non-root devices, executing `kill -9 <PID>` under the adb `shell` user (UID 2000) against an app process running under another UID (`u0_a...`) fails with `Operation not permitted`.
 Use `Restart-TestCurboxCold` for ordinary restarts; it preserves accessibility settings and verifies the service rebinds. The dedicated service recovery test runs last and may opt in to `am crash` only after the validated Debug service PID survives `run-as <package> kill -9`.
 
+### 6. Clean device baseline
+Run only one device loop at a time. An aborted run can leave test settings on the device, such as a guardian password, and later scripts then fail for reasons unrelated to the code. Run `reset-device-test-baseline.ps1` before you run a single script on its own. The suite runner resets the baseline itself. For known failures caused by device state, see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md).
+
 ---
 
 ## Verification commands
