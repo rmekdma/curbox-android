@@ -581,22 +581,99 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
         }
     }
 
+    Context "Set-DeviceSettingsFields" {
+        BeforeEach {
+            $script:patchPushed = @()
+            $script:patchCommands = @()
+            $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) $script:patchPushed += "$RemotePath=>$Content" }
+            $script:DeviceTestShellHandler = { param($Command) $script:patchCommands += $Command }
+        }
+
+        It "pushes only the given top-level fields and accepts result=-1" {
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcasting: Intent { act=x }`nBroadcast completed: result=-1" }
+
+            Set-DeviceSettingsFields -Fields @{ useDayGenerationStartedAtMs = 42 }
+
+            $script:patchPushed.Count | Should Be 1
+            $script:patchPushed[0] | Should Be '/data/local/tmp/test_settings_patch.json=>{"useDayGenerationStartedAtMs":42}'
+            ($script:patchCommands -contains "run-as neth.iecal.curbox.debug cp /data/local/tmp/test_settings_patch.json files/test_settings_patch.json") | Should Be $true
+            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
+        }
+
+        It "serializes nested values deeply" {
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=-1" }
+            $snapshot = [PSCustomObject]@{ appGroups = @(); appRules = @([PSCustomObject]@{ id = "r1"; weekdays = @(1) }) }
+
+            Set-DeviceSettingsFields -Fields @{ appRuleSnapshot = $snapshot }
+
+            $written = ($script:patchPushed[0] -replace '^[^>]*=>', '') | ConvertFrom-Json
+            $written.appRuleSnapshot.appRules[0].id | Should Be "r1"
+            $written.appRuleSnapshot.appRules[0].weekdays[0] | Should Be 1
+        }
+
+        It "targets the broadcast at the package" {
+            $script:broadcasts = @()
+            $script:DeviceTestShellOutputHandler = { param($Command) $script:broadcasts += $Command; "Broadcast completed: result=-1" }
+
+            Set-DeviceSettingsFields -Fields @{ a = 1 } -PackageName "other.pkg"
+
+            $script:broadcasts[0] | Should Be "am broadcast -a neth.iecal.curbox.debug.action.APPLY_TEST_SETTINGS_PATCH -p other.pkg"
+        }
+
+        It "throws on result=0 which is what a stopped package reports" {
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=0" }
+            { Set-DeviceSettingsFields -Fields @{ a = 1 } } | Should Throw "result=0"
+        }
+
+        It "throws on result=1 which is the receiver rejection code" {
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=1, data=`"unknown settings fields: [a]`"" }
+            { Set-DeviceSettingsFields -Fields @{ a = 1 } } | Should Throw "result=1"
+        }
+
+        It "throws when the broadcast prints no result" {
+            $script:DeviceTestShellOutputHandler = { param($Command) "Error: Activity manager not running" }
+            { Set-DeviceSettingsFields -Fields @{ a = 1 } } | Should Throw
+        }
+    }
+
     Context "Restore-DeviceSettings" {
-        It "restores the backup and refreshes rules without clearing existing grants or skips" {
-            $backupPath = Join-Path $TestDrive "settings_backup.json"
-            [System.IO.File]::WriteAllText($backupPath, "{}")
+        BeforeEach {
             $script:pushedFiles = @()
             $script:restoredCommands = @()
+            $script:patchedJson = @()
             $script:DeviceTestFilePushHandler = { param($LocalPath, $RemotePath) $script:pushedFiles += "$LocalPath=>$RemotePath" }
+            $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) $script:patchedJson += $Content }
             $script:DeviceTestShellHandler = { param($Command) $script:restoredCommands += $Command }
+        }
+
+        It "patches the live settings, restores the backup bytes and refreshes rules without clearing grants or skips" {
+            $backupPath = Join-Path $TestDrive "settings_backup.json"
+            [System.IO.File]::WriteAllText($backupPath, '{"useDayResetHour":4}')
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=-1" }
 
             $result = Restore-DeviceSettings -BackupPath $backupPath
 
             $result | Should Be $true
+            $script:patchedJson[0] | Should Be '{"useDayResetHour":4}'
             ($script:pushedFiles -contains "$backupPath=>/data/local/tmp/settings_backup.json") | Should Be $true
+            ($script:restoredCommands -contains "run-as neth.iecal.curbox.debug cp /data/local/tmp/settings_backup.json files/datastore/settings.json") | Should Be $true
+            ($script:restoredCommands -contains "run-as neth.iecal.curbox.debug chmod 660 files/datastore/settings.json") | Should Be $true
             ($script:restoredCommands -contains "am broadcast -a neth.iecal.curbox.refresh.app_rules -p neth.iecal.curbox.debug") | Should Be $true
             ($script:restoredCommands -contains "am broadcast -a neth.iecal.curbox.refresh.appblocker -p neth.iecal.curbox.debug") | Should Be $true
             ($script:restoredCommands -match "CLEAR_TEST_APP_RULE_OVERRIDES").Count | Should Be 0
+            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
+        }
+
+        It "still copies the backup file when the patch seam fails" {
+            $backupPath = Join-Path $TestDrive "settings_backup_seam_fail.json"
+            [System.IO.File]::WriteAllText($backupPath, '{"useDayResetHour":4}')
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=0" }
+
+            $result = Restore-DeviceSettings -BackupPath $backupPath
+
+            $result | Should Be $true
+            ($script:restoredCommands -contains "run-as neth.iecal.curbox.debug cp /data/local/tmp/settings_backup.json files/datastore/settings.json") | Should Be $true
+            ($script:restoredCommands -contains "run-as neth.iecal.curbox.debug chmod 660 files/datastore/settings.json") | Should Be $true
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
     }
@@ -612,6 +689,8 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
                 if ($Command -match "CLEAR_TEST_APP_RULE_OVERRIDES") { $script:cleanupOrder += "clear" }
             }
             $script:DeviceTestFilePushHandler = { param($LocalPath, $RemotePath) $script:cleanupOrder += "restore" }
+            $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) }
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=-1" }
 
             Complete-DeviceTest -BackupPath $backupPath
 
@@ -1281,10 +1360,58 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
     }
 
     Context "Set-DeviceRolloverState" {
-        It "returns false when Get-DeviceSettings returns null" {
-            $script:DeviceTestSettingsReader = { param($PackageName, $AsObject) return $null }
-            $res = Set-DeviceRolloverState -RolloverState ([PSCustomObject]@{})
-            $res | Should Be $false
+        It "patches only appRuleRolloverState and refreshes both rule consumers" {
+            $script:patchJson = ""
+            $script:patchCommands = @()
+            $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) $script:patchJson = $Content }
+            $script:DeviceTestShellHandler = { param($Command) $script:patchCommands += $Command }
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=-1" }
+
+            $res = Set-DeviceRolloverState -RolloverState ([PSCustomObject]@{ pools = [PSCustomObject]@{} })
+
+            $res | Should Be $true
+            $written = $script:patchJson | ConvertFrom-Json
+            @($written.PSObject.Properties.Name) -join "," | Should Be "appRuleRolloverState"
+            ($script:patchCommands -contains "am broadcast -a neth.iecal.curbox.refresh.app_rules -p neth.iecal.curbox.debug") | Should Be $true
+            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
+        }
+
+        It "throws instead of reporting success when the seam rejects the patch" {
+            $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) }
+            $script:DeviceTestShellHandler = { param($Command) }
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=0" }
+            { Set-DeviceRolloverState -RolloverState ([PSCustomObject]@{}) } | Should Throw
+        }
+    }
+
+    Context "Set-DeviceGuardianAuthConfig" {
+        It "patches only guardianAuthConfig" {
+            $script:patchJson = ""
+            $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) $script:patchJson = $Content }
+            $script:DeviceTestShellHandler = { param($Command) }
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=-1" }
+
+            $res = Set-DeviceGuardianAuthConfig -GuardianAuthConfig ([PSCustomObject]@{ passwordVerifier = "v" })
+
+            $res | Should Be $true
+            $written = $script:patchJson | ConvertFrom-Json
+            @($written.PSObject.Properties.Name) -join "," | Should Be "guardianAuthConfig"
+            $written.guardianAuthConfig.passwordVerifier | Should Be "v"
+            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
+        }
+    }
+
+    Context "Set-DeviceUsageGeneration" {
+        It "patches only useDayGenerationStartedAtMs and returns it" {
+            $script:patchJson = ""
+            $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) $script:patchJson = $Content }
+            $script:DeviceTestShellHandler = { param($Command) }
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=-1" }
+
+            $res = Set-DeviceUsageGeneration -GenerationStartedAtMs 1234567890123
+
+            $res | Should Be 1234567890123
+            $script:patchJson | Should Be '{"useDayGenerationStartedAtMs":1234567890123}'
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
     }
@@ -1301,78 +1428,54 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
 
-        It "returns false when settings cannot be read" {
-            $script:DeviceTestSettingsReader = { param($PackageName, $AsObject) return $null }
-
-            $result = Set-DeviceUseDayResetTime -Hour 4 -Minute 30
-
-            $result | Should Be $false
-            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
-        }
-
-        It "updates reset fields while preserving other settings and refreshing both rule consumers" {
-            $existingSettings = [PSCustomObject]@{
-                useDayResetHour = 4
-                useDayResetMinute = 0
-                guardianAuthConfig = [PSCustomObject]@{ passwordVerifier = "existing" }
-            }
-            $script:settingsJson = ""
+        It "patches only the reset fields and refreshes both rule consumers" {
+            $script:patchJson = ""
             $script:settingsCommands = @()
-            $script:DeviceTestSettingsReader = { param($PackageName, $AsObject) return $existingSettings }
-            $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) $script:settingsJson = $Content }
+            $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) $script:patchJson = $Content }
             $script:DeviceTestShellHandler = { param($Command) $script:settingsCommands += $Command }
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=-1" }
 
             $result = Set-DeviceUseDayResetTime -Hour 1 -Minute 15
 
             $result | Should Be $true
-            $written = $script:settingsJson | ConvertFrom-Json
+            $written = $script:patchJson | ConvertFrom-Json
             $written.useDayResetHour | Should Be 1
             $written.useDayResetMinute | Should Be 15
-            $written.guardianAuthConfig.passwordVerifier | Should Be "existing"
-            ($script:settingsCommands -contains "run-as neth.iecal.curbox.debug chmod 660 files/datastore/settings.json") | Should Be $true
+            (@($written.PSObject.Properties.Name) | Sort-Object) -join "," | Should Be "useDayResetHour,useDayResetMinute"
             ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.app_rules -p neth.iecal.curbox.debug") | Should Be $true
             ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.appblocker -p neth.iecal.curbox.debug") | Should Be $true
-            ($script:settingsCommands -contains "rm -f /data/local/tmp/settings_use_day_reset.json") | Should Be $true
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
     }
 
     Context "Set-DeviceAppRuleSnapshot" {
-        It "does not write when settings cannot be read" {
-            $script:DeviceTestSettingsReader = { param($PackageName, $AsObject) return $null }
-
-            $result = Set-DeviceAppRuleSnapshot -AppRuleSnapshot ([PSCustomObject]@{ appGroups = @(); appRules = @() })
-
-            $result | Should Be $false
-            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
-        }
-
-        It "preserves other settings while persisting and refreshing the app rules" {
-            $existingSettings = [PSCustomObject]@{
-                guardianAuthConfig = [PSCustomObject]@{ passwordVerifier = "existing" }
-                appRuleSnapshot = [PSCustomObject]@{ appGroups = @(); appRules = @() }
-            }
+        It "replaces only appRuleSnapshot through the seam and refreshes the app rules" {
             $newSnapshot = [PSCustomObject]@{
                 appGroups = @()
                 appRules = @([PSCustomObject]@{ id = "new-rule"; guardianExtraTimeAllowed = $true })
             }
             $script:settingsJson = ""
             $script:settingsCommands = @()
-            $script:DeviceTestSettingsReader = { param($PackageName, $AsObject) return $existingSettings }
             $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) $script:settingsJson = $Content }
             $script:DeviceTestShellHandler = { param($Command) $script:settingsCommands += $Command }
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=-1" }
 
             $result = Set-DeviceAppRuleSnapshot -AppRuleSnapshot $newSnapshot
 
             $result | Should Be $true
             $written = $script:settingsJson | ConvertFrom-Json
-            $written.guardianAuthConfig.passwordVerifier | Should Be "existing"
+            @($written.PSObject.Properties.Name) -join "," | Should Be "appRuleSnapshot"
             $written.appRuleSnapshot.appRules[0].id | Should Be "new-rule"
-            ($script:settingsCommands -contains "run-as neth.iecal.curbox.debug chmod 660 files/datastore/settings.json") | Should Be $true
             ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.app_rules -p neth.iecal.curbox.debug") | Should Be $true
             ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.appblocker -p neth.iecal.curbox.debug") | Should Be $true
-            ($script:settingsCommands -contains "rm -f /data/local/tmp/settings_app_rules.json") | Should Be $true
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
+        }
+
+        It "throws when the seam rejects the snapshot" {
+            $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) }
+            $script:DeviceTestShellHandler = { param($Command) }
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=1" }
+            { Set-DeviceAppRuleSnapshot -AppRuleSnapshot ([PSCustomObject]@{ appGroups = @(); appRules = @() }) } | Should Throw
         }
     }
 
