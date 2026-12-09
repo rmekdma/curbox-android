@@ -171,12 +171,6 @@ try {
             $baselineServices = @(([string]$suiteAccessibilityBaseline.EnabledServices) -split ':' | Where-Object { $_ })
             if ([string]$suiteAccessibilityBaseline.AccessibilityEnabled -eq '1' -and $baselineServices -contains $debugComponent) {
                 try {
-                    Invoke-TestDeviceShell -Command "am force-stop neth.iecal.curbox.debug"
-                    try {
-                        Start-TestApp -PackageName "neth.iecal.curbox.debug" -ActivityName "neth.iecal.curbox.ui.activity.FragmentActivity"
-                    } finally {
-                        Invoke-TestDeviceShell -Command "input keyevent 3"
-                    }
                     Enable-AccessibilityService -PackageName "neth.iecal.curbox.debug" | Out-Null
                     $rebindTimer = [System.Diagnostics.Stopwatch]::StartNew()
                     $rebound = $false
@@ -190,24 +184,8 @@ try {
                     $cleanupErrors += $_.Exception.Message
                 }
             } else {
-                try {
-                    $mainPid = Get-DeviceProcessPid -ProcessName "neth.iecal.curbox.debug"
-                    $servicePid = Get-DeviceProcessPid -ProcessName "neth.iecal.curbox.debug:app_blocker_service"
-                    if ($mainPid -or $servicePid) {
-                        Invoke-TestDeviceShell -Command "am force-stop neth.iecal.curbox.debug"
-                        $stopTimer = [System.Diagnostics.Stopwatch]::StartNew()
-                        do {
-                            $mainPid = Get-DeviceProcessPid -ProcessName "neth.iecal.curbox.debug"
-                            $servicePid = Get-DeviceProcessPid -ProcessName "neth.iecal.curbox.debug:app_blocker_service"
-                            if (-not $mainPid -and -not $servicePid) { break }
-                            Start-Sleep -Milliseconds 500
-                        } while ($stopTimer.Elapsed.TotalSeconds -lt 10)
-                        if ($mainPid -or $servicePid) {
-                            throw "Debug Curbox processes did not stop after suite settings were restored."
-                        }
-                    }
-                    Write-Host "Debug accessibility was disabled in the saved baseline; service reload was skipped." -ForegroundColor DarkGray
-                } catch { $cleanupErrors += $_.Exception.Message }
+                # Restore-DeviceSettings patches live processes through the debug seam, so no process stop is needed.
+                Write-Host "Debug accessibility was disabled in the saved baseline; service reload was skipped." -ForegroundColor DarkGray
             }
 
             Start-Sleep -Seconds 1
