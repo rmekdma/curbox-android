@@ -37,6 +37,7 @@ import neth.iecal.curbox.domain.apprules.LifecycleGeneration
 import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.RecoveryOnlyStop
 import neth.iecal.curbox.domain.apprules.RuntimePublication
+import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.RuntimeRevision
 import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
 import neth.iecal.curbox.domain.apprules.SignalFact
@@ -51,13 +52,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** Deterministic AR010 regression for source-time runtime publication ordering. */
 @RunWith(AndroidJUnit4::class)
 class AppRuleBlockerRefreshOrderingRedTest {
     @Test
-    fun laterSettingsValueStaysAppliedAndAnUnchangedValueStillSupersedesWithoutAWarning() = runBlocking {
+    fun eachPublicationTakesANewerRevisionAndAnUnchangedValueSupersedesAnInFlightEvaluationWithoutAWarning() = runBlocking {
         val blocker = AppRuleBlocker()
         val service = RecordingService().also {
             it.attach(InstrumentationRegistry.getInstrumentation().targetContext)
@@ -111,6 +114,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
         blocker.evaluationResultObserver = { evaluation -> visibleChecks += evaluation }
         snapshotCoordinator.accept(initialSnapshot)
         invokePrivate(blocker, "createDecisionWorker", 1L)
+        val releaseOldEvaluation = CompletableDeferred<Unit>()
 
         try {
             // The collector posts values in the order it receives them, and the owner applies
@@ -199,7 +203,6 @@ class AppRuleBlockerRefreshOrderingRedTest {
 
             visibleChecks.clear()
             val oldEvaluationStarted = CompletableDeferred<Unit>()
-            val releaseOldEvaluation = CompletableDeferred<Unit>()
             val blockFirstEvaluation = AtomicBoolean(true)
             val acceptReplacementEvaluation = AtomicBoolean(false)
             val visibleReconciliations = CopyOnWriteArrayList<Runnable>()
@@ -207,14 +210,29 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 visibleReconciliations += runnable
                 true
             }
+            val oldEvaluationRevision = AtomicReference<RuntimeRevision?>(null)
+            val currentEvaluationOutcomes = AtomicInteger(0)
+            val observerCalls = AtomicInteger(0)
+            val oldOutcomeReleased = AtomicBoolean(false)
+            // This runs on the worker before the outcome is posted to main, so holding the
+            // old evaluation here leaves main free for the publication below.
+            blocker.decisionOutcomeSinkObserver = { outcome ->
+                if (outcome is DecisionOutcome.EvaluationReady) {
+                    if (blockFirstEvaluation.compareAndSet(true, false)) {
+                        oldEvaluationRevision.set(outcome.accepted.runtimeRevision)
+                        oldEvaluationStarted.complete(Unit)
+                        runBlocking { releaseOldEvaluation.await() }
+                        oldOutcomeReleased.set(true)
+                    } else {
+                        currentEvaluationOutcomes.incrementAndGet()
+                    }
+                }
+            }
             blocker.evaluationResultObserver = { evaluation ->
+                observerCalls.incrementAndGet()
                 timeline += "visible evaluation callback allowed=${evaluation.isAllowed} " +
                     "latest=${getField(blocker, "latestRuntimeRevision")} " +
                     "worker=${acceptedRuntime(blocker).runtimeRevision}"
-                if (blockFirstEvaluation.compareAndSet(true, false)) {
-                    oldEvaluationStarted.complete(Unit)
-                    runBlocking { releaseOldEvaluation.await() }
-                }
                 if (acceptReplacementEvaluation.get()) {
                     visibleChecks += evaluation
                 }
@@ -234,6 +252,15 @@ class AppRuleBlockerRefreshOrderingRedTest {
             )
             val noOpRevision = hostRuntimeRevision(blocker)
             assertTrue("the no-op settings emission was not accepted", noOpAccepted)
+            assertTrue(
+                "an unchanged value must still take a higher revision",
+                noOpRevision.value > latestRevision.value
+            )
+            assertEquals(
+                "the held evaluation must be the one from the older revision",
+                latestRevision,
+                oldEvaluationRevision.get()
+            )
             invokePrivate(
                 blocker,
                 "postVisibleApplicationCheck",
@@ -244,6 +271,21 @@ class AppRuleBlockerRefreshOrderingRedTest {
             timeline += "replacement visible reconciliation posted"
             releaseOldEvaluation.complete(Unit)
             timeline += "old visible evaluation released"
+            // The worker posts the old outcome right after it is released. Waiting for main to
+            // pass a marker after that post means a late delivery of it would already show in
+            // the calls. The remaining gap is narrow and can only miss a failure, never invent one.
+            assertTrue(
+                "the old evaluation was not released",
+                awaitCondition { oldOutcomeReleased.get() }
+            )
+            onMain { }
+            val callsAfterOldOutcome = observerCalls.get()
+            assertTrue(
+                "the old evaluation reached the observer after a newer revision was applied: " +
+                    "calls=$callsAfterOldOutcome, current=${currentEvaluationOutcomes.get()}, " +
+                    "timeline=$timeline",
+                callsAfterOldOutcome <= currentEvaluationOutcomes.get()
+            )
             assertTrue(
                 "the no-op runtime publication did not reach the serialized worker: " +
                     "timeline=$timeline",
@@ -280,6 +322,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 service.covers.isEmpty()
             )
         } finally {
+            releaseOldEvaluation.complete(Unit)
             blocker.onDestroy()
         }
     }
