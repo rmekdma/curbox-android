@@ -29,6 +29,7 @@
     - Set-DeviceUsageGeneration: Reset useDay session generation to start fresh tracking epoch
     - Test-AppRuleSkip: Verify whether a rule skip override is recorded and active
     - Test-GuardianAuthConfig: Verify whether a guardian auth config or settings object has active credentials
+    - Reset-DeviceTestBaseline: Clear guardian password, app rules, overrides, rollover pools and pending rule changes, then verify
     - Set-DeviceGuardianAuthConfig: Inject GuardianAuthConfig into device settings.json with proper 660 permissions and broadcast refresh
     - Set-DeviceUseDayResetTime: Update the test device use-day reset clock and refresh the blocker
     - Get-DeviceProcessPid: Query running process PID from ps/ps -ef
@@ -1255,6 +1256,80 @@ function Set-DeviceGuardianAuthConfig($GuardianAuthConfig, [string]$PackageName 
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $true
+}
+
+# Defaults mirror Settings.kt, GuardianAuthConfig.kt and AppRule.kt, so "clean" means a fresh install for these fields.
+function Get-DeviceTestBaselineFields($Settings) {
+    $fields = [ordered]@{
+        guardianAuthConfig = [ordered]@{
+            passwordSalt = ""
+            passwordVerifier = ""
+            kdfAlgorithm = "PBKDF2WithHmacSHA256"
+            kdfIterations = 120000
+        }
+        appRuleSnapshot = [ordered]@{ appGroups = @(); appRules = @() }
+        appRuleOverrideState = [ordered]@{ useDayId = ""; useDayGenerationStartedAtMs = 0; grants = @(); skips = @() }
+        appRuleRolloverState = [ordered]@{ pools = [ordered]@{} }
+    }
+    # Only APP_RULES entries are dropped; other fields' pending changes and the delay settings stay as the user left them.
+    $delay = if ($Settings -and $Settings.PSObject.Properties['settingsChangeDelayConfig2']) { $Settings.settingsChangeDelayConfig2 } else { $null }
+    if ($delay -and $delay.PSObject.Properties['pendingChanges'] -and
+        @($delay.pendingChanges | Where-Object { $_.field -eq "APP_RULES" }).Count -gt 0) {
+        $copy = $delay | ConvertTo-Json -Depth 25 | ConvertFrom-Json
+        $copy.pendingChanges = @($delay.pendingChanges | Where-Object { $_.field -ne "APP_RULES" })
+        $fields['settingsChangeDelayConfig2'] = $copy
+    }
+    return $fields
+}
+
+# Returns one message per leftover; an empty result means the settings are in the test baseline.
+function Get-DeviceTestBaselineViolations($Settings) {
+    if (-not $Settings) { return @("settings are missing") }
+    $violations = @()
+    $auth = if ($Settings.PSObject.Properties['guardianAuthConfig']) { $Settings.guardianAuthConfig } else { $null }
+    if ($auth -and (-not [string]::IsNullOrEmpty([string]$auth.passwordVerifier) -or -not [string]::IsNullOrEmpty([string]$auth.passwordSalt))) {
+        $violations += "guardian password material is stored"
+    }
+    $snapshot = if ($Settings.PSObject.Properties['appRuleSnapshot']) { $Settings.appRuleSnapshot } else { $null }
+    if ($snapshot) {
+        if (@($snapshot.appRules).Count -gt 0) { $violations += "appRuleSnapshot has $(@($snapshot.appRules).Count) rule(s)" }
+        if (@($snapshot.appGroups).Count -gt 0) { $violations += "appRuleSnapshot has $(@($snapshot.appGroups).Count) group(s)" }
+    }
+    $overrides = if ($Settings.PSObject.Properties['appRuleOverrideState']) { $Settings.appRuleOverrideState } else { $null }
+    if ($overrides) {
+        if (@($overrides.grants).Count -gt 0) { $violations += "appRuleOverrideState has $(@($overrides.grants).Count) grant(s)" }
+        if (@($overrides.skips).Count -gt 0) { $violations += "appRuleOverrideState has $(@($overrides.skips).Count) skip(s)" }
+    }
+    $rollover = if ($Settings.PSObject.Properties['appRuleRolloverState']) { $Settings.appRuleRolloverState } else { $null }
+    if ($rollover -and $rollover.pools) {
+        $poolCount = if ($rollover.pools -is [System.Collections.IDictionary]) { $rollover.pools.Count } else { @($rollover.pools.PSObject.Properties).Count }
+        if ($poolCount -gt 0) { $violations += "appRuleRolloverState has $poolCount pool(s)" }
+    }
+    $delay = if ($Settings.PSObject.Properties['settingsChangeDelayConfig2']) { $Settings.settingsChangeDelayConfig2 } else { $null }
+    if ($delay -and $delay.PSObject.Properties['pendingChanges']) {
+        $pending = @($delay.pendingChanges | Where-Object { $_.field -eq "APP_RULES" }).Count
+        if ($pending -gt 0) { $violations += "$pending pending APP_RULES settings change(s)" }
+    }
+    return @($violations)
+}
+
+# Puts the test-relevant settings in a known clean state through the patch seam, then reads them back.
+# Leftover rules or a stored guardian password from an earlier aborted run otherwise change what a test sees.
+function Reset-DeviceTestBaseline([string]$PackageName = "neth.iecal.curbox.debug") {
+    # A stopped package drops the patch broadcast, so start it first (same reason as Restore-DeviceSettings).
+    if ((Get-TestDeviceShellOutput -Command "dumpsys package $PackageName") -match 'User 0:[^\r\n]*stopped=true') {
+        Start-TestApp -PackageName $PackageName -ActivityName "neth.iecal.curbox.ui.activity.FragmentActivity"
+        Invoke-TestDeviceShell -Command "input keyevent 3"
+    }
+    $fields = Get-DeviceTestBaselineFields (Get-DeviceSettings -PackageName $PackageName -AsObject)
+    Set-DeviceSettingsFields -Fields $fields -PackageName $PackageName
+    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
+    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
+    Start-Sleep -Seconds 1
+    $violations = @(Get-DeviceTestBaselineViolations (Get-DeviceSettings -PackageName $PackageName -AsObject))
+    if ($violations.Count -gt 0) {
+        throw "Device test baseline reset left leftovers: $($violations -join '; ')"
+    }
 }
 
 function Get-DeviceProcessPid([string]$ProcessOutput = "", [string]$ProcessName = "neth.iecal.curbox.debug:app_blocker_service") {

@@ -81,6 +81,9 @@ try {
     if (-not (Test-Path -LiteralPath $suiteBackupDirectory)) {
         New-Item -ItemType Directory -Path $suiteBackupDirectory | Out-Null
     }
+    # The backup below is what the suite restores, so it must not carry leftovers from an earlier aborted run.
+    Write-Host "Resetting test-relevant settings to the clean baseline..." -ForegroundColor Cyan
+    Reset-DeviceTestBaseline
     $suiteSettingsBaseline = Backup-DeviceSettings -DestinationPath $suiteBackupPath
     if (-not $suiteSettingsBaseline) {
         throw "Could not create the suite-level settings backup."
