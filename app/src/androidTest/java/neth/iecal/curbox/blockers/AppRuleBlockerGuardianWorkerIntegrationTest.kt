@@ -199,10 +199,11 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
     @Test
     fun guardianRefreshRepublishesTheAppliedSettingsNotTheStoreRead() {
         // The gate's own read of the store comes back without the remaining rule, so it never
-        // matches what the blocker applied. If the guardian refresh applied that read, the
-        // blocker would then match it and send ALLOWED. The refresh republishes the applied
-        // settings only, so the check never matches and ends by timeout, which keeps the
-        // target app closed. The collector, not the refresh, is what would deliver a change.
+        // matches what the blocker applied. A refresh broadcast makes the held first result
+        // stale, and the guardian refresh that follows is the step under test. If it applied the
+        // read value, the next result would match and ALLOWED would be sent. It republishes the
+        // applied settings only, so the check never matches and ends by timeout, which keeps the
+        // target app closed. Only the collector can deliver a change.
         val fixture = createConfirmationHostFixture(
             includeRemainingRule = true,
             wrapSettingsInput = { real ->
@@ -228,8 +229,35 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
             val allowed = result(GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED)
             val remaining = result(GuardianApprovalActivity.CONFIRMATION_STATUS_REMAINING)
             val timeout = result(GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT)
+            val gateReached = fixture.service.expectBroadcast {
+                it.action == AppRuleBlocker.INTENT_ACTION_TEST_GUARDIAN_EVALUATION_GATE_REACHED &&
+                    it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
+            }
+            val originalObserver = fixture.blocker.decisionOutcomeSinkObserver
+            val guardianOutcomes = AtomicInteger(0)
+            val secondOutcomePublished = CountDownLatch(1)
+            fixture.blocker.decisionOutcomeSinkObserver = { outcome ->
+                originalObserver?.invoke(outcome)
+                if (outcome is DecisionOutcome.GuardianApprovalEvaluationReady &&
+                    outcome.request.operationId == fixture.operationId &&
+                    guardianOutcomes.incrementAndGet() == 2
+                ) {
+                    secondOutcomePublished.countDown()
+                }
+            }
 
+            assertTrue(fixture.armOutcomeGate())
             fixture.openScreenAndSubmitCheck()
+            gateReached.awaitBroadcast("first result held at the handler gate")
+            fixture.context.sendBroadcast(
+                android.content.Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)
+                    .setPackage(fixture.context.packageName)
+            )
+            assertTrue(
+                "the refresh broadcast must publish a newer revision and a second evaluation",
+                secondOutcomePublished.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            )
+            fixture.releaseOutcomeGate()
             timeout.awaitBroadcast("TIMEOUT of a check that never matches", timeoutMs = 30_000L)
             awaitQuiescent(fixture.blocker)
 

@@ -3340,14 +3340,15 @@ class AppRuleBlocker(
             return
         }
         val latestSettings = settingsInput.readCurrent()
-        val runtimeMatches = runtimeMatchesSettings(outcome, latestSettings)
-        val outcomeStillCurrent = isCurrentGuardianApprovalOutcome(outcome, workerInstanceToken)
-        if (!runtimeMatches || !outcomeStillCurrent) {
+        if (!isCurrentGuardianApprovalOutcome(outcome, workerInstanceToken)) {
             if (isCurrentGuardianApprovalCheck(request)) {
                 refreshRuntimeForGuardianCheck(request.checkIdentity())
             }
             return
         }
+        // The refresh cannot change the applied settings, so a trigger here would loop. Only
+        // the settings flow can make them match. Until it does, the check ends by timeout.
+        if (!runtimeMatchesSettings(outcome, latestSettings)) return
         val evaluation = outcome.evaluation
         if (outcome.status != GuardianApprovalEvaluationStatus.COMPLETED ||
             evaluation == null ||
