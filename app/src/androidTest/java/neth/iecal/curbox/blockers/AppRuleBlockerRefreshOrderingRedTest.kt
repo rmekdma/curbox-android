@@ -432,6 +432,10 @@ class AppRuleBlockerRefreshOrderingRedTest {
             )
             val revision2 = hostRuntimeRevision(fixture.blocker)
             assertTrue(revision1.value < revision2.value)
+            // Both values changed the snapshot, so each advanced the generation. Only what
+            // happens after revision 2 is under test.
+            val generationAfterRevision2 =
+                (getField(fixture.blocker, "recheckGeneration") as AtomicLong).get()
             invokePrivate(fixture.blocker, "checkCurrentlyVisibleApplications")
             val revision2Published = awaitCondition {
                 acceptedRuntime(fixture.blocker).runtimeRevision == revision2 &&
@@ -526,8 +530,8 @@ class AppRuleBlockerRefreshOrderingRedTest {
             if (finalSnapshot != latestSnapshot.normalized()) {
                 failures += "host snapshot rolled back to ${snapshotLabel(finalSnapshot)}"
             }
-            if (finalGeneration != 1L) {
-                failures += "host recheck generation was $finalGeneration"
+            if (finalGeneration != generationAfterRevision2) {
+                failures += "host recheck generation moved from $generationAfterRevision2 to $finalGeneration"
             }
             val replacementWorker = getField(fixture.blocker, "decisionWorker") as SerializedDecisionWorker
             if ((getField(replacementWorker, "currentLifecycleGeneration") as Number).toLong() != 1L) {
