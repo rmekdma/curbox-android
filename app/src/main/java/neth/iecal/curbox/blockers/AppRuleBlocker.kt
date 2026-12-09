@@ -799,14 +799,6 @@ class AppRuleBlocker(
                     onFailure = ::logNonFatal
                 ) { settings ->
                     if (!acceptsSettings(connectionGeneration)) return@collectSettingsWithRetry
-                    // Allocate ordering at the source observation, before this emission can
-                    // wait for the shared publication path. A value seen before ready has no
-                    // place in that order yet; the main task reserves one if it needs it.
-                    val reservation = if (isReadyForChecks(connectionGeneration)) {
-                        sourceOrderSequencer.reserveRuntimePublication()
-                    } else {
-                        null
-                    }
                     // Serialize settings emissions with the explicit refresh receiver. The
                     // post happens under the mutex, so the main looper applies publications in
                     // the same order the mutex admitted them.
@@ -817,7 +809,8 @@ class AppRuleBlocker(
                             if (applyFirstSettings(connectionGeneration, settings, onReady)) {
                                 return@postToOwner
                             }
-                            val published = reservation ?: sourceOrderSequencer.reserveRuntimePublication()
+                            // Reserved on the owner, not on IO, so identity and revision follow apply order.
+                            val published = sourceOrderSequencer.reserveRuntimePublication()
                             val accepted = applyAndSubmitRuntimePublication(
                                 connectionGeneration = connectionGeneration,
                                 settings = settings,
