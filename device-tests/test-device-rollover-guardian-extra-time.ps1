@@ -434,10 +434,6 @@ try {
     Write-Host "Injected $preTransitionMinutes minutes on unlock use day '$transitionUseDayId'; accrual use day '$nextUseDayId' begins at $($targetResetAt.ToString('yyyy-MM-dd HH:mm:ss'))." -ForegroundColor Cyan
 
     Write-Step "14a. Reloading persisted rollover settings into a fresh app blocker process..."
-    # The live service now applies the step 14 rule at once and may show its guardian screen.
-    # Force stopping Curbox while that screen is in front makes the next service start fail on this device.
-    Invoke-TestDeviceShell -Command "input keyevent 3"
-    Start-Sleep -Seconds 1
     $freshServiceResult = Restart-DeviceAccessibilityServiceIfEnabled -AccessibilitySettings (Backup-DeviceAccessibilitySettings)
     if ($freshServiceResult.Skipped -or -not $freshServiceResult.ProcessId) {
         throw "AppBlockerService did not rebind to a fresh process from the persisted rollover settings."
