@@ -64,7 +64,7 @@
      1. 현재 사용일 전면 세션 원장 영속화 (Room commit)
      2. 세션 원장을 기반으로 앱 규칙 평가 (`AppRuleEvaluator`)
      3. 결과 단일 발행 (`DecisionOutcomeSink.publish`)
-   - **순서 보장 (`SourceOrderReservation`)**: Settings 변경과 브로드캐스트 리프레시의 경쟁 상태(Race condition)를 방지하기 위해 `SourceOrderIdentity`와 `RuntimeRevision`을 원자적으로 예약하여 항상 최신 스냅샷만 반영합니다.
+   - **순서 보장**: Settings 변경과 브로드캐스트 리프레시의 경쟁 상태(Race condition)를 방지하기 위해 `SourceOrderIdentity`와 `RuntimeRevision`을 owner(main)의 `applyAndSubmitRuntimePublication` 안에서만 잡아 항상 최신 스냅샷만 반영합니다.
 
 4. **`AppRuleWakeScheduler` (웨이크 스케줄러)**
    - **역할**: 플랫폼 `AlarmManager`, `PendingIntent`, `Handler` 루퍼 폴백, 모노토닉 지연 변환, 토큰 무효화 메커니즘을 캡슐화한 깊은 모듈입니다.

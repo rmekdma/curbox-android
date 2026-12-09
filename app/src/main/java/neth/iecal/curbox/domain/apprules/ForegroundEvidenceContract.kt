@@ -22,12 +22,6 @@ value class LifecycleGeneration(val value: Long) {
     }
 }
 
-/** A source observation's ordering pair, reserved as one connection-scoped operation. */
-data class SourceOrderReservation(
-    val sourceOrderIdentity: SourceOrderIdentity,
-    val runtimeRevision: RuntimeRevision
-)
-
 /** The raw observation signal supplied by a source adapter. */
 enum class ObservationKind {
     REAL_EVENT,
