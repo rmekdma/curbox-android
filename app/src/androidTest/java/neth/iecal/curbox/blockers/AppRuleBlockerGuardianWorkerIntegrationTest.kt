@@ -551,10 +551,18 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
     }
 
     @Test
-    fun aWorkerReplacedBeforeTheLaunchPermitGetsExactlyOneTriggerEvaluation() {
+    fun aWorkerReplacedBeforeTheLaunchPermitGetsExactlyOneTriggerEvaluation() =
+        assertWorkerReplacementTriggersOnce(replaceWhileHoldingPermit = false)
+
+    @Test
+    fun aWorkerReplacedAfterTheLaunchPermitGetsExactlyOneTriggerEvaluation() =
+        assertWorkerReplacementTriggersOnce(replaceWhileHoldingPermit = true)
+
+    private fun assertWorkerReplacementTriggersOnce(replaceWhileHoldingPermit: Boolean) {
         // The first result is held. When the handler then reads the foreground window, before it
-        // reserves a permit, the worker is replaced and a refresh queues the replacement's own
-        // evaluation, which is held. The reserve gate finds a replaced worker. Only a trigger
+        // reserves a permit or while it holds one, the worker is replaced and a refresh queues the
+        // replacement's own evaluation, which is held. The reserve gate or the last gate finds a
+        // replaced worker. Only a trigger
         // can queue another evaluation, so exactly one more must arrive before the held one is
         // released. Releasing the held one would otherwise offer the app by itself and hide a
         // missing trigger. The test gate holds every later result of the same check until it is
@@ -585,10 +593,10 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
             val fired = AtomicBoolean(false)
             val hookError = AtomicReference<Throwable?>(null)
             foregroundRead.set {
-                // Only a read made before the handler holds a permit is the one to use.
+                // The handler reads once before it reserves a permit and once while it holds it.
                 val holdsPermit =
                     (fixture.externalEffectSnapshot().pendingPermits - permitsBefore).isNotEmpty()
-                if (!holdsPermit && fired.compareAndSet(false, true)) {
+                if (holdsPermit == replaceWhileHoldingPermit && fired.compareAndSet(false, true)) {
                     try {
                         check(fixture.armOutcomeGate(replacementGateId)) { "replacement gate was refused" }
                         stopWorker(fixture.blocker)
@@ -603,7 +611,7 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
             awaitCount("evaluation results", 3) { observation.outcomes.get() }
 
             assertNull("the foreground read hook failed", hookError.get())
-            assertTrue("the hook must run before the handler holds a permit", fired.get())
+            assertTrue("the hook must run at the chosen foreground read", fired.get())
             assertEquals(
                 "the refresh and the trigger publish once each",
                 publicationsBefore + 2,
