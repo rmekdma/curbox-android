@@ -204,3 +204,9 @@ androidComponents {
         }
     }
 }
+
+// AndroidTestReflectionRatchetTest reads androidTest sources, which are not otherwise an input
+// of the JVM unit test task, so an androidTest edit would leave the ratchet UP-TO-DATE.
+tasks.withType<Test>().configureEach {
+    inputs.dir("src/androidTest").withPathSensitivity(PathSensitivity.RELATIVE)
+}
