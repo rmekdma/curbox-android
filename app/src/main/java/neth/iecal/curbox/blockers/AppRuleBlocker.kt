@@ -3323,15 +3323,20 @@ class AppRuleBlocker(
             return
         }
         val latestSettings = settingsInput.readCurrent()
-        if (!isCurrentGuardianApprovalOutcome(outcome, workerInstanceToken)) {
-            if (isCurrentGuardianApprovalCheck(request)) {
+        when (classifyGuardianOutcome(outcome, workerInstanceToken, latestSettings)) {
+            GuardianOutcomeGate.WORKER_REPLACED -> {
                 refreshRuntimeForGuardianCheck(request.checkIdentity())
+                return
             }
-            return
+            // SUPERSEDED: the publication that raised the revision already queued a new
+            // evaluation. SETTINGS_DIFFER: a trigger cannot change the applied settings, so it
+            // would loop. Only the settings flow can make them match. Until it does, the check
+            // ends by timeout, which is still armed while the check is current.
+            GuardianOutcomeGate.CHECK_NOT_CURRENT,
+            GuardianOutcomeGate.SUPERSEDED,
+            GuardianOutcomeGate.SETTINGS_DIFFER -> return
+            GuardianOutcomeGate.MATCH -> Unit
         }
-        // The refresh cannot change the applied settings, so a trigger here would loop. Only
-        // the settings flow can make them match. Until it does, the check ends by timeout.
-        if (!runtimeMatchesSettings(outcome, latestSettings)) return
         val evaluation = outcome.evaluation
         if (outcome.status != GuardianApprovalEvaluationStatus.COMPLETED ||
             evaluation == null ||
@@ -3374,6 +3379,10 @@ class AppRuleBlocker(
         val request = outcome.request
         val offerId = UUID.randomUUID().toString()
         val policyFingerprint = GuardianApprovalPolicyFingerprint.forSettings(latestSettings)
+        val normalizedLatest = normalizedGuardianSnapshot(latestSettings)
+        // Each gate below stores why it refused, so the end of this function can tell a result
+        // that was replaced from one that failed after it matched.
+        var gate = GuardianOutcomeGate.MATCH
         val deadlineElapsedRealtimeMs = synchronized(runtimeLock) {
             if (!isCurrentGuardianApprovalOutcomeLocked(outcome, workerInstanceToken)) {
                 return
@@ -3393,41 +3402,47 @@ class AppRuleBlocker(
         }
         val permit = synchronized(runtimeLock) {
             reserveExternalEffectLocked {
-                isCurrentGuardianApprovalOutcomeLocked(outcome, workerInstanceToken) &&
-                    isCurrentGuardianApprovalCheckLocked(request) &&
+                gate = classifyGuardianOutcomeLocked(
+                    outcome,
+                    workerInstanceToken,
+                    latestSettings,
+                    normalizedLatest
+                )
+                gate == GuardianOutcomeGate.MATCH &&
                     legacyDisplayState() == DisplayState.UNLOCKED &&
-                    runtimeMatchesSettings(outcome, latestSettings) &&
                     isGuardianApprovalEvaluationWindowCurrent(outcome)
             }
         }
         if (permit == null) {
-            if (isCurrentGuardianApprovalCheck(request) &&
-                !isGuardianApprovalEvaluationWindowCurrent(outcome)
-            ) {
-                refreshRuntimeForGuardianCheck(request.checkIdentity())
-            }
+            refreshAfterUnusableGuardianOutcome(outcome, gate)
             return
         }
         if (!startExternalEffect(permit) {
-                isCurrentGuardianApprovalOutcome(outcome, workerInstanceToken) &&
-                    isCurrentGuardianApprovalCheck(request) &&
+                gate = classifyGuardianOutcomeLocked(
+                    outcome,
+                    workerInstanceToken,
+                    latestSettings,
+                    normalizedLatest
+                )
+                gate == GuardianOutcomeGate.MATCH &&
                     legacyDisplayState() == DisplayState.UNLOCKED &&
                     isGuardianApprovalEvaluationWindowCurrent(outcome)
             }
         ) {
-            if (isCurrentGuardianApprovalCheck(request) &&
-                !isGuardianApprovalEvaluationWindowCurrent(outcome)
-            ) {
-                refreshRuntimeForGuardianCheck(request.checkIdentity())
-            }
+            refreshAfterUnusableGuardianOutcome(outcome, gate)
             return
         }
         var authorizationSent = false
         var waitingForConfirmationTimeout = false
         try {
             if (!beginExternalEffectCall(permit) {
-                    isCurrentGuardianApprovalOutcome(outcome, workerInstanceToken) &&
-                        isCurrentGuardianApprovalCheck(request) &&
+                    gate = classifyGuardianOutcomeLocked(
+                        outcome,
+                        workerInstanceToken,
+                        latestSettings,
+                        normalizedLatest
+                    )
+                    gate == GuardianOutcomeGate.MATCH &&
                         legacyDisplayState() == DisplayState.UNLOCKED &&
                         isGuardianApprovalEvaluationWindowCurrent(outcome)
                 }
@@ -3445,10 +3460,13 @@ class AppRuleBlocker(
                 return
             }
             authorizationSent = synchronized(runtimeLock) {
-                val stillCurrent = isCurrentGuardianApprovalOutcomeLocked(
+                gate = classifyGuardianOutcomeLocked(
                     outcome,
-                    workerInstanceToken
-                ) && runtimeMatchesSettings(outcome, latestSettings) &&
+                    workerInstanceToken,
+                    latestSettings,
+                    normalizedLatest
+                )
+                val stillCurrent = gate == GuardianOutcomeGate.MATCH &&
                     isGuardianApprovalEvaluationWindowCurrent(outcome)
                 if (!stillCurrent ||
                     !guardianApprovalCoordinator.offerConfirmation(
@@ -3483,12 +3501,17 @@ class AppRuleBlocker(
             completeExternalEffectCall(permit)
             finishExternalEffect(permit)
             if (!authorizationSent && !waitingForConfirmationTimeout) {
-                if (isCurrentGuardianApprovalCheck(request) &&
-                    !isGuardianApprovalEvaluationWindowCurrent(outcome)
-                ) {
-                    refreshRuntimeForGuardianCheck(request.checkIdentity())
-                } else {
-                    failGuardianCheckIfCurrent(request.checkIdentity())
+                when {
+                    gate == GuardianOutcomeGate.WORKER_REPLACED ->
+                        refreshRuntimeForGuardianCheck(request.checkIdentity())
+                    // The check was current when the gate decided, so its timeout is still armed
+                    // (every cancel of that job completes or closes the check) and ends it.
+                    gate == GuardianOutcomeGate.SUPERSEDED ||
+                        gate == GuardianOutcomeGate.SETTINGS_DIFFER -> Unit
+                    isCurrentGuardianApprovalCheck(request) &&
+                        !isGuardianApprovalEvaluationWindowCurrent(outcome) ->
+                        refreshRuntimeForGuardianCheck(request.checkIdentity())
+                    else -> failGuardianCheckIfCurrent(request.checkIdentity())
                 }
             }
         }
@@ -3599,21 +3622,67 @@ class AppRuleBlocker(
         outcome.acceptedRuntimeRevision == latestRuntimeRevision &&
         isCurrentGuardianApprovalCheckLocked(outcome.request)
 
-    private fun runtimeMatchesSettings(
+    /**
+     * Why a guardian evaluation outcome cannot be used, checked in this order. The answer comes
+     * from one [runtimeLock] block, so it cannot change between two reads.
+     */
+    private enum class GuardianOutcomeGate {
+        /** The check ended, is no longer CHECKING, or the connection ended. Nothing is owed. */
+        CHECK_NOT_CURRENT,
+
+        /**
+         * A worker that was replaced made it. It publishes no guardian result, and a submission
+         * that is not a publication can replace it without queuing a new evaluation, so only a
+         * trigger queues one.
+         */
+        WORKER_REPLACED,
+
+        /** Same worker, older runtime revision. The newer publication already queued a new one. */
+        SUPERSEDED,
+
+        /** Current, but the settings store differs from what the runtime applied. */
+        SETTINGS_DIFFER,
+
+        MATCH
+    }
+
+    private fun classifyGuardianOutcome(
         outcome: DecisionOutcome.GuardianApprovalEvaluationReady,
+        workerInstanceToken: AppRuleWorkerInstanceToken,
         settings: Settings
-    ): Boolean {
-        val normalizedSnapshot = runCatching {
-            settings.appRuleSnapshot.normalized().takeIf { it.isValid }
-        }.getOrNull() ?: return false
-        val runtime = outcome.request.let { request ->
-            synchronized(runtimeLock) {
-                if (latestRuntimeRevision != outcome.acceptedRuntimeRevision ||
-                    request.lifecycleGeneration != currentLifecycleGeneration()
-                ) return false
-                ruleRuntimeSnapshotLocked()
-            }
+    ): GuardianOutcomeGate {
+        val normalizedSnapshot = normalizedGuardianSnapshot(settings)
+        return synchronized(runtimeLock) {
+            classifyGuardianOutcomeLocked(outcome, workerInstanceToken, settings, normalizedSnapshot)
         }
+    }
+
+    private fun normalizedGuardianSnapshot(settings: Settings): AppRuleSnapshot? =
+        runCatching { settings.appRuleSnapshot.normalized().takeIf { it.isValid } }.getOrNull()
+
+    private fun classifyGuardianOutcomeLocked(
+        outcome: DecisionOutcome.GuardianApprovalEvaluationReady,
+        workerInstanceToken: AppRuleWorkerInstanceToken,
+        settings: Settings,
+        normalizedSnapshot: AppRuleSnapshot?
+    ): GuardianOutcomeGate = when {
+        !isCurrentGuardianApprovalCheckLocked(outcome.request) ->
+            GuardianOutcomeGate.CHECK_NOT_CURRENT
+        // Before the revision: a replaced worker can also be a stale revision, and only the
+        // replacement needs a trigger.
+        !workerInstanceMatchesLocked(workerInstanceToken) -> GuardianOutcomeGate.WORKER_REPLACED
+        outcome.acceptedRuntimeRevision != latestRuntimeRevision -> GuardianOutcomeGate.SUPERSEDED
+        !settingsMatchRuntimeLocked(settings, normalizedSnapshot) ->
+            GuardianOutcomeGate.SETTINGS_DIFFER
+        else -> GuardianOutcomeGate.MATCH
+    }
+
+    private fun settingsMatchRuntimeLocked(
+        settings: Settings,
+        normalizedSnapshot: AppRuleSnapshot?
+    ): Boolean {
+        if (normalizedSnapshot == null) return false
+        val runtime = ruleRuntimeSnapshotLocked()
         return normalizedSnapshot == runtime.snapshot &&
             safeResetTime(settings.useDayResetHour, settings.useDayResetMinute) == runtime.resetTime &&
             settings.useDayGenerationStartedAtMs == runtime.useDayGenerationStartedAtMs &&
@@ -3622,6 +3691,27 @@ class AppRuleBlocker(
                 statisticsTrackingEnabled = settings.isAppUsageTrackingEnabled,
                 hasActiveTimeBasedRules = settings.appRuleSnapshot.appRules.any { it.isActive }
             ) == runtime.usageTrackingDecision
+    }
+
+    /** What to do when the launch gates refused an outcome. Only these three need a trigger. */
+    private suspend fun refreshAfterUnusableGuardianOutcome(
+        outcome: DecisionOutcome.GuardianApprovalEvaluationReady,
+        gate: GuardianOutcomeGate
+    ) {
+        val request = outcome.request
+        when (gate) {
+            GuardianOutcomeGate.WORKER_REPLACED ->
+                refreshRuntimeForGuardianCheck(request.checkIdentity())
+            GuardianOutcomeGate.MATCH ->
+                if (isCurrentGuardianApprovalCheck(request) &&
+                    !isGuardianApprovalEvaluationWindowCurrent(outcome)
+                ) {
+                    refreshRuntimeForGuardianCheck(request.checkIdentity())
+                }
+            GuardianOutcomeGate.CHECK_NOT_CURRENT,
+            GuardianOutcomeGate.SUPERSEDED,
+            GuardianOutcomeGate.SETTINGS_DIFFER -> Unit
+        }
     }
 
     private fun guardianDenialRows(
