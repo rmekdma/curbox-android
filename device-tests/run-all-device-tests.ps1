@@ -161,25 +161,15 @@ try {
     if ($commonLoaded -and $suiteBackupReady) {
         try {
             Write-Host "`nRestoring suite settings and accessibility baseline..." -ForegroundColor Cyan
-            Complete-DeviceTest `
-                -BackupPath $suiteBackupPath `
-                -TargetPackages $suiteTargetPackages `
-                -AccessibilitySettings $suiteAccessibilityBaseline
-
             $cleanupErrors = @()
-            # Complete-DeviceTest only warns when the live restore fails. Without it the bytes match the
-            # baseline while a live service keeps the last test rules, so the suite must fail here.
             try {
-                if ((Get-TestDeviceShellOutput -Command "dumpsys package neth.iecal.curbox.debug") -match 'User 0:[^\r\n]*stopped=true') {
-                    # A stopped package drops every broadcast, including the restore patch.
-                    Start-TestApp -PackageName "neth.iecal.curbox.debug" -ActivityName "neth.iecal.curbox.ui.activity.FragmentActivity"
-                    Invoke-TestDeviceShell -Command "input keyevent 3"
-                }
-                Set-DeviceSettingsFields -Json ([System.IO.File]::ReadAllText($suiteBackupPath)) -PackageName "neth.iecal.curbox.debug"
-                # The patch rewrites the file through Gson; restore once more so the bytes match the baseline.
-                Restore-DeviceSettings -BackupPath $suiteBackupPath | Out-Null
+                Complete-DeviceTest `
+                    -BackupPath $suiteBackupPath `
+                    -TargetPackages $suiteTargetPackages `
+                    -AccessibilitySettings $suiteAccessibilityBaseline
             } catch {
-                $cleanupErrors += "Live settings restore failed: $($_.Exception.Message)"
+                # Complete-DeviceTest throws after finishing its cleanup; keep going so the rebind check below still runs.
+                $cleanupErrors += $_.Exception.Message
             }
             $debugComponent = "neth.iecal.curbox.debug/neth.iecal.curbox.services.AppBlockerService"
             $baselineServices = @(([string]$suiteAccessibilityBaseline.EnabledServices) -split ':' | Where-Object { $_ })

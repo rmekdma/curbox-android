@@ -248,6 +248,7 @@ function Complete-DeviceTest(
         $hasSettingsBackup = ($script:DeviceTestSettingsBackupPath -eq $resolvedBackupPath)
     }
 
+    $settingsRestoreError = $null
     if ($hasSettingsBackup) {
         try {
             Clear-TestAppRules -PackageName $PackageName | Out-Null
@@ -259,7 +260,9 @@ function Complete-DeviceTest(
             Start-Sleep -Milliseconds 500
             Restore-DeviceSettings -BackupPath $BackupPath -PackageName $PackageName | Out-Null
         } catch {
-            Write-Host "[WARN] Could not restore settings backup: $($_.Exception.Message)" -ForegroundColor Yellow
+            # Remembered and thrown after the remaining cleanup, so the script fails instead of leaving stale live settings unnoticed.
+            $settingsRestoreError = $_.Exception.Message
+            Write-Host "[WARN] Could not restore settings backup: $settingsRestoreError" -ForegroundColor Yellow
         }
     } else {
         Write-Host "[WARN] No current-run settings backup exists; skipped test override cleanup to preserve current grants and skips." -ForegroundColor Yellow
@@ -285,6 +288,9 @@ function Complete-DeviceTest(
         Invoke-TestDeviceShell -Command "input keyevent 3"
     } catch {
         Write-Host "[WARN] Could not return the device to Home: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    if ($settingsRestoreError) {
+        throw "Settings restore failed: $settingsRestoreError"
     }
 }
 
@@ -376,10 +382,17 @@ function Restore-DeviceSettings([string]$BackupPath, [string]$PackageName = "net
         return $false
     }
     # Patch first so live processes reload the baseline; the cp below still runs so the file bytes equal the backup.
+    $patchError = $null
     try {
+        # A stopped package (after force-stop) drops every broadcast, so the patch receiver never runs.
+        if ((Get-TestDeviceShellOutput -Command "dumpsys package $PackageName") -match 'User 0:[^
+]*stopped=true') {
+            Start-TestApp -PackageName $PackageName -ActivityName "neth.iecal.curbox.ui.activity.FragmentActivity"
+            Invoke-TestDeviceShell -Command "input keyevent 3"
+        }
         Set-DeviceSettingsFields -Json ([System.IO.File]::ReadAllText($BackupPath)) -PackageName $PackageName
     } catch {
-        Write-Host "[WARN] Live settings restore through the patch seam failed: $($_.Exception.Message)" -ForegroundColor Yellow
+        $patchError = $_.Exception.Message
     }
     Push-TestDeviceFile -LocalPath $BackupPath -RemotePath "/data/local/tmp/settings_backup.json"
     Invoke-TestDeviceShell -Command "run-as $PackageName cp /data/local/tmp/settings_backup.json files/datastore/settings.json"
@@ -387,6 +400,9 @@ function Restore-DeviceSettings([string]$BackupPath, [string]$PackageName = "net
     Invoke-TestDeviceShell -Command "rm -f /data/local/tmp/settings_backup.json"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
+    if ($patchError) {
+        throw "Live settings restore through the patch seam failed (backup file was still restored): $patchError"
+    }
     return $true
 }
 

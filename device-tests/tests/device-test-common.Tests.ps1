@@ -664,16 +664,54 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
 
-        It "still copies the backup file when the patch seam fails" {
+        It "throws after still copying the backup file when the patch seam fails" {
             $backupPath = Join-Path $TestDrive "settings_backup_seam_fail.json"
             [System.IO.File]::WriteAllText($backupPath, '{"useDayResetHour":4}')
             $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=0" }
 
+            { Restore-DeviceSettings -BackupPath $backupPath } | Should Throw "Settings patch was not applied (result=0)"
+
+            ($script:restoredCommands -contains "run-as neth.iecal.curbox.debug cp /data/local/tmp/settings_backup.json files/datastore/settings.json") | Should Be $true
+            ($script:restoredCommands -contains "run-as neth.iecal.curbox.debug chmod 660 files/datastore/settings.json") | Should Be $true
+            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
+        }
+
+        It "starts the app and presses Home before the patch broadcast when the package is stopped" {
+            $backupPath = Join-Path $TestDrive "settings_backup_stopped.json"
+            [System.IO.File]::WriteAllText($backupPath, '{"useDayResetHour":4}')
+            $script:events = @()
+            $script:DeviceTestShellHandler = { param($Command) $script:events += "shell:$Command" }
+            $script:DeviceTestShellOutputHandler = {
+                param($Command)
+                $script:events += "output:$Command"
+                if ($Command -like "dumpsys package*") { return "  User 0: ceDataInode=1 installed=true hidden=false suspended=false stopped=true notLaunched=false" }
+                return "Broadcast completed: result=-1"
+            }
+
             $result = Restore-DeviceSettings -BackupPath $backupPath
 
             $result | Should Be $true
-            ($script:restoredCommands -contains "run-as neth.iecal.curbox.debug cp /data/local/tmp/settings_backup.json files/datastore/settings.json") | Should Be $true
-            ($script:restoredCommands -contains "run-as neth.iecal.curbox.debug chmod 660 files/datastore/settings.json") | Should Be $true
+            $start = [array]::IndexOf($script:events, "shell:am start -n neth.iecal.curbox.debug/neth.iecal.curbox.ui.activity.FragmentActivity")
+            $homeKey = [array]::IndexOf($script:events, "shell:input keyevent 3")
+            $patch = [array]::IndexOf($script:events, "output:am broadcast -a neth.iecal.curbox.debug.action.APPLY_TEST_SETTINGS_PATCH -p neth.iecal.curbox.debug")
+            ($start -ge 0) | Should Be $true
+            ($homeKey -gt $start) | Should Be $true
+            ($patch -gt $homeKey) | Should Be $true
+            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
+        }
+
+        It "does not start the app when the package is running" {
+            $backupPath = Join-Path $TestDrive "settings_backup_running.json"
+            [System.IO.File]::WriteAllText($backupPath, '{}')
+            $script:DeviceTestShellOutputHandler = {
+                param($Command)
+                if ($Command -like "dumpsys package*") { return "  User 0: installed=true stopped=false notLaunched=false" }
+                return "Broadcast completed: result=-1"
+            }
+
+            Restore-DeviceSettings -BackupPath $backupPath | Out-Null
+
+            ($script:restoredCommands -match "^am start ").Count | Should Be 0
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
     }
@@ -697,6 +735,23 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
             $clearIndex = [array]::IndexOf($script:cleanupOrder, "clear")
             $restoreIndex = [array]::IndexOf($script:cleanupOrder, "restore")
             ($clearIndex -ge 0 -and $restoreIndex -gt $clearIndex) | Should Be $true
+            $global:DeviceTestUnexpectedAdbCalls | Should Be 0
+        }
+
+        It "throws the settings restore failure only after the remaining cleanup steps ran" {
+            $backupPath = Join-Path $TestDrive "settings_backup_cleanup_fail.json"
+            [System.IO.File]::WriteAllText($backupPath, "{}")
+            $script:DeviceTestSettingsBackupPath = [System.IO.Path]::GetFullPath($backupPath)
+            $script:cleanupCommands = @()
+            $script:DeviceTestShellHandler = { param($Command) $script:cleanupCommands += $Command }
+            $script:DeviceTestFilePushHandler = { param($LocalPath, $RemotePath) }
+            $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) }
+            $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=0" }
+
+            { Complete-DeviceTest -BackupPath $backupPath -TargetPackages @("com.example.target") } | Should Throw "Settings restore failed"
+
+            ($script:cleanupCommands -contains "am force-stop com.example.target") | Should Be $true
+            $script:cleanupCommands[-1] | Should Be "input keyevent 3"
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
     }
