@@ -339,6 +339,9 @@ class AppRuleBlocker(
     private val pluginSettlementWake = Channel<Unit>(Channel.CONFLATED)
     private var pluginSettlementJob: Job? = null
     private var settingsJob: kotlinx.coroutines.Job? = null
+
+    /** Main thread. The last settings value that was applied. A refresh trigger publishes it again. */
+    private var appliedSettings: Settings? = null
     private var notificationTickJob: kotlinx.coroutines.Job? = null
     private var liveNotificationJob: kotlinx.coroutines.Job? = null
     private val guardianApprovalCoordinator = GuardianApprovalCoordinator()
@@ -892,6 +895,7 @@ class AppRuleBlocker(
             logNonFatal(error)
             return true
         }
+        appliedSettings = settings
         awaitingSettingsGeneration = 0L
         setupReady = true
         startNotificationTicker(connectionGeneration)
@@ -1213,6 +1217,7 @@ class AppRuleBlocker(
         )
         val accepted = isAcceptedRuntimeRevision(runtimeRevision)
         if (accepted) {
+            appliedSettings = settings
             runtimePublicationBeforeWorkerHandoff?.invoke(runtimeRevision)
             submitRuntimePublication(
                 connectionGeneration = connectionGeneration,
@@ -1224,6 +1229,32 @@ class AppRuleBlocker(
             scheduleNextSettlementAlarm()
         }
         return accepted
+    }
+
+    /**
+     * Main thread. A publication without a settings value: it takes a new identity and revision
+     * here and runs the same publication steps as a settings value, with the settings that were
+     * last applied. Does nothing before the first settings were applied.
+     */
+    private fun publishRefreshTrigger(connectionGeneration: Long) {
+        checkOwner("publishRefreshTrigger")
+        if (!isReadyForChecks(connectionGeneration)) return
+        val settings = appliedSettings ?: return
+        val published = sourceOrderSequencer.reserveRuntimePublication()
+        applyAndSubmitRuntimePublication(
+            connectionGeneration = connectionGeneration,
+            settings = settings,
+            sourceOrderIdentity = published.sourceOrderIdentity,
+            runtimeRevision = published.runtimeRevision
+        )
+        if (!isReadyForChecks(connectionGeneration)) return
+        // A refresh is also useful when the package reader returned the same set: the
+        // window/root provider may have recovered since the last event.
+        postVisibleApplicationCheck(
+            connectionGeneration = connectionGeneration,
+            observationKind = ObservationKind.REFRESH
+        )
+        updateLiveNotification()
     }
 
     /**
@@ -2167,39 +2198,20 @@ class AppRuleBlocker(
             if (intent?.action != INTENT_ACTION_REFRESH_APP_RULES) return
             if (!isReadyForChecks()) return
             val connectionGeneration = lifecycleGeneration.get()
-            // The broadcast is the source observation. Keep its revision with the coroutine even
-            // if the coroutine later waits for the shared publication path.
-            val reservation = sourceOrderSequencer.reserveRuntimePublication()
-            // Settings flow is authoritative. This action exists for the same UI to service
-            // refresh path as the legacy blocker and simply triggers a harmless re-read.
+            // The settings flow is the only source of settings values. This broadcast re-reads
+            // the package scope and posts a trigger without a value. Identity and revision are
+            // taken on the owner, in the trigger task.
             scope.launch {
                 try {
                     if (!isReadyForChecks(connectionGeneration)) return@launch
                     refreshMutex.withLock {
                         if (!isReadyForChecks(connectionGeneration)) return@withLock
                         refreshPackageScope(
-                            runtimeRevision = reservation.runtimeRevision,
                             connectionGeneration = connectionGeneration,
                             writeOnOwner = true
                         )
-                        val settings = settingsInput.readCurrent()
-                        if (!isReadyForChecks(connectionGeneration)) return@withLock
                         postToOwner("refresh broadcast") {
-                            applyAndSubmitRuntimePublication(
-                                connectionGeneration = connectionGeneration,
-                                settings = settings,
-                                sourceOrderIdentity = reservation.sourceOrderIdentity,
-                                runtimeRevision = reservation.runtimeRevision
-                            )
-                            if (!isReadyForChecks(connectionGeneration)) return@postToOwner
-                            // A refresh is also useful when the package reader returned the same
-                            // set: the window/root provider may have recovered since the last
-                            // event.
-                            postVisibleApplicationCheck(
-                                connectionGeneration = connectionGeneration,
-                                observationKind = ObservationKind.REFRESH
-                            )
-                            updateLiveNotification()
+                            publishRefreshTrigger(connectionGeneration)
                         }
                     }
                 } catch (error: CancellationException) {
@@ -3815,7 +3827,6 @@ class AppRuleBlocker(
 
     /** Keep the existing private no-argument test seam for the unversioned setup refresh. */
     private fun refreshPackageScope(): Boolean = refreshPackageScope(
-        runtimeRevision = null,
         connectionGeneration = null
     )
 
@@ -3825,7 +3836,6 @@ class AppRuleBlocker(
      * write ahead of it. The result is then always false because nothing has changed yet.
      */
     private fun refreshPackageScope(
-        runtimeRevision: RuntimeRevision? = null,
         connectionGeneration: Long? = null,
         writeOnOwner: Boolean = false
     ): Boolean {
@@ -3834,10 +3844,10 @@ class AppRuleBlocker(
         val reader = packageScopeReader ?: return false
         fun commit(launchable: Set<String>?, essential: Set<String>): Boolean {
             if (!writeOnOwner) {
-                return writePackageScope(launchable, essential, runtimeRevision, connectionGeneration)
+                return writePackageScope(launchable, essential, connectionGeneration)
             }
             postToOwner("package scope") {
-                writePackageScope(launchable, essential, runtimeRevision, connectionGeneration)
+                writePackageScope(launchable, essential, connectionGeneration)
             }
             return false
         }
@@ -3861,15 +3871,11 @@ class AppRuleBlocker(
     private fun writePackageScope(
         launchable: Set<String>?,
         essential: Set<String>,
-        runtimeRevision: RuntimeRevision?,
         connectionGeneration: Long?
     ): Boolean {
         checkOwner("writePackageScope")
         return synchronized(runtimeLock) {
             if (connectionGeneration != null && lifecycleGeneration.get() != connectionGeneration) {
-                return false
-            }
-            if (runtimeRevision != null && runtimeRevision.value <= latestRuntimeRevision.value) {
                 return false
             }
             val changed = (launchable != null && launchable != launchablePackages) ||

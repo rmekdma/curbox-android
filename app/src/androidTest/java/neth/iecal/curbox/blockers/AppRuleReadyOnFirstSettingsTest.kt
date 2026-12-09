@@ -284,6 +284,32 @@ class AppRuleReadyOnFirstSettingsTest {
         }
     }
 
+    @Test
+    fun refreshBroadcastKeepsTheAppliedSettingsAndReadsOnlyThePackageScope() {
+        // The store now reads as settings without the rule, as a stale or different read would.
+        // The refresh broadcast must not apply that read. Only the collector gives values, so
+        // the rule from the first settings still covers the app once the package scope allows it.
+        val essential = AtomicReference(setOf(DENIED))
+        val input = GatedInput(deniedSettings(), current = Settings())
+        Fixture(listOf(input), essential).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            input.release()
+            awaitReady(fixture.blocker)
+            fixture.setupReceivers()
+            awaitQuiescent(fixture.blocker)
+            assertTrue("an essential app was covered", fixture.windows.shown.isEmpty())
+
+            essential.set(emptySet())
+            fixture.sendRefreshBroadcast()
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+            assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
     /**
      * The first read waits for [release]. [changes] is the change flow the test drives. With
      * [collectFailures] above zero the initial read fails at once, and the first [collectFailures]
@@ -292,7 +318,8 @@ class AppRuleReadyOnFirstSettingsTest {
     private class GatedInput(
         private val settings: Settings,
         private val failure: Exception? = null,
-        private val collectFailures: Int = 0
+        private val collectFailures: Int = 0,
+        private val current: Settings? = null
     ) : AppRuleSettingsInput {
         private val released = CountDownLatch(1)
         private val returned = CountDownLatch(1)
@@ -320,7 +347,7 @@ class AppRuleReadyOnFirstSettingsTest {
             }
         }
 
-        override suspend fun readCurrent(): Settings = settings
+        override suspend fun readCurrent(): Settings = current ?: settings
 
         fun release() = released.countDown()
 
