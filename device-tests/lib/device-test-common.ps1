@@ -385,8 +385,7 @@ function Restore-DeviceSettings([string]$BackupPath, [string]$PackageName = "net
     $patchError = $null
     try {
         # A stopped package (after force-stop) drops every broadcast, so the patch receiver never runs.
-        if ((Get-TestDeviceShellOutput -Command "dumpsys package $PackageName") -match 'User 0:[^
-]*stopped=true') {
+        if ((Get-TestDeviceShellOutput -Command "dumpsys package $PackageName") -match 'User 0:[^\r\n]*stopped=true') {
             Start-TestApp -PackageName $PackageName -ActivityName "neth.iecal.curbox.ui.activity.FragmentActivity"
             Invoke-TestDeviceShell -Command "input keyevent 3"
         }
