@@ -949,7 +949,7 @@ try {
     $originalSettings = $rawSettings | ConvertFrom-Json
     Set-DeviceAwake $true
     $settings = Get-DeviceSettings -PackageName $packageName -AsObject
-    if ($settings.guardianAuthConfig.isConfigured) {
+    if (Test-GuardianAuthConfig $settings) {
         throw "The device has a guardian PIN configured; this test requires the existing unset-PIN test setup."
     }
     $delayConfig = $settings.settingsChangeDelayConfig2

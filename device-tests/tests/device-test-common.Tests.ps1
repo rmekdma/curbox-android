@@ -166,6 +166,92 @@ ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
         }
     }
 
+    Context "Test-GuardianAuthConfig on stored settings JSON" {
+        It "detects a stored password although the JSON has no isConfigured field" {
+            $stored = '{"guardianAuthConfig":{"passwordSalt":"c2FsdA==","passwordVerifier":"dmVyaWZpZXI=","kdfAlgorithm":"PBKDF2WithHmacSHA256","kdfIterations":120000}}' | ConvertFrom-Json
+            (Test-GuardianAuthConfig -SettingsOrAuth $stored) | Should Be $true
+        }
+
+        It "treats the default stored config as not configured" {
+            $stored = '{"guardianAuthConfig":{"passwordSalt":"","passwordVerifier":"","kdfAlgorithm":"PBKDF2WithHmacSHA256","kdfIterations":120000}}' | ConvertFrom-Json
+            (Test-GuardianAuthConfig -SettingsOrAuth $stored) | Should Be $false
+        }
+    }
+
+    Context "Device test baseline" {
+        $dirty = @'
+{
+  "useDayResetHour": 4,
+  "guardianAuthConfig": {"passwordSalt":"c2FsdA==","passwordVerifier":"dmVyaWZpZXI=","kdfAlgorithm":"PBKDF2WithHmacSHA256","kdfIterations":120000},
+  "appRuleSnapshot": {"appGroups":[{"id":"g1"}],"appRules":[{"id":"r1"}]},
+  "appRuleOverrideState": {"useDayId":"2026-12-09","useDayGenerationStartedAtMs":5,"grants":[{"ruleId":"r1"}],"skips":[{"ruleId":"r1"}]},
+  "appRuleRolloverState": {"pools":{"r1":{"ruleId":"r1","accumulatedMinutes":0}}},
+  "settingsChangeDelayConfig2": {"isEnabled":true,"delayMinutes":5,"requireTamperProtectionOff":false,
+    "pendingChanges":[{"field":"APP_RULES","newValueJson":"{}"},{"field":"BLOCKED_KEYWORDS","newValueJson":"[]"}]}
+}
+'@
+
+        It "reports every kind of leftover in a polluted settings object" {
+            $text = (Get-DeviceTestBaselineViolations ($dirty | ConvertFrom-Json)) -join "|"
+            ($text -match "guardian password") | Should Be $true
+            ($text -match "1 rule") | Should Be $true
+            ($text -match "1 group") | Should Be $true
+            ($text -match "1 grant") | Should Be $true
+            ($text -match "1 skip") | Should Be $true
+            ($text -match "1 pool") | Should Be $true
+            ($text -match "APP_RULES") | Should Be $true
+        }
+
+        It "reports each pollution on its own" {
+            $auth = '{"guardianAuthConfig":{"passwordSalt":"","passwordVerifier":"x"}}' | ConvertFrom-Json
+            @(Get-DeviceTestBaselineViolations $auth).Count | Should Be 1
+            $rule = '{"appRuleSnapshot":{"appGroups":[],"appRules":[{"id":"r"}]}}' | ConvertFrom-Json
+            @(Get-DeviceTestBaselineViolations $rule).Count | Should Be 1
+        }
+
+        It "accepts the default settings and ignores unrelated pending changes" {
+            $clean = @'
+{"guardianAuthConfig":{"passwordSalt":"","passwordVerifier":""},"appRuleSnapshot":{"appGroups":[],"appRules":[]},
+ "appRuleOverrideState":{"grants":[],"skips":[]},"appRuleRolloverState":{"pools":{}},
+ "settingsChangeDelayConfig2":{"pendingChanges":[{"field":"BLOCKED_KEYWORDS"}]}}
+'@
+            @(Get-DeviceTestBaselineViolations ($clean | ConvertFrom-Json)).Count | Should Be 0
+        }
+
+        It "fails on missing settings instead of passing as clean" {
+            @(Get-DeviceTestBaselineViolations $null).Count | Should Be 1
+        }
+
+        It "produces fields that leave no violations once applied" {
+            $settings = $dirty | ConvertFrom-Json
+            $fields = Get-DeviceTestBaselineFields $settings
+            $applied = $dirty | ConvertFrom-Json
+            foreach ($name in $fields.Keys) { $applied.$name = ($fields[$name] | ConvertTo-Json -Depth 25 | ConvertFrom-Json) }
+            @(Get-DeviceTestBaselineViolations $applied).Count | Should Be 0
+        }
+
+        It "keeps unrelated fields and non-rule pending changes untouched" {
+            $fields = Get-DeviceTestBaselineFields ($dirty | ConvertFrom-Json)
+            ($fields.Keys -contains "useDayResetHour") | Should Be $false
+            $pending = @($fields['settingsChangeDelayConfig2'].pendingChanges)
+            $pending.Count | Should Be 1
+            $pending[0].field | Should Be "BLOCKED_KEYWORDS"
+            $fields['settingsChangeDelayConfig2'].delayMinutes | Should Be 5
+        }
+
+        It "does not touch the delay config when no rule change is pending" {
+            $fields = Get-DeviceTestBaselineFields ('{"settingsChangeDelayConfig2":{"pendingChanges":[]}}' | ConvertFrom-Json)
+            ($fields.Keys -contains "settingsChangeDelayConfig2") | Should Be $false
+        }
+
+        It "serializes empty collections as JSON arrays and objects" {
+            $json = ConvertTo-Json -InputObject (Get-DeviceTestBaselineFields $null) -Depth 25 -Compress
+            ($json -match '"appRules":\[\]') | Should Be $true
+            ($json -match '"grants":\[\]') | Should Be $true
+            ($json -match '"pools":\{\}') | Should Be $true
+        }
+    }
+
     Context "Get-NodeBounds" {
         It "parses node bounds correctly from xml" {
             $xml = '<node text="Confirm" bounds="[100,200][300,400]"/>'
