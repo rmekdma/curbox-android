@@ -557,7 +557,9 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
         // evaluation, which is held. The reserve gate finds a replaced worker. Only a trigger
         // can queue another evaluation, so exactly one more must arrive before the held one is
         // released. Releasing the held one would otherwise offer the app by itself and hide a
-        // missing trigger.
+        // missing trigger. The test gate holds every later result of the same check until it is
+        // released, so the trigger's result is counted at the worker and offered only after the
+        // release.
         val foregroundRead = AtomicReference<(() -> Unit)?>(null)
         val fixture = createConfirmationHostFixture(
             includeRemainingRule = false,
@@ -599,8 +601,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
             }
             fixture.releaseOutcomeGate()
             awaitCount("evaluation results", 3) { observation.outcomes.get() }
-            allowed.awaitBroadcast("ALLOWED from the trigger's evaluation")
-            awaitQuiescent(fixture.blocker)
 
             assertNull("the foreground read hook failed", hookError.get())
             assertTrue("the hook must run before the handler holds a permit", fired.get())
@@ -610,8 +610,17 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 observation.publications.get()
             )
             fixture.releaseOutcomeGate(replacementGateId)
+            allowed.awaitBroadcast("ALLOWED from the trigger's evaluation")
             awaitQuiescent(fixture.blocker)
 
+            assertEquals(
+                "only the trigger's evaluation offers the app",
+                1,
+                fixture.confirmationResults().count {
+                    it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
+                        GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED
+                }
+            )
             assertEquals(
                 "the held result adds no evaluation",
                 3,
