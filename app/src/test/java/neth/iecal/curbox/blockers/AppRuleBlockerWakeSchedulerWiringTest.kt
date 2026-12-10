@@ -232,11 +232,13 @@ class AppRuleBlockerWakeSchedulerWiringTest {
             }
         )
 
-        val blocker = AppRuleBlocker().apply {
+        val ownerQueue = QueueOwnerPost()
+        val blocker = AppRuleBlocker(ownerPost = ownerQueue).apply {
             wallClockMsProvider = { nowMs }
             elapsedRealtimeMsProvider = { 10_000L }
             wakeScheduler = fakeScheduler
             rolloverCoordinator = coordinator
+            visibleApplicationCheckPostDelayed = { _, _ -> true }
         }
 
         setField(blocker, "setupReady", true)
@@ -250,6 +252,65 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         assertTrue(latch.await(2, java.util.concurrent.TimeUnit.SECONDS))
         assertTrue(reconciled.get())
 
+        // The wake drops the old registration. Only the catchup's owner task books the next one.
+        val catchup = ownerQueue.awaitNext()
+        assertFalse(fakeScheduler.hasScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY))
+        catchup.run()
+        ownerQueue.runAll()
+        assertTrue(fakeScheduler.hasScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY))
+
         blocker.onDestroy()
+    }
+
+    @Test
+    fun destroyDropsOwnerTasksThatHaveNotRunYet() {
+        val ownerQueue = QueueOwnerPost()
+        val blocker = AppRuleBlocker(ownerPost = ownerQueue).apply {
+            elapsedRealtimeMsProvider = { 10_000L }
+        }
+        val ran = AtomicInteger(0)
+        blocker.postToOwner("before destroy") { ran.incrementAndGet() }
+
+        blocker.onDestroy()
+        ownerQueue.runAll()
+
+        assertEquals(0, ran.get())
+    }
+
+    @Test
+    fun measuredDestroyDropsOwnerTasksThatHaveNotRunYet() {
+        val ownerQueue = QueueOwnerPost()
+        val blocker = AppRuleBlocker(ownerPost = ownerQueue).apply {
+            elapsedRealtimeMsProvider = { 10_000L }
+        }
+        val ran = AtomicInteger(0)
+        blocker.postToOwner("before destroy") { ran.incrementAndGet() }
+
+        blocker.onDestroyForMeasurement(totalDrainBudgetMs = 1_000L)
+        ownerQueue.runAll()
+
+        assertEquals(0, ran.get())
+    }
+
+    /** Holds owner tasks until the test runs them, in post order, on the test thread. */
+    private class QueueOwnerPost : OwnerPost {
+        private val tasks = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+
+        fun awaitNext(): Runnable =
+            checkNotNull(tasks.poll(2, java.util.concurrent.TimeUnit.SECONDS)) { "no owner task was posted" }
+
+        fun runAll() {
+            while (true) (tasks.poll() ?: return).run()
+        }
+
+        override fun post(task: Runnable) {
+            tasks.add(task)
+        }
+
+        override fun isOwnerThread(): Boolean = true
+
+        override fun removeAll() {
+            tasks.clear()
+        }
     }
 }
