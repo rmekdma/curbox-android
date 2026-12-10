@@ -1,0 +1,180 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 88 and seed -6212518967856168932 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 32164] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\GuardianDismissal.tla
+Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
+Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
+Parsing file C:\Users\DELL\AppData\Local\Temp\FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module GuardianDismissal
+Starting... (2026-12-10 09:50:15)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-10 09:50:15.
+Error: Invariant WitnessSent is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ phase = "checking"
+/\ misDropped = FALSE
+/\ coll = [st |-> "idle", v |-> 0]
+/\ ap = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ bc = << [cs |-> 0, st |-> "none"],
+   [cs |-> 0, st |-> "none"],
+   [cs |-> 0, st |-> "none"] >>
+/\ store = 1
+/\ rd = {}
+/\ badStrict = FALSE
+/\ trigOk = FALSE
+/\ gr = <<[cs |-> 0, st |-> "none"]>>
+/\ queue = <<>>
+/\ sent = FALSE
+/\ scr = "open"
+/\ wacc = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ badCause = FALSE
+/\ wk = <<"none">>
+/\ wp = 0
+/\ wq = <<>>
+/\ seen = 1
+
+State 2: <StoreWrite line 84, col 5 to line 87, col 66 of module GuardianDismissal>
+/\ phase = "checking"
+/\ misDropped = FALSE
+/\ coll = [st |-> "idle", v |-> 0]
+/\ ap = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ bc = << [cs |-> 0, st |-> "none"],
+   [cs |-> 0, st |-> "none"],
+   [cs |-> 0, st |-> "none"] >>
+/\ store = 2
+/\ rd = {}
+/\ badStrict = FALSE
+/\ trigOk = FALSE
+/\ gr = <<[cs |-> 0, st |-> "none"]>>
+/\ queue = <<>>
+/\ sent = FALSE
+/\ scr = "open"
+/\ wacc = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ badCause = FALSE
+/\ wk = <<"none">>
+/\ wp = 1
+/\ wq = <<>>
+/\ seen = 1
+
+State 3: <WriteSend line 91, col 5 to line 96, col 66 of module GuardianDismissal>
+/\ phase = "checking"
+/\ misDropped = FALSE
+/\ coll = [st |-> "idle", v |-> 0]
+/\ ap = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ bc = << [cs |-> 2, st |-> "sent"],
+   [cs |-> 0, st |-> "none"],
+   [cs |-> 0, st |-> "none"] >>
+/\ store = 2
+/\ rd = {}
+/\ badStrict = FALSE
+/\ trigOk = FALSE
+/\ gr = <<[cs |-> 0, st |-> "none"]>>
+/\ queue = <<>>
+/\ sent = FALSE
+/\ scr = "open"
+/\ wacc = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ badCause = FALSE
+/\ wk = <<"none">>
+/\ wp = 0
+/\ wq = <<>>
+/\ seen = 1
+
+State 4: <Wake line 138, col 5 to line 142, col 66 of module GuardianDismissal>
+/\ phase = "checking"
+/\ misDropped = FALSE
+/\ coll = [st |-> "idle", v |-> 0]
+/\ ap = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ bc = << [cs |-> 2, st |-> "sent"],
+   [cs |-> 0, st |-> "none"],
+   [cs |-> 0, st |-> "none"] >>
+/\ store = 2
+/\ rd = {}
+/\ badStrict = FALSE
+/\ trigOk = FALSE
+/\ gr = <<[cs |-> 0, st |-> "none"]>>
+/\ queue = <<>>
+/\ sent = FALSE
+/\ scr = "open"
+/\ wacc = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ badCause = FALSE
+/\ wk = <<"done">>
+/\ wp = 0
+/\ wq = <<[cs |-> 2, k |-> "dis", r |-> [s |-> 1, rev |-> 1, cs |-> 0]]>>
+/\ seen = 1
+
+State 5: <Timeout line 161, col 5 to line 163, col 66 of module GuardianDismissal>
+/\ phase = "timedOut"
+/\ misDropped = FALSE
+/\ coll = [st |-> "idle", v |-> 0]
+/\ ap = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ bc = << [cs |-> 2, st |-> "sent"],
+   [cs |-> 0, st |-> "none"],
+   [cs |-> 0, st |-> "none"] >>
+/\ store = 2
+/\ rd = {}
+/\ badStrict = FALSE
+/\ trigOk = FALSE
+/\ gr = <<[cs |-> 0, st |-> "none"]>>
+/\ queue = <<>>
+/\ sent = FALSE
+/\ scr = "open"
+/\ wacc = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ badCause = FALSE
+/\ wk = <<"done">>
+/\ wp = 0
+/\ wq = <<[cs |-> 2, k |-> "dis", r |-> [s |-> 1, rev |-> 1, cs |-> 0]]>>
+/\ seen = 1
+
+State 6: <WorkerStep line 212, col 5 to line 225, col 66 of module GuardianDismissal>
+/\ phase = "timedOut"
+/\ misDropped = FALSE
+/\ coll = [st |-> "idle", v |-> 0]
+/\ ap = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ bc = << [cs |-> 2, st |-> "sent"],
+   [cs |-> 0, st |-> "none"],
+   [cs |-> 0, st |-> "none"] >>
+/\ store = 2
+/\ rd = {}
+/\ badStrict = FALSE
+/\ trigOk = FALSE
+/\ gr = <<[cs |-> 0, st |-> "none"]>>
+/\ queue = <<[cs |-> 2, v |-> 0, k |-> "dout", o |-> [s |-> 1, rev |-> 1, cs |-> 2]]>>
+/\ sent = FALSE
+/\ scr = "open"
+/\ wacc = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ badCause = FALSE
+/\ wk = <<"done">>
+/\ wp = 0
+/\ wq = <<>>
+/\ seen = 1
+
+State 7: <RunTask line 181, col 5 to line 208, col 79 of module GuardianDismissal>
+/\ phase = "timedOut"
+/\ misDropped = FALSE
+/\ coll = [st |-> "idle", v |-> 0]
+/\ ap = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ bc = << [cs |-> 2, st |-> "sent"],
+   [cs |-> 0, st |-> "none"],
+   [cs |-> 0, st |-> "none"] >>
+/\ store = 2
+/\ rd = {}
+/\ badStrict = TRUE
+/\ trigOk = FALSE
+/\ gr = <<[cs |-> 0, st |-> "none"]>>
+/\ queue = <<>>
+/\ sent = TRUE
+/\ scr = "closed"
+/\ wacc = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ badCause = TRUE
+/\ wk = <<"done">>
+/\ wp = 0
+/\ wq = <<>>
+/\ seen = 1
+
+3868 states generated, 1741 distinct states found, 1192 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 3 (minimum is 0, the maximum 8 and the 95th percentile is 7).
+Finished in 01s at (2026-12-10 09:50:16)

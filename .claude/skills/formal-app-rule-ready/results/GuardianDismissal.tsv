@@ -1,0 +1,22 @@
+spec	label	constants	check	expect	result	match	distinct_states	depth
+GuardianDismissal	cur-atsend	MaxVer=3;PairBcast=TRUE;Bs={1,2};Us={3};Ws={1};Gs={1};StoreCheck=FALSE;DropGuard="none"	INVARIANT DismissFreshAtSend	violated	violated	PASS	1663	7
+GuardianDismissal	a-atsend	MaxVer=3;PairBcast=FALSE;Bs={1,2};Us={3};Ws={1};Gs={1};StoreCheck=FALSE;DropGuard="none"	INVARIANT DismissFreshAtSend	violated	violated	PASS	344	7
+GuardianDismissal	a0-atsend	MaxVer=3;PairBcast=FALSE;Bs={1,2};Us={};Ws={};Gs={};StoreCheck=FALSE;DropGuard="none"	INVARIANT DismissFreshAtSend	violated	violated	PASS	80	12
+GuardianDismissal	b-atsend	MaxVer=2;PairBcast=TRUE;Bs={1};Us={3};Ws={1};Gs={1};StoreCheck=TRUE;DropGuard="none"	INVARIANT DismissFreshAtSend	violated	violated	PASS	4000	10
+GuardianDismissal	ab-atsend	MaxVer=3;PairBcast=FALSE;Bs={1,2};Us={3};Ws={1};Gs={1};StoreCheck=TRUE;DropGuard="none"	INVARIANT DismissFreshAtSend	violated	violated	PASS	8167	11
+GuardianDismissal	cur-atcause	MaxVer=3;PairBcast=TRUE;Bs={1,2};Us={3};Ws={1};Gs={1};StoreCheck=FALSE;DropGuard="none"	INVARIANT DismissFreshAtCause	violated	violated	PASS	1944	7
+GuardianDismissal	a-atcause	MaxVer=3;PairBcast=FALSE;Bs={1,2};Us={3};Ws={1};Gs={1};StoreCheck=FALSE;DropGuard="none"	INVARIANT DismissFreshAtCause	violated	violated	PASS	1158	7
+GuardianDismissal	a-u-atcause	MaxVer=3;PairBcast=FALSE;Bs={1,2};Us={3};Ws={};Gs={};StoreCheck=FALSE;DropGuard="none"	INVARIANT DismissFreshAtCause	violated	violated	PASS	649	11
+GuardianDismissal	a-w-atcause	MaxVer=3;PairBcast=FALSE;Bs={1,2};Us={};Ws={1};Gs={};StoreCheck=FALSE;DropGuard="none"	INVARIANT DismissFreshAtCause	violated	violated	PASS	126	8
+GuardianDismissal	a-g-atcause	MaxVer=3;PairBcast=FALSE;Bs={1,2};Us={};Ws={};Gs={1};StoreCheck=FALSE;DropGuard="none"	INVARIANT DismissFreshAtCause	violated	violated	PASS	392	10
+GuardianDismissal	cur-bcast-atcause	MaxVer=3;PairBcast=TRUE;Bs={1,2};Us={};Ws={};Gs={};StoreCheck=FALSE;DropGuard="none"	INVARIANT DismissFreshAtCause	violated	violated	PASS	1052	11
+GuardianDismissal	a0-atcause	MaxVer=3;PairBcast=FALSE;Bs={1,2};Us={};Ws={};Gs={};StoreCheck=FALSE;DropGuard="none"	INVARIANT DismissFreshAtCause	holds	holds	PASS	94	16
+GuardianDismissal	b-atcause	MaxVer=2;PairBcast=TRUE;Bs={1};Us={3};Ws={1};Gs={1};StoreCheck=TRUE;DropGuard="none"	INVARIANT DismissFreshAtCause	holds	holds	PASS	102512	40
+GuardianDismissal	ab-atcause	MaxVer=3;PairBcast=FALSE;Bs={1,2};Us={3};Ws={1};Gs={1};StoreCheck=TRUE;DropGuard="none"	INVARIANT DismissFreshAtCause	holds	holds	PASS	160842	40
+GuardianDismissal	cur-witness-sent	MaxVer=3;PairBcast=TRUE;Bs={1,2};Us={3};Ws={1};Gs={1};StoreCheck=FALSE;DropGuard="none"	INVARIANT WitnessSent	violated	violated	PASS	1741	8
+GuardianDismissal	a0-witness-sent	MaxVer=3;PairBcast=FALSE;Bs={1,2};Us={};Ws={};Gs={};StoreCheck=FALSE;DropGuard="none"	INVARIANT WitnessSent	violated	violated	PASS	64	11
+GuardianDismissal	b-witness-sent	MaxVer=2;PairBcast=TRUE;Bs={1};Us={3};Ws={1};Gs={1};StoreCheck=TRUE;DropGuard="none"	INVARIANT WitnessSent	violated	violated	PASS	1423	8
+GuardianDismissal	b-witness-misdropped	MaxVer=2;PairBcast=TRUE;Bs={1};Us={3};Ws={1};Gs={1};StoreCheck=TRUE;DropGuard="none"	INVARIANT WitnessMisDropped	violated	violated	PASS	3136	9
+GuardianDismissal	b-witness-trigsendok	MaxVer=2;PairBcast=TRUE;Bs={1};Us={3};Ws={1};Gs={1};StoreCheck=TRUE;DropGuard="none"	INVARIANT WitnessTrigSendOk	violated	violated	PASS	3149	9
+GuardianDismissal	cur-witness-trigsendok	MaxVer=3;PairBcast=TRUE;Bs={1,2};Us={3};Ws={1};Gs={1};StoreCheck=FALSE;DropGuard="none"	INVARIANT WitnessTrigSendOk	violated	violated	PASS	923	6
+GuardianDismissal	b-vacuity-norev-atcause	MaxVer=2;PairBcast=TRUE;Bs={1};Us={3};Ws={1};Gs={1};StoreCheck=TRUE;DropGuard="noRevCheck"	INVARIANT DismissFreshAtCause	violated	violated	PASS	6989	13
