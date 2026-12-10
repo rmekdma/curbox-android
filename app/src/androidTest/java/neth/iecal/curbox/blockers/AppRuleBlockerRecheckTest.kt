@@ -204,6 +204,8 @@ class AppRuleBlockerRecheckTest {
     fun decisionOutcomeSinkObserverReceivesDecisionOutcomeAtPublishEntry() {
         val observedOutcomes = java.util.concurrent.CopyOnWriteArrayList<neth.iecal.curbox.domain.apprules.DecisionOutcome>()
         val blocker = AppRuleBlocker().apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
             decisionOutcomeSinkObserver = { outcome ->
                 observedOutcomes.add(outcome)
             }
@@ -490,7 +492,10 @@ class AppRuleBlockerRecheckTest {
     fun allAppsRuleEvaluatesCurrentPackageWhenLauncherListingOmitsIt() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
-        val blocker = AppRuleBlocker()
+        val blocker = AppRuleBlocker().apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+        }
         val repository = EmptySessionRepository()
         val launchablePackages = setOf("com.example.other")
         val packageReader = AppRulePackageScopeReader(
@@ -771,7 +776,10 @@ class AppRuleBlockerRecheckTest {
     fun essentialOverlayClearsForegroundEvidenceAndDoesNotReevaluateTheTarget() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
-        val blocker = AppRuleBlocker()
+        val blocker = AppRuleBlocker().apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+        }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
         val overlay = installRecordingBlockOverlay(blocker)
@@ -809,6 +817,8 @@ class AppRuleBlockerRecheckTest {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
         val blocker = AppRuleBlocker().apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
             activeWindowSnapshotProvider = {
                 AppRuleBlocker.ActiveWindowSnapshot(packageName = service.packageName)
             }
@@ -845,6 +855,8 @@ class AppRuleBlockerRecheckTest {
         service.lastBackPressTimeStamp = 0L
         var evaluations = 0
         val blocker = AppRuleBlocker().apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
             activeWindowSnapshotProvider = {
                 AppRuleBlocker.ActiveWindowSnapshot(packageName = service.packageName)
             }
@@ -889,6 +901,8 @@ class AppRuleBlockerRecheckTest {
         var windowSnapshotReads = 0
         val evaluatedRuleIds = mutableListOf<String>()
         val blocker = AppRuleBlocker().apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
             activeWindowSnapshotProvider = {
                 AppRuleBlocker.ActiveWindowSnapshot(packageName = service.packageName)
             }
@@ -1012,6 +1026,8 @@ class AppRuleBlockerRecheckTest {
         var activePackage = PACKAGE
         var evaluations = 0
         val blocker = AppRuleBlocker().apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
             wallClockMsProvider = { nowMs }
             activeWindowSnapshotProvider = {
                 AppRuleBlocker.ActiveWindowSnapshot(packageName = activePackage)
@@ -1663,6 +1679,8 @@ class AppRuleBlockerRecheckTest {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         var evaluations = 0
         val blocker = AppRuleBlocker().apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
             activeWindowSnapshotProvider = {
                 AppRuleBlocker.ActiveWindowSnapshot(packageName = service.packageName)
             }
@@ -1746,6 +1764,8 @@ class AppRuleBlockerRecheckTest {
             initialElapsedRealtimeMs = SystemClock.elapsedRealtime()
         )
         val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
             wallClockMsProvider = { fakeScheduler.currentWallClockMs }
             elapsedRealtimeMsProvider = { fakeScheduler.currentElapsedRealtimeMs }
         }
@@ -1825,6 +1845,8 @@ class AppRuleBlockerRecheckTest {
             initialElapsedRealtimeMs = SystemClock.elapsedRealtime()
         )
         val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
             wallClockMsProvider = { fakeScheduler.currentWallClockMs }
             elapsedRealtimeMsProvider = { fakeScheduler.currentElapsedRealtimeMs }
         }
@@ -1888,7 +1910,10 @@ class AppRuleBlockerRecheckTest {
     fun reconnectEvaluatesKnownApplicationWindowsWithoutForegroundOrActiveRoot() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
-        val blocker = AppRuleBlocker()
+        val blocker = AppRuleBlocker().apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+        }
         blocker.applicationWindowSnapshotProvider = {
             AppRuleBlocker.ApplicationWindowSnapshot(
                 packages = setOf(PACKAGE),
@@ -1926,7 +1951,10 @@ class AppRuleBlockerRecheckTest {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
         val fakeScheduler = FakeWakeScheduler()
-        val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler)
+        val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+        }
         blocker.applicationWindowSnapshotProvider = {
             // Model a split-screen snapshot where B has a readable root and A's root is null.
             AppRuleBlocker.ApplicationWindowSnapshot(
@@ -2252,6 +2280,8 @@ class AppRuleBlockerRecheckTest {
         val delays = mutableListOf<Long>()
         val fakeScheduler = FakeWakeScheduler()
         val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
             activeWindowSnapshotProvider = {
                 AppRuleBlocker.ActiveWindowSnapshot(packageName = null)
             }

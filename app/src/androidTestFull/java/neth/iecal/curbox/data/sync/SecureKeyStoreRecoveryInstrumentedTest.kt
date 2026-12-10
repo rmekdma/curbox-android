@@ -36,8 +36,14 @@ class SecureKeyStoreRecoveryInstrumentedTest {
             val originalDeviceId = original.deviceId
             val rawPreferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
             val keyset = requireNotNull(rawPreferences.getString(KEY_KEYSET, null))
-            require(keyset.length > 1)
-            val replacement = keyset.dropLast(1) + if (keyset.last() == '0') '1' else '0'
+            // The keyset is a hex EncryptedKeyset proto: encrypted_keyset comes first and
+            // keyset_info last. Nothing authenticates keyset_info, so a change there is ignored.
+            // Change a character near the start, inside the authenticated ciphertext.
+            val tamperedIndex = 20
+            require(keyset.length > tamperedIndex)
+            val replacement = keyset.substring(0, tamperedIndex) +
+                (if (keyset[tamperedIndex] == '0') '1' else '0') +
+                keyset.substring(tamperedIndex + 1)
             assertTrue(rawPreferences.edit().putString(KEY_KEYSET, replacement).commit())
 
             val recovered = SecureKeyStore(context)

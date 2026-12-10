@@ -53,6 +53,7 @@ import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.GuardianOwnedDialog
 import neth.iecal.curbox.utils.GuardianSessionRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -70,6 +71,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.After
 import org.junit.Before
+import org.junit.Rule
+import neth.iecal.curbox.testing.AwakeScreenRule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
@@ -80,6 +83,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class GuardianApprovalActivityLifecycleTest {
+    @get:Rule
+    val awakeScreen = AwakeScreenRule()
+
     private val fakeServiceConnectionId = AtomicReference("test-service-connection-1")
     private lateinit var fakeServiceContext: Context
     private lateinit var fakeServiceReceiver: BroadcastReceiver
@@ -484,6 +490,24 @@ class GuardianApprovalActivityLifecycleTest {
                 finally { context.unregisterReceiver(receiver) }
             }
         }
+    }
+
+    @Test
+    fun ownedDialogLeftOpenIsReleasedWhenItsActivityIsDestroyed() {
+        val scenario = ActivityScenario.launch<GuardianApprovalActivity>(approvalIntent())
+        scenario.onActivity { activity ->
+            // A dialog the Activity does not track, like the terms dialog of the main screen.
+            GuardianOwnedDialog.show(
+                androidx.appcompat.app.AlertDialog.Builder(activity).setMessage("Owned").create()
+            )
+        }
+        assertTrue(GuardianSessionRegistry.isOwnedDialogActive())
+        scenario.close()
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        assertFalse(
+            "a dialog still open when its Activity is destroyed must release the guardian session",
+            GuardianSessionRegistry.isOwnedDialogActive()
+        )
     }
 
     @Test
