@@ -53,6 +53,7 @@ import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.GuardianOwnedDialog
 import neth.iecal.curbox.utils.GuardianSessionRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -489,6 +490,24 @@ class GuardianApprovalActivityLifecycleTest {
                 finally { context.unregisterReceiver(receiver) }
             }
         }
+    }
+
+    @Test
+    fun ownedDialogLeftOpenIsReleasedWhenItsActivityIsDestroyed() {
+        val scenario = ActivityScenario.launch<GuardianApprovalActivity>(approvalIntent())
+        scenario.onActivity { activity ->
+            // A dialog the Activity does not track, like the terms dialog of the main screen.
+            GuardianOwnedDialog.show(
+                androidx.appcompat.app.AlertDialog.Builder(activity).setMessage("Owned").create()
+            )
+        }
+        assertTrue(GuardianSessionRegistry.isOwnedDialogActive())
+        scenario.close()
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        assertFalse(
+            "a dialog still open when its Activity is destroyed must release the guardian session",
+            GuardianSessionRegistry.isOwnedDialogActive()
+        )
     }
 
     @Test
