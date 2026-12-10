@@ -803,6 +803,33 @@ internal fun setField(target: Any, name: String, value: Any?) {
     }
 }
 
+/**
+ * A settings store a test controls. [readCurrent] returns [settings] as they are now, so a test
+ * that changes [settings] changes what the blocker's checks see as stored. [reads] counts the
+ * reads, so a test can wait for a check to look at the store before it asserts that nothing was
+ * sent.
+ */
+internal class StoredSettingsInput(settings: Settings) : AppRuleSettingsInput {
+    @Volatile var settings: Settings = settings
+    private val readCount = java.util.concurrent.atomic.AtomicInteger()
+    val reads: Int get() = readCount.get()
+
+    override suspend fun readInitial(): Settings = settings
+
+    override suspend fun readCurrent(): Settings = settings.also { readCount.incrementAndGet() }
+
+    override val updates: kotlinx.coroutines.flow.Flow<Settings> = kotlinx.coroutines.flow.emptyFlow()
+}
+
+/**
+ * Gives a blocker that skipped `setup` the settings store its checks read. Without it a check
+ * that reads the store throws on the uninitialized field. Seed the store with the same snapshot
+ * the test applies to the runtime, so the store equals what the runtime applied.
+ */
+internal fun installStoredSettingsInput(blocker: AppRuleBlocker, input: StoredSettingsInput) {
+    setField(blocker, "settingsInput", input)
+}
+
 internal fun getField(target: Any, name: String): Any? =
     target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
 

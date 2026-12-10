@@ -12,6 +12,7 @@ import neth.iecal.curbox.data.models.AppRuleRestConfig
 import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.ForegroundSession
+import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.AtomicRestCycleStore
 import neth.iecal.curbox.domain.apprules.AppRuleEnforcement
 import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
@@ -55,6 +56,57 @@ class AppRuleBlockerRestRuleTest {
             fixture.awaitWakeIn(60_000L)
             fixture.advance(60_000L)
             fixture.awaitApproval(GAME)
+        }
+    }
+
+    @Test
+    fun anOpenGuardianIsNotDismissedWhileTheStoredRulesDifferFromTheAppliedOnes() {
+        RestService().use { fixture ->
+            fixture.observe(READER)
+            fixture.advance(40_000L)
+            fixture.observe(GAME)
+            fixture.awaitWakeIn(20_000L)
+            fixture.advance(20_000L)
+            val request = fixture.awaitApproval(GAME)
+            fixture.openApproval(request)
+            fixture.observe(fixture.service.packageName)
+            fixture.awaitWakeIn(60_000L)
+
+            // Another rule reached the store, but the collector has not applied it yet. The applied
+            // rules say the rest is over, and that verdict is out of date.
+            fixture.store.settings = fixture.store.settings.copy(
+                appRuleSnapshot = fixture.store.settings.appRuleSnapshot.let { stored ->
+                    stored.copy(appRules = stored.appRules + stored.appRules.single().copy(id = "stricter"))
+                }
+            )
+            val readsBefore = fixture.store.reads
+            fixture.advance(60_000L)
+
+            fixture.awaitStoreRead(readsBefore)
+            SystemClock.sleep(300L)
+            assertNull(
+                "an evaluation of rules older than the store must not close the guardian screen",
+                fixture.dismissal()
+            )
+        }
+    }
+
+    @Test
+    fun anOpenGuardianIsDismissedWhenTheStoredRulesEqualTheAppliedOnes() {
+        RestService().use { fixture ->
+            fixture.observe(READER)
+            fixture.advance(40_000L)
+            fixture.observe(GAME)
+            fixture.awaitWakeIn(20_000L)
+            fixture.advance(20_000L)
+            val request = fixture.awaitApproval(GAME)
+            fixture.openApproval(request)
+            fixture.observe(fixture.service.packageName)
+            fixture.awaitWakeIn(60_000L)
+
+            fixture.advance(60_000L)
+
+            fixture.awaitDismissal(request)
         }
     }
 
@@ -219,6 +271,22 @@ class AppRuleBlockerRestRuleTest {
             }
         )
 
+        // The runtime and the settings store start from this one snapshot, so the store equals what
+        // the runtime applied until a test changes it.
+        private val appliedSnapshot = AppRuleSnapshot(
+            appGroups = groups,
+            appRules = listOf(
+                AppRule(
+                    id = "break",
+                    name = "Rest",
+                    scope = scope,
+                    restConfig = restConfig,
+                    guardianExtraTimeAllowed = false
+                )
+            )
+        )
+        val store = StoredSettingsInput(Settings(appRuleSnapshot = appliedSnapshot))
+
         private val blocker = AppRuleBlocker(wakeScheduler = clock).apply {
             restCycleStoreProvider = { AtomicRestCycleStore(storageDirectory) }
             wallClockMsProvider = { clock.currentWallClockMs }
@@ -249,20 +317,8 @@ class AppRuleBlockerRestRuleTest {
             setField(blocker, "launchablePackages", setOf(READER, GAME))
             setField(blocker, "serviceConnectionId", CONNECTION)
             val snapshots = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-            snapshots.accept(
-                AppRuleSnapshot(
-                    appGroups = groups,
-                    appRules = listOf(
-                        AppRule(
-                            id = "break",
-                            name = "Rest",
-                            scope = scope,
-                            restConfig = restConfig,
-                            guardianExtraTimeAllowed = false
-                        )
-                    )
-                )
-            )
+            snapshots.accept(appliedSnapshot)
+            installStoredSettingsInput(blocker, store)
             clock.deliverWakesOnMain(blocker)
         }
 
@@ -335,6 +391,13 @@ class AppRuleBlockerRestRuleTest {
 
         fun dismissal(): Intent? = service.sentBroadcasts.firstOrNull {
             it.action == GuardianApprovalActivity.INTENT_ACTION_AUTO_DISMISS
+        }
+
+        /** Waits until a check read the store after [readsBefore], or sent a dismissal without one. */
+        fun awaitStoreRead(readsBefore: Int) {
+            await("check that reads the settings store") {
+                store.reads > readsBefore || dismissal() != null
+            }
         }
 
         fun awaitDismissal(request: Intent) {
