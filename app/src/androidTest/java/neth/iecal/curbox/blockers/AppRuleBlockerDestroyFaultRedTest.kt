@@ -69,7 +69,7 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(AndroidJUnit4::class)
 class AppRuleBlockerDestroyFaultRedTest {
     @Test
-    fun sameHostReconnectRejectsStaleQueuedCallbackAndProcessesNewEvent() {
+    fun replacedBlockerRejectsOldConnectionLateWorkAndNewBlockerProcessesNewEvent() {
         val service = recordingService()
         val originalSnapshot = runBlocking {
             service.dataStoreManager.settings.first().appRuleSnapshot
@@ -103,65 +103,69 @@ class AppRuleBlockerDestroyFaultRedTest {
         val oldNotificationCompleted = CountDownLatch(1)
         val oldNotificationRelease = CountDownLatch(1)
 
-        // A new source for every connection, as production builds one per setup.
-        val blocker = AppRuleBlocker(
-            depsFactory = depsFactoryFor(settingsInput = storedSettings) { _ ->
-                scriptedObservation(
-                    active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
-                    windows = {
-                        applicationWindowReads.incrementAndGet()
-                        AppRuleBlocker.ApplicationWindowSnapshot(
-                            packages = setOf(TARGET_PACKAGE),
-                            hasApplicationWindow = true,
-                            hasUnknownApplicationWindow = false,
-                            applicationWindowCount = 1
-                        )
+        // One blocker per connection, as production builds one per service instance. Both share
+        // the host service, its cover list, and the counters below.
+        fun createBlocker(): AppRuleBlocker {
+            val blocker = AppRuleBlocker(
+                depsFactory = depsFactoryFor(settingsInput = storedSettings) { _ ->
+                    scriptedObservation(
+                        active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
+                        windows = {
+                            applicationWindowReads.incrementAndGet()
+                            AppRuleBlocker.ApplicationWindowSnapshot(
+                                packages = setOf(TARGET_PACKAGE),
+                                hasApplicationWindow = true,
+                                hasUnknownApplicationWindow = false,
+                                applicationWindowCount = 1
+                            )
+                        }
+                    ).source
+                }
+            )
+            blocker.screenInteractiveProvider = { true }
+            blocker.keyguardLockedProvider = { false }
+            blocker.visibleApplicationCheckPostDelayed = { runnable, _ ->
+                postedCallbacks += runnable
+                true
+            }
+            // Keep the virtual callback list intact so a callback from the first setup can be
+            // delivered deliberately after the replacement blocker is ready.
+            blocker.visibleApplicationCheckRemoveCallbacks = {}
+            blocker.evaluationResultObserver = { evaluation ->
+                evaluationCount.incrementAndGet()
+                evaluationAllowed.set(evaluation.isAllowed)
+            }
+            // The old evaluation waits on the worker thread, before its outcome is posted to main.
+            // Waiting in evaluationResultObserver would hold the main looper, which now runs it.
+            blocker.decisionOutcomeSinkObserver = { outcome ->
+                if (outcome is DecisionOutcome.EvaluationReady &&
+                    firstEvaluation.compareAndSet(true, false)
+                ) {
+                    oldEvaluationEntered.countDown()
+                    try {
+                        oldEvaluationRelease.await()
+                    } finally {
+                        oldEvaluationCompleted.countDown()
                     }
-                ).source
-            }
-        )
-        blocker.screenInteractiveProvider = { true }
-        blocker.keyguardLockedProvider = { false }
-        blocker.visibleApplicationCheckPostDelayed = { runnable, _ ->
-            postedCallbacks += runnable
-            true
-        }
-        // Keep the virtual callback list intact so a callback from the first setup can be
-        // delivered deliberately after the second setup.
-        blocker.visibleApplicationCheckRemoveCallbacks = {}
-        blocker.evaluationResultObserver = { evaluation ->
-            evaluationCount.incrementAndGet()
-            evaluationAllowed.set(evaluation.isAllowed)
-        }
-        // The old evaluation waits on the worker thread, before its outcome is posted to main.
-        // Waiting in evaluationResultObserver would hold the main looper, which now runs it.
-        blocker.decisionOutcomeSinkObserver = { outcome ->
-            if (outcome is DecisionOutcome.EvaluationReady &&
-                firstEvaluation.compareAndSet(true, false)
-            ) {
-                oldEvaluationEntered.countDown()
-                try {
-                    oldEvaluationRelease.await()
-                } finally {
-                    oldEvaluationCompleted.countDown()
                 }
             }
-        }
-        blocker.notificationPostObserver = { _ ->
-            if (firstNotification.compareAndSet(true, false)) {
-                oldNotificationEntered.countDown()
-                try {
-                    oldNotificationRelease.await()
-                } finally {
-                    oldNotificationCompleted.countDown()
+            blocker.notificationPostObserver = { _ ->
+                if (firstNotification.compareAndSet(true, false)) {
+                    oldNotificationEntered.countDown()
+                    try {
+                        oldNotificationRelease.await()
+                    } finally {
+                        oldNotificationCompleted.countDown()
+                    }
                 }
             }
+            blocker.notificationPublicationObserver = {
+                publishedNotificationCount.incrementAndGet()
+                if (reconnectStarted.get()) reconnectNotificationPublished.countDown()
+            }
+            return blocker
         }
-        blocker.notificationPublicationObserver = {
-            publishedNotificationCount.incrementAndGet()
-            if (reconnectStarted.get()) reconnectNotificationPublished.countDown()
-        }
-        fun installDeterministicRuntime() {
+        fun installDeterministicRuntime(blocker: AppRuleBlocker) {
             val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
             check(coordinator.accept(snapshotWithGlobalDeny())) {
                 "could not install the real-host snapshot"
@@ -174,26 +178,28 @@ class AppRuleBlockerDestroyFaultRedTest {
             publishInstalledRuntime(blocker, generation)
         }
 
+        val oldBlocker = createBlocker()
+        var replacementOrNull: AppRuleBlocker? = null
         try {
-            blocker.setup(service)
-            awaitReady(blocker)
-            blocker.setupReceivers()
-            installDeterministicRuntime()
+            oldBlocker.setup(service)
+            awaitReady(oldBlocker)
+            oldBlocker.setupReceivers()
+            installDeterministicRuntime(oldBlocker)
             check(oldNotificationEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "first real-host setup did not reach notification publication"
             }
-            val oldNotificationJob = getField(blocker, "liveNotificationJob") as Job
-            setField(blocker, "currentForegroundPackage", TARGET_PACKAGE)
+            val oldNotificationJob = getField(oldBlocker, "liveNotificationJob") as Job
+            setField(oldBlocker, "currentForegroundPackage", TARGET_PACKAGE)
             val firstCallback = checkNotNull(postedCallbacks.firstOrNull()) {
                 "first real-host setup did not post a visible handler callback"
             }
             // Use the real accessibility event as the first-generation trigger; retain the
-            // setup-posted callback so it can be delivered as stale work after reconnect.
-            sendWindowEvent(blocker, TARGET_PACKAGE)
+            // setup-posted callback so it can be delivered as stale work after the replacement.
+            sendWindowEvent(oldBlocker, TARGET_PACKAGE)
             check(oldEvaluationEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "first real-host setup did not reach evaluator publication"
             }
-            val oldWorker = getField(blocker, "decisionWorker") as SerializedDecisionWorker
+            val oldWorker = getField(oldBlocker, "decisionWorker") as SerializedDecisionWorker
             check(oldNotificationCompleted.count == 1L && !oldNotificationJob.isCompleted) {
                 "old notification must still be in flight at stop"
             }
@@ -201,7 +207,10 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "old evaluation must still be in flight at stop"
             }
 
-            blocker.onDestroy()
+            val evaluationsAtDestroy = evaluationCount.get()
+            val notificationsAtDestroy = publishedNotificationCount.get()
+            val warningsAtDestroy = service.covers.size
+            oldBlocker.onDestroy()
             check(oldEvaluationCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "destroy did not complete the cancelled old evaluator callback"
             }
@@ -216,43 +225,53 @@ class AppRuleBlockerDestroyFaultRedTest {
                 Thread.yield()
             }
             check(!oldWorker.drainSnapshot().hasWork) { "old worker did not finish" }
+            // Before the replacement exists, so nothing else can explain a change.
+            awaitQuiescent(oldBlocker)
+            check(evaluationCount.get() == evaluationsAtDestroy) { "old evaluation published after destroy" }
+            check(publishedNotificationCount.get() == notificationsAtDestroy) {
+                "old notification published after destroy"
+            }
+            check(service.covers.size == warningsAtDestroy) { "old connection requested a warning after destroy" }
 
             reconnectStarted.set(true)
-            blocker.setup(service)
-            awaitReady(blocker)
-            blocker.setupReceivers()
-            installDeterministicRuntime()
+            val replacement = createBlocker()
+            replacementOrNull = replacement
+            replacement.setup(service)
+            awaitReady(replacement)
+            replacement.setupReceivers()
+            installDeterministicRuntime(replacement)
             check(reconnectNotificationPublished.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "new setup did not publish its notification"
             }
-            val newNotificationJob = getField(blocker, "liveNotificationJob") as Job
+            val newNotificationJob = getField(replacement, "liveNotificationJob") as Job
             check(awaitJobCompleted(newNotificationJob)) { "new setup notification did not finish" }
-            val newWorker = getField(blocker, "decisionWorker") as SerializedDecisionWorker
+            val newWorker = getField(replacement, "decisionWorker") as SerializedDecisionWorker
             val newWorkerDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
             while (newWorker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < newWorkerDeadline) {
                 Thread.yield()
             }
             check(!newWorker.drainSnapshot().hasWork) { "new setup worker did not settle" }
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-            awaitQuiescent(blocker)
+            awaitQuiescent(replacement)
             val readsBeforeStaleDelivery = applicationWindowReads.get()
             val evaluationsBeforeStaleDelivery = evaluationCount.get()
             val notificationsBeforeStaleDelivery = publishedNotificationCount.get()
             val warningsBeforeStaleDelivery = service.covers.size
             firstCallback.run()
+            awaitQuiescent(oldBlocker)
             val staleWorkerDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
             while (newWorker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < staleWorkerDeadline) {
                 Thread.yield()
             }
             check(!newWorker.drainSnapshot().hasWork) { "work after stale delivery did not finish" }
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-            awaitQuiescent(blocker)
+            awaitQuiescent(replacement)
             check(applicationWindowReads.get() == readsBeforeStaleDelivery) { "stale callback read a window" }
             check(evaluationCount.get() == evaluationsBeforeStaleDelivery) { "stale callback published an evaluation" }
             check(publishedNotificationCount.get() == notificationsBeforeStaleDelivery) { "stale callback published a notification" }
             check(service.covers.size == warningsBeforeStaleDelivery) { "stale callback requested a warning" }
 
-            sendWindowEvent(blocker, TARGET_PACKAGE)
+            sendWindowEvent(replacement, TARGET_PACKAGE)
             val evaluationDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
             while (evaluationCount.get() <= evaluationsBeforeStaleDelivery &&
                 android.os.SystemClock.elapsedRealtime() < evaluationDeadline) {
@@ -272,7 +291,8 @@ class AppRuleBlockerDestroyFaultRedTest {
         } finally {
             oldEvaluationRelease.countDown()
             oldNotificationRelease.countDown()
-            blocker.onDestroy()
+            oldBlocker.onDestroy()
+            replacementOrNull?.onDestroy()
             runCatching {
                 runBlocking {
                     service.dataStoreManager.updateAppRuleSnapshot(originalSnapshot)
@@ -612,115 +632,16 @@ class AppRuleBlockerDestroyFaultRedTest {
     }
 
     @Test
-    fun blockedAccessibilityEventCannotBeRetaggedOrProcessedAfterReconnect() {
-        val repository = DestroyRaceRepository()
-        val service = recordingService()
-        val originalSnapshot = runBlocking {
-            service.dataStoreManager.settings.first().appRuleSnapshot
-        }
-        runBlocking {
-            check(service.dataStoreManager.updateAppRuleSnapshot(snapshotWithGlobalDeny())) {
-                "could not install the deterministic reconnect snapshot"
-            }
-        }
-        val eventObservationEntered = CountDownLatch(1)
-        val eventObservationRelease = CountDownLatch(1)
-        val evaluationPublished = CountDownLatch(1)
-        val evaluations = CopyOnWriteArrayList<AppRulesEvaluation>()
-        val blocker = configureBlocker(
-            repository = repository,
-            service = service,
-            snapshot = snapshotWithGlobalDeny(),
-            observer = { evaluations += it },
-            observationOf = { _ ->
-                scriptedObservation(
-                    active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
-                    windows = {
-                        AppRuleBlocker.ApplicationWindowSnapshot(
-                            packages = setOf(TARGET_PACKAGE),
-                            hasApplicationWindow = true,
-                            hasUnknownApplicationWindow = false,
-                            applicationWindowCount = 1
-                        )
-                    }
-                ).source
-            }
-        ).apply {
-            foregroundEvidenceBeforeRecordObserver = {
-                eventObservationEntered.countDown()
-                eventObservationRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            }
-            // Reconnect is real, but its automatic reconciliation must remain undelivered so the
-            // only candidate publication is the blocked first-generation event.
-            visibleApplicationCheckPostDelayed = { _, _ -> true }
-            visibleApplicationCheckRemoveCallbacks = {}
-        }
-        val eventThread = Thread(
-            { sendWindowEvent(blocker, TARGET_PACKAGE) },
-            "ticket15-old-accessibility-event"
-        )
-        try {
-            eventThread.start()
-            check(eventObservationEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "old accessibility event did not reach its observation barrier"
-            }
-
-            blocker.onDestroy()
-            blocker.evaluationResultObserver = null
-            blocker.setup(service)
-            awaitReady(blocker)
-            // The first event resumes after this real setup and observes through the source that
-            // setup installed, which reads the same scripted windows.
-            installRecordingBlockOverlay(blocker) { service.covers += it }
-            blocker.evaluationResultObserver = {
-                evaluations += it
-                evaluationPublished.countDown()
-            }
-            val latestGeneration = (getField(blocker, "lifecycleGeneration") as AtomicLong).get()
-            eventObservationRelease.countDown()
-            eventThread.join(WAIT_TIMEOUT_MS)
-            check(!eventThread.isAlive) { "blocked accessibility event remained unreleased" }
-
-            check(!evaluationPublished.await(500L, TimeUnit.MILLISECONDS)) {
-                "old event was durably processed by the latest worker: $evaluations"
-            }
-            check(evaluations.isEmpty()) {
-                "old event was durably processed by the latest worker: $evaluations"
-            }
-            check(service.covers.isEmpty()) {
-                "old event produced a warning after reconnect"
-            }
-            check(
-                (getField(blocker, "lifecycleGeneration") as AtomicLong).get() ==
-                    latestGeneration
-            ) { "reconnect generation changed while releasing the old event" }
-        } finally {
-            eventObservationRelease.countDown()
-            eventThread.join(WAIT_TIMEOUT_MS)
-            blocker.onDestroy()
-            runCatching {
-                runBlocking {
-                    service.dataStoreManager.updateAppRuleSnapshot(originalSnapshot)
-                }
-            }
-        }
-    }
-
-    @Test
-    fun staleScheduledObservationCannotContaminateNewSourceOrGeneration() {
+    fun scheduledObservationReleasedAfterDestroyShowsNoOverlayAndRunsNoEvaluation() {
         val service = recordingService()
         val repository = FaultRepository(FaultMode.HEALTHY)
-        val oldProviderEntered = CountDownLatch(1)
-        val oldProviderRelease = CountDownLatch(1)
-        val oldEvaluation = CountDownLatch(1)
-        val newEmptyObservation = CountDownLatch(1)
-        val newEvaluation = CountDownLatch(1)
+        val providerEntered = CountDownLatch(1)
+        val providerRelease = CountDownLatch(1)
+        val initialEvaluation = CountDownLatch(1)
         val queuedChecks = CopyOnWriteArrayList<Runnable>()
-        val evaluatedPackages = CopyOnWriteArrayList<String>()
-        val blockOldProvider = AtomicBoolean(false)
-        val oldProbeIsEmpty = AtomicBoolean(false)
-        val otherPackage = "com.example.other"
-        fun facts(trigger: ObservationTrigger, packageName: String?): ForegroundFacts = ForegroundFacts(
+        val evaluatedAfterDestroy = CopyOnWriteArrayList<String>()
+        val blockProvider = AtomicBoolean(false)
+        fun facts(trigger: ObservationTrigger): ForegroundFacts = ForegroundFacts(
             capturedAtWallMs = trigger.requestedAtWallMs,
             capturedAtElapsedMs = trigger.requestedAtElapsedMs,
             signal = SignalFact(
@@ -730,125 +651,81 @@ class AppRuleBlockerDestroyFaultRedTest {
                 eventElapsedMs = trigger.eventPackage?.let { trigger.requestedAtElapsedMs }
             ),
             activeRoot = ActiveRootFact(
-                packageName = packageName,
-                readState = if (packageName == null) ForegroundReadState.EMPTY else ForegroundReadState.AVAILABLE
+                packageName = TARGET_PACKAGE,
+                readState = ForegroundReadState.AVAILABLE
             ),
             applicationWindows = ApplicationWindowsFact(
-                packages = packageName?.let(::setOf) ?: emptySet(),
-                readState = if (packageName == null) ForegroundReadState.EMPTY else ForegroundReadState.AVAILABLE
+                packages = setOf(TARGET_PACKAGE),
+                readState = ForegroundReadState.AVAILABLE
             ),
             displayState = DisplayState.UNLOCKED
         )
-        val oldSource = AndroidForegroundObservationSource(
+        val source = AndroidForegroundObservationSource(
             factProvider = { trigger ->
-                val observedPackage = if (oldProbeIsEmpty.get()) null else TARGET_PACKAGE
-                if (blockOldProvider.get() && trigger.kind == ObservationKind.REFRESH) {
-                    oldProviderEntered.countDown()
-                    oldProviderRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                if (blockProvider.get() && trigger.kind == ObservationKind.REFRESH) {
+                    providerEntered.countDown()
+                    providerRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 }
-                facts(trigger, observedPackage)
+                facts(trigger)
             },
             errorReporter = { throw AssertionError(it) }
         )
-        val newSource = AndroidForegroundObservationSource(
-            factProvider = { trigger ->
-                val packageName = trigger.eventPackage?.takeIf { it == otherPackage }
-                if (packageName == null && trigger.kind == ObservationKind.RECONNECT) {
-                    newEmptyObservation.countDown()
-                }
-                facts(trigger, packageName)
-            },
-            errorReporter = { throw AssertionError(it) }
-        )
-        // The fixture starts on the old source. The reconnect's setup installs the new one.
         val blocker = configureBlocker(
             repository = repository,
             service = service,
             snapshot = snapshotWithSpentTargetAllowance(),
-            observer = { oldEvaluation.countDown() },
-            observationOf = { connection -> if (connection == 0) oldSource else newSource }
+            observer = { initialEvaluation.countDown() },
+            observationOf = { source }
         ).apply {
             visibleApplicationCheckPostDelayed = { callback, _ -> queuedChecks += callback; true }
             visibleApplicationCheckRemoveCallbacks = {}
         }
         val scheduler = checkNotNull(blocker.wakeScheduler as? FakeWakeScheduler)
         val callbackFailure = AtomicReference<Throwable?>()
-        var oldCallbackThread: Thread? = null
+        var callbackThread: Thread? = null
         try {
             sendWindowEvent(blocker, TARGET_PACKAGE)
-            check(oldEvaluation.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "the old generation did not evaluate its initial target"
+            check(initialEvaluation.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                "the blocker did not evaluate its initial target"
             }
             val deadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
             while (!scheduler.hasScheduled(TARGET_PACKAGE) && android.os.SystemClock.elapsedRealtime() < deadline) {
                 Thread.yield()
             }
-            check(scheduler.hasScheduled(TARGET_PACKAGE)) { "the old target was not scheduled" }
-            blockOldProvider.set(true)
-            check(scheduler.triggerWake(TARGET_PACKAGE)) { "the old wake was not delivered" }
-            val oldCallback = checkNotNull(queuedChecks.firstOrNull()) { "the wake did not post a visible check" }
-            val callbackThread = Thread {
-                try { oldCallback.run() } catch (error: Throwable) { callbackFailure.set(error) }
+            check(scheduler.hasScheduled(TARGET_PACKAGE)) { "the target was not scheduled" }
+            blockProvider.set(true)
+            check(scheduler.triggerWake(TARGET_PACKAGE)) { "the wake was not delivered" }
+            val callback = checkNotNull(queuedChecks.firstOrNull()) { "the wake did not post a visible check" }
+            val thread = Thread {
+                try { callback.run() } catch (error: Throwable) { callbackFailure.set(error) }
             }
-            oldCallbackThread = callbackThread
-            callbackThread.start()
-            check(oldProviderEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "the old scheduled observation did not enter its provider"
-            }
-            oldProbeIsEmpty.set(true)
-            fun emptyProbe(source: AndroidForegroundObservationSource): ForegroundFacts = source.capture(
-                ObservationTrigger(
-                    sourceOrderIdentity = SourceOrderIdentity(1L),
-                    kind = ObservationKind.SYNTHETIC_RECHECK,
-                    requestedAtWallMs = System.currentTimeMillis(),
-                    requestedAtElapsedMs = android.os.SystemClock.elapsedRealtime()
-                )
-            )
-            check(emptyProbe(oldSource).applicationWindows.stalePackages.isEmpty()) {
-                "the scheduled refresh did not clear the earlier source observation"
+            callbackThread = thread
+            thread.start()
+            check(providerEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                "the scheduled observation did not enter its provider"
             }
 
+            val coversBeforeDestroy = service.covers.size
             blocker.onDestroy()
-            queuedChecks.clear()
-            blocker.setup(service)
-            awaitReady(blocker)
-            setField(blocker, "launchablePackages", setOf(TARGET_PACKAGE, otherPackage))
             blocker.decisionOutcomeSinkObserver = { outcome ->
-                if (outcome is DecisionOutcome.EvaluationReady) {
-                    evaluatedPackages += outcome.packageName
-                    if (outcome.packageName == otherPackage) newEvaluation.countDown()
-                }
+                if (outcome is DecisionOutcome.EvaluationReady) evaluatedAfterDestroy += outcome.packageName
             }
-            oldProviderRelease.countDown()
-            callbackThread.join(WAIT_TIMEOUT_MS)
-            check(!callbackThread.isAlive) { "the old provider did not complete" }
+            providerRelease.countDown()
+            thread.join(WAIT_TIMEOUT_MS)
+            check(!thread.isAlive) { "the provider did not complete" }
             callbackFailure.get()?.let { throw it }
-            val oldAfterCompletion = emptyProbe(oldSource)
-            check(TARGET_PACKAGE in oldAfterCompletion.applicationWindows.stalePackages) {
-                "the completed old observation did not leave its expected provenance"
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            awaitQuiescent(blocker)
+
+            check(evaluatedAfterDestroy.isEmpty()) {
+                "the late observation ran an evaluation after destroy: $evaluatedAfterDestroy"
             }
-            val newAfterCompletion = emptyProbe(newSource)
-            check(newAfterCompletion.applicationWindows.freshness == ApplicationWindowsFreshness.FRESH &&
-                newAfterCompletion.applicationWindows.stalePackages.isEmpty()
-            ) { "the old observation contaminated new source provenance: ${newAfterCompletion.applicationWindows}" }
-            val beforeNewObservation = service.covers.size
-            check(awaitNonEmpty(queuedChecks)) { "reconnect did not post its visible observation" }
-            val reconnectCallback = queuedChecks.first()
-            reconnectCallback.run()
-            check(newEmptyObservation.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "the new generation did not observe an empty window"
-            }
-            sendWindowEvent(blocker, otherPackage)
-            check(newEvaluation.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "the new generation did not process a new other-app event"
-            }
-            check(TARGET_PACKAGE !in evaluatedPackages) { "the stale target was evaluated after reconnect" }
-            check(service.covers.drop(beforeNewObservation).none { it == TARGET_PACKAGE }) {
-                "the stale target was covered after reconnect"
+            check(service.covers.size == coversBeforeDestroy) {
+                "the late observation showed an overlay after destroy: ${service.covers}"
             }
         } finally {
-            oldProviderRelease.countDown()
-            oldCallbackThread?.join(WAIT_TIMEOUT_MS)
+            providerRelease.countDown()
+            callbackThread?.join(WAIT_TIMEOUT_MS)
             blocker.onDestroy()
         }
     }
@@ -1401,7 +1278,7 @@ class AppRuleBlockerDestroyFaultRedTest {
     }
 
     @Test
-    fun pendingRefreshesCannotPublishAfterDestroyAndReconnect() {
+    fun pendingRefreshesCannotPublishAfterDestroy() {
         val service = recordingService()
         val readerEntered = CountDownLatch(1)
         val readerRelease = CountDownLatch(1)
@@ -1410,35 +1287,12 @@ class AppRuleBlockerDestroyFaultRedTest {
         val oldPackage = "com.example.stale.refresh"
         val postedChecks = CopyOnWriteArrayList<Runnable>()
         val handoffRevisions = CopyOnWriteArrayList<Long>()
-        val freshEvaluation = CountDownLatch(1)
-        // Until the test scripts the windows, the reads are what an unconnected service returns.
-        val windowsScripted = AtomicBoolean(false)
         val blocker = configureBlocker(
             repository = FaultRepository(FaultMode.HEALTHY),
             service = service,
             snapshot = snapshotWithGlobalDeny(),
             observer = {},
-            observationOf = { _ ->
-                scriptedObservation(
-                    active = {
-                        if (windowsScripted.get()) {
-                            AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
-                        } else {
-                            UNCONNECTED_ACTIVE
-                        }
-                    },
-                    windows = {
-                        if (windowsScripted.get()) {
-                            AppRuleBlocker.ApplicationWindowSnapshot(
-                                packages = setOf(TARGET_PACKAGE), hasApplicationWindow = true,
-                                hasUnknownApplicationWindow = false
-                            )
-                        } else {
-                            UNCONNECTED_WINDOWS
-                        }
-                    }
-                ).source
-            }
+            observationOf = { _ -> scriptedObservation().source }
         ).apply {
             visibleApplicationCheckPostDelayed = { callback, _ -> postedChecks += callback; true }
             visibleApplicationCheckRemoveCallbacks = {}
@@ -1482,16 +1336,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             val secondJob = waitForNewChild(beforeSecond)
             check(firstJob !== secondJob) { "refresh broadcasts did not create distinct jobs" }
             blocker.onDestroy()
-            blocker.setup(service)
-            val newSettingsJob = getField(blocker, "settingsJob") as? Job
-            newSettingsJob?.cancel()
-            check(newSettingsJob == null || awaitJobCompleted(newSettingsJob)) {
-                "the new settings collector did not stop for the test fixture"
-            }
-            // The first settings still arrive through the initial read.
-            awaitReady(blocker)
-            val newCoordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-            val snapshotBeforeRelease = newCoordinator.snapshot()
+            val snapshotAtDestroy = (getField(blocker, "snapshot") as AppRuleSnapshotCoordinator).snapshot()
             postedChecks.clear()
             readerRelease.countDown()
             check(readerCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
@@ -1501,27 +1346,12 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(readerCalls.get() == 1) { "the second old refresh entered its package reader" }
             @Suppress("UNCHECKED_CAST")
             val launchable = getField(blocker, "launchablePackages") as Set<String>
-            check(oldPackage !in launchable) { "an old refresh replaced the new package scope" }
-            check(newCoordinator.snapshot() == snapshotBeforeRelease) {
-                "an old refresh replaced the new settings snapshot"
+            check(oldPackage !in launchable) { "a refresh replaced the package scope after destroy" }
+            check((getField(blocker, "snapshot") as AppRuleSnapshotCoordinator).snapshot() == snapshotAtDestroy) {
+                "a refresh replaced the settings snapshot after destroy"
             }
-            check(handoffRevisions.isEmpty()) { "an old refresh published its runtime revision" }
-            check(postedChecks.isEmpty()) { "an old refresh posted a visible reconciliation" }
-
-            installRecordingBlockOverlay(blocker) { service.covers += it }
-            setField(blocker, "launchablePackages", setOf(TARGET_PACKAGE))
-            blocker.screenInteractiveProvider = { true }
-            blocker.keyguardLockedProvider = { false }
-            windowsScripted.set(true)
-            blocker.evaluationResultObserver = { freshEvaluation.countDown() }
-            val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-            check(coordinator.accept(snapshotWithGlobalDeny()))
-            val generation = (getField(blocker, "lifecycleGeneration") as AtomicLong).get()
-            publishInstalledRuntime(blocker, generation)
-            sendWindowEvent(blocker, TARGET_PACKAGE)
-            check(freshEvaluation.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "the reconnected generation did not process a new event"
-            }
+            check(handoffRevisions.isEmpty()) { "a refresh published its runtime revision after destroy" }
+            check(postedChecks.isEmpty()) { "a refresh posted a visible reconciliation after destroy" }
         } finally {
             readerRelease.countDown()
             blocker.onDestroy()

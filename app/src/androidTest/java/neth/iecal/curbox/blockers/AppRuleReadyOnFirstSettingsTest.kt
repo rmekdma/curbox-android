@@ -194,35 +194,6 @@ class AppRuleReadyOnFirstSettingsTest {
     }
 
     @Test
-    fun firstSettingsOfAnEarlierConnectionDoNothingAfterReconnect() {
-        Fixture(listOf(GatedInput(deniedSettings()), GatedInput(Settings()))).use { fixture ->
-            fixture.front = DENIED
-            fixture.setup()
-            fixture.setup()
-            fixture.inputs[1].release()
-            awaitReady(fixture.blocker)
-            awaitQuiescent(fixture.blocker)
-            val readyBefore = fixture.readyCount.get()
-            val looksBefore = fixture.kinds.count { it == ObservationKind.RECONNECT }
-
-            fixture.inputs[0].release()
-            fixture.inputs[0].awaitReturned()
-            Thread.sleep(LATE_POST_MS)
-            awaitQuiescent(fixture.blocker)
-
-            assertEquals(1, readyBefore)
-            assertEquals("the old read ran the ready work again", 1, fixture.readyCount.get())
-            assertEquals(
-                "the old read looked at the screen",
-                looksBefore,
-                fixture.kinds.count { it == ObservationKind.RECONNECT }
-            )
-            // The old read carried the rule. The new connection has none, so nothing is covered.
-            assertTrue(fixture.windows.shown.isEmpty())
-        }
-    }
-
-    @Test
     fun destroyWhileWaitingStopsTheSettingsCollection() {
         Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
             fixture.setup()

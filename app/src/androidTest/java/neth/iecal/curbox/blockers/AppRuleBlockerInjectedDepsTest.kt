@@ -21,7 +21,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 @RunWith(AndroidJUnit4::class)
 class AppRuleBlockerInjectedDepsTest {
     @Test
-    fun injectedObservationSourceSurvivesSetupAndReconnectAndIsUsedForCapture() {
+    fun injectedObservationSourceSurvivesSetupAndIsUsedForCapture() {
         val service = RecordingService().also {
             it.attach(InstrumentationRegistry.getInstrumentation().targetContext)
             it.lastBackPressTimeStamp = 0L
@@ -45,24 +45,23 @@ class AppRuleBlockerInjectedDepsTest {
             }
         )
         try {
-            // Setup and reconnect must both keep serving captures from the injected source.
-            for (package_ in listOf("com.example.injected.first", "com.example.injected.second")) {
-                blocker.setup(service)
-                awaitReady(blocker)
-                val event = AccessibilityFrameworkTestObjects.createEvent(
-                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                )
-                try {
-                    event.packageName = package_
-                    blocker.doAppRuleCheck(event)
-                } finally {
-                    AccessibilityFrameworkTestObjects.releaseEvent(event)
-                }
-                assertTrue(
-                    "the injected source was not asked about $package_ after setup",
-                    triggers.any { it.eventPackage == package_ }
-                )
+            // Setup must keep serving captures from the injected source.
+            val package_ = "com.example.injected.first"
+            blocker.setup(service)
+            awaitReady(blocker)
+            val event = AccessibilityFrameworkTestObjects.createEvent(
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            )
+            try {
+                event.packageName = package_
+                blocker.doAppRuleCheck(event)
+            } finally {
+                AccessibilityFrameworkTestObjects.releaseEvent(event)
             }
+            assertTrue(
+                "the injected source was not asked about $package_ after setup",
+                triggers.any { it.eventPackage == package_ }
+            )
         } finally {
             blocker.onDestroy()
         }
