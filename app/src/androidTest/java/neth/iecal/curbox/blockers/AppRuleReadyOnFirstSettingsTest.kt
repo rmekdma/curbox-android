@@ -193,9 +193,12 @@ class AppRuleReadyOnFirstSettingsTest {
         }
     }
 
-    // The blocker is single-use. A rejected setup is an assertion that production never fires,
-    // because the system never re-initializes a live service object. These tests pin that a
-    // rejected setup leaves no trace, so a wrong assumption cannot revive a dead connection.
+    // The blocker is single-use. A rejected setup is an assertion that production never fires.
+    // AppBlockerService builds one blocker per service object and calls setup only from
+    // onServiceConnected, which relies on the framework connecting a service object once (read in
+    // the Android 13 AccessibilityServiceConnection source, seen across device toggles). These
+    // tests pin that a rejected setup leaves no trace, so a failed reliance cannot revive a dead
+    // connection.
 
     @Test
     fun setupAfterDestroyIsRejected() {
