@@ -3121,54 +3121,99 @@ class AppRuleBlocker(
         ensureDecisionWorker(request.lifecycleGeneration.value)?.submitGuardianDismissal(request)
     }
 
-    /** Runs on the main looper from the posted outcome body. */
+    /**
+     * Runs on the main looper from the posted outcome body.
+     *
+     * The outcome carries the evaluation's revision and its allowed verdict, not the settings it
+     * was built from. A dismissal is sent only if the settings store still matches what the
+     * runtime applied, the same rule the ALLOWED confirmation uses ([settingsMatchRuntimeLocked]).
+     * The store read suspends, so the first pass only rules out a dismissal and keeps the wake
+     * armed, and the second pass decides again after the read. A dropped dismissal is safe: the
+     * settings collector applies the newer settings and queues its own dismissal check.
+     */
     private fun publishGuardianDismissal(
         outcome: DecisionOutcome.GuardianDismissalReady,
         workerInstanceToken: AppRuleWorkerInstanceToken
     ) {
+        if (guardianDismissalIntent(outcome, workerInstanceToken, null, null) == null) return
+        scope.launch {
+            try {
+                val latestSettings = settingsInput.readCurrent()
+                val dismissal = guardianDismissalIntent(
+                    outcome,
+                    workerInstanceToken,
+                    latestSettings,
+                    normalizedGuardianSnapshot(latestSettings)
+                ) ?: return@launch
+                service.sendBroadcast(dismissal)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                logNonFatal(error)
+            }
+        }
+    }
+
+    /**
+     * The dismissal to send, or null. One [runtimeLock] block serves both passes.
+     * [latestSettings] null is the first pass: it arms the wake for the next boundary and does not
+     * compare the store. A value is the second pass, after the store read: it compares the store
+     * and arms nothing, because the first pass did.
+     */
+    private fun guardianDismissalIntent(
+        outcome: DecisionOutcome.GuardianDismissalReady,
+        workerInstanceToken: AppRuleWorkerInstanceToken,
+        latestSettings: Settings?,
+        normalizedLatest: AppRuleSnapshot?
+    ): Intent? = synchronized(runtimeLock) {
         val request = outcome.request
-        val dismissal = synchronized(runtimeLock) {
-            val owner = guardianApprovalCoordinator.currentOwner()
-            if (!isReadyForChecks() || !workerInstanceMatchesLocked(workerInstanceToken) ||
-                outcome.runtimeRevision != latestRuntimeRevision ||
-                request.lifecycleGeneration != currentLifecycleGeneration() ||
-                owner?.screenRequestId != request.screenRequestId ||
-                owner.packageName != request.packageName
-            ) return
-            val nextCheckAtMs = outcome.nextCheckAtMs ?: Long.MAX_VALUE
-            val windowCurrent = GuardianApprovalEvaluationWindow.isCurrent(
-                evaluationZoneId = outcome.zoneId,
-                currentZoneId = java.time.ZoneId.systemDefault().id,
-                capturedAtWallClockMs = request.capturedAtWallMs,
-                capturedAtElapsedRealtimeMs = request.capturedAtElapsedMs,
-                validUntilWallClockMs = nextCheckAtMs,
-                nowWallClockMs = observationWallClockMs(),
-                nowElapsedRealtimeMs = observationElapsedRealtimeMs()
-            )
-            if (!windowCurrent) {
+        val owner = guardianApprovalCoordinator.currentOwner()
+        if (!isReadyForChecks() || !workerInstanceMatchesLocked(workerInstanceToken) ||
+            outcome.runtimeRevision != latestRuntimeRevision ||
+            request.lifecycleGeneration != currentLifecycleGeneration() ||
+            owner?.screenRequestId != request.screenRequestId ||
+            owner.packageName != request.packageName
+        ) return@synchronized null
+        val firstPass = latestSettings == null
+        val nextCheckAtMs = outcome.nextCheckAtMs ?: Long.MAX_VALUE
+        val windowCurrent = GuardianApprovalEvaluationWindow.isCurrent(
+            evaluationZoneId = outcome.zoneId,
+            currentZoneId = java.time.ZoneId.systemDefault().id,
+            capturedAtWallClockMs = request.capturedAtWallMs,
+            capturedAtElapsedRealtimeMs = request.capturedAtElapsedMs,
+            validUntilWallClockMs = nextCheckAtMs,
+            nowWallClockMs = observationWallClockMs(),
+            nowElapsedRealtimeMs = observationElapsedRealtimeMs()
+        )
+        if (!windowCurrent) {
+            if (firstPass) {
                 scheduleRecheckAtWallClock(
                     GUARDIAN_DISMISSAL_WAKE_KEY, observationWallClockMs() + 1L
                 )
-                return
             }
+            return@synchronized null
+        }
+        if (firstPass) {
             outcome.nextCheckAtMs?.let {
                 scheduleRecheckAtWallClock(GUARDIAN_DISMISSAL_WAKE_KEY, it)
             }
-            if (!outcome.allowed ||
-                owner.confirmation?.phase == GuardianApprovalCoordinator.ConfirmationPhase.CHECKING ||
-                owner.confirmation?.phase == GuardianApprovalCoordinator.ConfirmationPhase.OFFERED
-            ) return
-            Intent(GuardianApprovalActivity.INTENT_ACTION_AUTO_DISMISS)
-                .setPackage(service.packageName)
-                .putExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID, request.screenRequestId)
-                .putExtra(GuardianApprovalActivity.EXTRA_GUARDIAN_PACKAGE, request.packageName)
-                .putExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID, serviceConnectionId)
-                .putExtra(
-                    GuardianApprovalActivity.EXTRA_CONFIRMATION_VALID_UNTIL_WALL_CLOCK_MS,
-                    nextCheckAtMs
-                )
         }
-        service.sendBroadcast(dismissal)
+        if (!outcome.allowed ||
+            owner.confirmation?.phase == GuardianApprovalCoordinator.ConfirmationPhase.CHECKING ||
+            owner.confirmation?.phase == GuardianApprovalCoordinator.ConfirmationPhase.OFFERED
+        ) return@synchronized null
+        if (latestSettings != null && !settingsMatchRuntimeLocked(latestSettings, normalizedLatest)) {
+            return@synchronized null
+        }
+        Intent(GuardianApprovalActivity.INTENT_ACTION_AUTO_DISMISS)
+            .setPackage(service.packageName)
+            .putExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID, request.screenRequestId)
+            .putExtra(GuardianApprovalActivity.EXTRA_GUARDIAN_PACKAGE, request.packageName)
+            .putExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID, serviceConnectionId)
+            .putExtra(
+                GuardianApprovalActivity.EXTRA_CONFIRMATION_VALID_UNTIL_WALL_CLOCK_MS,
+                nextCheckAtMs
+            )
     }
 
     private fun enqueueCurrentGuardianApprovalEvaluation(connectionGeneration: Long) {
