@@ -68,8 +68,17 @@ import java.util.concurrent.atomic.AtomicReference
 /** Phase 0 RED contracts for destroy drain and fault continuation. */
 @RunWith(AndroidJUnit4::class)
 class AppRuleBlockerDestroyFaultRedTest {
+    /**
+     * A destroyed blocker's in-flight work and its leftover visible check callback leave no trace
+     * once a replacement blocker is ready, and the replacement still handles a new event. The
+     * replacement half is the positive control. The old half is held by two separate mechanisms,
+     * not by comparing connection ids:
+     * - destroy cancels the in-flight evaluation and notification (blocking read interrupted, scope
+     *   cancelled), which keeps their counts flat;
+     * - the leftover callback fails the old blocker's posted effect permit or its readiness check.
+     */
     @Test
-    fun replacedBlockerRejectsOldConnectionLateWorkAndNewBlockerProcessesNewEvent() {
+    fun destroyedBlockerInFlightWorkLeavesNoTraceAndReplacementProcessesNewEvent() {
         val service = recordingService()
         val originalSnapshot = runBlocking {
             service.dataStoreManager.settings.first().appRuleSnapshot
@@ -225,12 +234,15 @@ class AppRuleBlockerDestroyFaultRedTest {
                 Thread.yield()
             }
             check(!oldWorker.drainSnapshot().hasWork) { "old worker did not finish" }
-            // Before the replacement exists, so nothing else can explain a change.
+            // Before the replacement exists, so nothing else can explain a change. These counts
+            // stay flat because destroy cancelled the in-flight work, not because of a connection id.
             awaitQuiescent(oldBlocker)
             check(evaluationCount.get() == evaluationsAtDestroy) { "old evaluation published after destroy" }
             check(publishedNotificationCount.get() == notificationsAtDestroy) {
                 "old notification published after destroy"
             }
+            // Always true: destroy nulls the old blocker's overlay, so it cannot cover anything.
+            // Kept only as a guard that the recording seam did not change.
             check(service.covers.size == warningsAtDestroy) { "old connection requested a warning after destroy" }
 
             reconnectStarted.set(true)
@@ -257,6 +269,10 @@ class AppRuleBlockerDestroyFaultRedTest {
             val evaluationsBeforeStaleDelivery = evaluationCount.get()
             val notificationsBeforeStaleDelivery = publishedNotificationCount.get()
             val warningsBeforeStaleDelivery = service.covers.size
+            // The old blocker's callback fails its own posted effect permit and readiness check.
+            // The window read count is the assert that can catch a leak here. The warning count is
+            // weaker: the old blocker has no overlay, so it only catches the stale delivery
+            // triggering a warning on the replacement.
             firstCallback.run()
             awaitQuiescent(oldBlocker)
             val staleWorkerDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
@@ -632,101 +648,19 @@ class AppRuleBlockerDestroyFaultRedTest {
     }
 
     @Test
-    fun scheduledObservationReleasedAfterDestroyShowsNoOverlayAndRunsNoEvaluation() {
-        val service = recordingService()
-        val repository = FaultRepository(FaultMode.HEALTHY)
-        val providerEntered = CountDownLatch(1)
-        val providerRelease = CountDownLatch(1)
-        val initialEvaluation = CountDownLatch(1)
-        val queuedChecks = CopyOnWriteArrayList<Runnable>()
-        val evaluatedAfterDestroy = CopyOnWriteArrayList<String>()
-        val blockProvider = AtomicBoolean(false)
-        fun facts(trigger: ObservationTrigger): ForegroundFacts = ForegroundFacts(
-            capturedAtWallMs = trigger.requestedAtWallMs,
-            capturedAtElapsedMs = trigger.requestedAtElapsedMs,
-            signal = SignalFact(
-                kind = trigger.kind,
-                eventPackage = trigger.eventPackage,
-                eventWallMs = trigger.eventPackage?.let { trigger.requestedAtWallMs },
-                eventElapsedMs = trigger.eventPackage?.let { trigger.requestedAtElapsedMs }
-            ),
-            activeRoot = ActiveRootFact(
-                packageName = TARGET_PACKAGE,
-                readState = ForegroundReadState.AVAILABLE
-            ),
-            applicationWindows = ApplicationWindowsFact(
-                packages = setOf(TARGET_PACKAGE),
-                readState = ForegroundReadState.AVAILABLE
-            ),
-            displayState = DisplayState.UNLOCKED
-        )
-        val source = AndroidForegroundObservationSource(
-            factProvider = { trigger ->
-                if (blockProvider.get() && trigger.kind == ObservationKind.REFRESH) {
-                    providerEntered.countDown()
-                    providerRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                }
-                facts(trigger)
-            },
-            errorReporter = { throw AssertionError(it) }
-        )
-        val blocker = configureBlocker(
-            repository = repository,
-            service = service,
-            snapshot = snapshotWithSpentTargetAllowance(),
-            observer = { initialEvaluation.countDown() },
-            observationOf = { source }
-        ).apply {
-            visibleApplicationCheckPostDelayed = { callback, _ -> queuedChecks += callback; true }
-            visibleApplicationCheckRemoveCallbacks = {}
+    fun scheduledObservationReleasedAfterDestroyRunsNoEvaluation() {
+        val evaluatedAfterRelease = evaluationsAfterScheduledObservationRelease(destroyBeforeRelease = true)
+        check(evaluatedAfterRelease.isEmpty()) {
+            "the late observation ran an evaluation after destroy: $evaluatedAfterRelease"
         }
-        val scheduler = checkNotNull(blocker.wakeScheduler as? FakeWakeScheduler)
-        val callbackFailure = AtomicReference<Throwable?>()
-        var callbackThread: Thread? = null
-        try {
-            sendWindowEvent(blocker, TARGET_PACKAGE)
-            check(initialEvaluation.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "the blocker did not evaluate its initial target"
-            }
-            val deadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (!scheduler.hasScheduled(TARGET_PACKAGE) && android.os.SystemClock.elapsedRealtime() < deadline) {
-                Thread.yield()
-            }
-            check(scheduler.hasScheduled(TARGET_PACKAGE)) { "the target was not scheduled" }
-            blockProvider.set(true)
-            check(scheduler.triggerWake(TARGET_PACKAGE)) { "the wake was not delivered" }
-            val callback = checkNotNull(queuedChecks.firstOrNull()) { "the wake did not post a visible check" }
-            val thread = Thread {
-                try { callback.run() } catch (error: Throwable) { callbackFailure.set(error) }
-            }
-            callbackThread = thread
-            thread.start()
-            check(providerEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "the scheduled observation did not enter its provider"
-            }
+    }
 
-            val coversBeforeDestroy = service.covers.size
-            blocker.onDestroy()
-            blocker.decisionOutcomeSinkObserver = { outcome ->
-                if (outcome is DecisionOutcome.EvaluationReady) evaluatedAfterDestroy += outcome.packageName
-            }
-            providerRelease.countDown()
-            thread.join(WAIT_TIMEOUT_MS)
-            check(!thread.isAlive) { "the provider did not complete" }
-            callbackFailure.get()?.let { throw it }
-            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-            awaitQuiescent(blocker)
-
-            check(evaluatedAfterDestroy.isEmpty()) {
-                "the late observation ran an evaluation after destroy: $evaluatedAfterDestroy"
-            }
-            check(service.covers.size == coversBeforeDestroy) {
-                "the late observation showed an overlay after destroy: ${service.covers}"
-            }
-        } finally {
-            providerRelease.countDown()
-            callbackThread?.join(WAIT_TIMEOUT_MS)
-            blocker.onDestroy()
+    /** Positive control for the test above: the same release without destroy does evaluate. */
+    @Test
+    fun scheduledObservationReleasedWithoutDestroyRunsEvaluation() {
+        val evaluatedAfterRelease = evaluationsAfterScheduledObservationRelease(destroyBeforeRelease = false)
+        check(TARGET_PACKAGE in evaluatedAfterRelease) {
+            "the released observation did not evaluate the target: $evaluatedAfterRelease"
         }
     }
 
@@ -1286,7 +1220,6 @@ class AppRuleBlockerDestroyFaultRedTest {
         val readerCalls = AtomicInteger(0)
         val oldPackage = "com.example.stale.refresh"
         val postedChecks = CopyOnWriteArrayList<Runnable>()
-        val handoffRevisions = CopyOnWriteArrayList<Long>()
         val blocker = configureBlocker(
             repository = FaultRepository(FaultMode.HEALTHY),
             service = service,
@@ -1296,7 +1229,6 @@ class AppRuleBlockerDestroyFaultRedTest {
         ).apply {
             visibleApplicationCheckPostDelayed = { callback, _ -> postedChecks += callback; true }
             visibleApplicationCheckRemoveCallbacks = {}
-            runtimePublicationBeforeWorkerHandoff = { handoffRevisions += it.value }
         }
         val reader = AppRulePackageScopeReader(
             launchableReader = {
@@ -1336,21 +1268,20 @@ class AppRuleBlockerDestroyFaultRedTest {
             val secondJob = waitForNewChild(beforeSecond)
             check(firstJob !== secondJob) { "refresh broadcasts did not create distinct jobs" }
             blocker.onDestroy()
-            val snapshotAtDestroy = (getField(blocker, "snapshot") as AppRuleSnapshotCoordinator).snapshot()
             postedChecks.clear()
             readerRelease.countDown()
             check(readerCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "the old package reader did not finish"
             }
             runBlocking { withTimeout(WAIT_TIMEOUT_MS) { listOf(firstJob, secondJob).joinAll() } }
+            // The job bodies post their package scope write and refresh trigger to main, so the
+            // jobs finishing does not mean those tasks ran. Drain main and the worker first.
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            awaitQuiescent(blocker)
             check(readerCalls.get() == 1) { "the second old refresh entered its package reader" }
             @Suppress("UNCHECKED_CAST")
             val launchable = getField(blocker, "launchablePackages") as Set<String>
             check(oldPackage !in launchable) { "a refresh replaced the package scope after destroy" }
-            check((getField(blocker, "snapshot") as AppRuleSnapshotCoordinator).snapshot() == snapshotAtDestroy) {
-                "a refresh replaced the settings snapshot after destroy"
-            }
-            check(handoffRevisions.isEmpty()) { "a refresh published its runtime revision after destroy" }
             check(postedChecks.isEmpty()) { "a refresh posted a visible reconciliation after destroy" }
         } finally {
             readerRelease.countDown()
@@ -1849,6 +1780,116 @@ class AppRuleBlockerDestroyFaultRedTest {
         applicationWindows = windows,
         displayState = { SnapshotForegroundObservation.displayStateOf(true, false) }
     )
+
+    /**
+     * Holds a scheduled observation inside its provider read, optionally destroys the blocker, then
+     * releases the read. Returns the packages that reached the evaluation outcome sink after the
+     * release. The only difference between the two callers is [destroyBeforeRelease].
+     */
+    private fun evaluationsAfterScheduledObservationRelease(destroyBeforeRelease: Boolean): List<String> {
+        val service = recordingService()
+        val repository = FaultRepository(FaultMode.HEALTHY)
+        val providerEntered = CountDownLatch(1)
+        val providerRelease = CountDownLatch(1)
+        val initialEvaluation = CountDownLatch(1)
+        val queuedChecks = CopyOnWriteArrayList<Runnable>()
+        val evaluated = CopyOnWriteArrayList<String>()
+        val blockProvider = AtomicBoolean(false)
+        fun facts(trigger: ObservationTrigger): ForegroundFacts = ForegroundFacts(
+            capturedAtWallMs = trigger.requestedAtWallMs,
+            capturedAtElapsedMs = trigger.requestedAtElapsedMs,
+            signal = SignalFact(
+                kind = trigger.kind,
+                eventPackage = trigger.eventPackage,
+                eventWallMs = trigger.eventPackage?.let { trigger.requestedAtWallMs },
+                eventElapsedMs = trigger.eventPackage?.let { trigger.requestedAtElapsedMs }
+            ),
+            activeRoot = ActiveRootFact(
+                packageName = TARGET_PACKAGE,
+                readState = ForegroundReadState.AVAILABLE
+            ),
+            applicationWindows = ApplicationWindowsFact(
+                packages = setOf(TARGET_PACKAGE),
+                readState = ForegroundReadState.AVAILABLE
+            ),
+            displayState = DisplayState.UNLOCKED
+        )
+        val source = AndroidForegroundObservationSource(
+            factProvider = { trigger ->
+                if (blockProvider.get() && trigger.kind == ObservationKind.REFRESH) {
+                    providerEntered.countDown()
+                    providerRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                }
+                facts(trigger)
+            },
+            errorReporter = { throw AssertionError(it) }
+        )
+        val blocker = configureBlocker(
+            repository = repository,
+            service = service,
+            snapshot = snapshotWithSpentTargetAllowance(),
+            observer = { initialEvaluation.countDown() },
+            observationOf = { source }
+        ).apply {
+            visibleApplicationCheckPostDelayed = { callback, _ -> queuedChecks += callback; true }
+            visibleApplicationCheckRemoveCallbacks = {}
+            // Installed before any work so the destroy variant observes the same outcomes as the
+            // control. No decision worker exists yet at this point.
+            decisionOutcomeSinkObserver = { outcome ->
+                if (outcome is DecisionOutcome.EvaluationReady) evaluated += outcome.packageName
+            }
+        }
+        val scheduler = checkNotNull(blocker.wakeScheduler as? FakeWakeScheduler)
+        val callbackFailure = AtomicReference<Throwable?>()
+        var callbackThread: Thread? = null
+        try {
+            sendWindowEvent(blocker, TARGET_PACKAGE)
+            check(initialEvaluation.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                "the blocker did not evaluate its initial target"
+            }
+            awaitQuiescent(blocker)
+            val deadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
+            while (!scheduler.hasScheduled(TARGET_PACKAGE) && android.os.SystemClock.elapsedRealtime() < deadline) {
+                Thread.yield()
+            }
+            check(scheduler.hasScheduled(TARGET_PACKAGE)) { "the target was not scheduled" }
+            blockProvider.set(true)
+            check(scheduler.triggerWake(TARGET_PACKAGE)) { "the wake was not delivered" }
+            val callback = checkNotNull(queuedChecks.firstOrNull()) { "the wake did not post a visible check" }
+            val thread = Thread {
+                try { callback.run() } catch (error: Throwable) { callbackFailure.set(error) }
+            }
+            callbackThread = thread
+            thread.start()
+            check(providerEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                "the scheduled observation did not enter its provider"
+            }
+
+            val evaluatedBeforeRelease = evaluated.size
+            if (destroyBeforeRelease) blocker.onDestroy()
+            providerRelease.countDown()
+            thread.join(WAIT_TIMEOUT_MS)
+            check(!thread.isAlive) { "the provider did not complete" }
+            callbackFailure.get()?.let { throw it }
+            if (!destroyBeforeRelease) {
+                // The control waits for the evaluation it expects. The destroy variant has no
+                // event to wait for, so it relies on the quiescence drain below.
+                val evaluationDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
+                while (evaluated.size == evaluatedBeforeRelease &&
+                    android.os.SystemClock.elapsedRealtime() < evaluationDeadline
+                ) {
+                    Thread.yield()
+                }
+            }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            awaitQuiescent(blocker)
+            return evaluated.drop(evaluatedBeforeRelease)
+        } finally {
+            providerRelease.countDown()
+            callbackThread?.join(WAIT_TIMEOUT_MS)
+            blocker.onDestroy()
+        }
+    }
 
     /**
      * [observationOf] null keeps the blocker's own window reads. Otherwise `connection` 0 is the

@@ -691,9 +691,11 @@ class AppRuleBlocker(
      *
      * A blocker serves one connection. Call [setup] once per instance, and never after
      * [onDestroy]. A rejected call does nothing but log: it neither touches the running
-     * connection nor revives a destroyed one. Build a new blocker for a new connection. The
-     * system never re-initializes a live service object, so a rejection means that assumption
-     * was wrong.
+     * connection nor revives a destroyed one. Build a new blocker for a new connection.
+     * AppBlockerService builds one blocker per service object and calls setup only from
+     * onServiceConnected. That relies on the framework connecting a service object once, which
+     * was read in the Android 13 AccessibilityServiceConnection source and seen across device
+     * toggles. A rejection therefore means that reliance failed.
      */
     fun setup(service: BaseBlockingService, onReady: () -> Unit = {}) {
         if (destroyed || !setupStarted.compareAndSet(false, true)) {
