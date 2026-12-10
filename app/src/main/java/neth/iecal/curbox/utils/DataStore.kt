@@ -366,6 +366,10 @@ class DataStoreManager(private val context: Context) {
      * Writes groups and rules as one validated restriction snapshot. Invalid references are
      * rejected before the snapshot reaches either process, so the service never observes a
      * half-edited configuration.
+     *
+     * The service picks the change up through its settings collector. Do not also send the
+     * app rule refresh broadcast here: that trigger carries no value, so it can republish the
+     * old rules before the collector delivers this write.
      */
    suspend fun updateAppRuleSnapshot(
        snapshot: AppRuleSnapshot,
@@ -378,7 +382,6 @@ class DataStoreManager(private val context: Context) {
             appGroupEditMode = appGroupEditMode,
             computeNewValue = { normalized }
         )
-        sendAppRuleRefreshBroadcast()
         return true
     }
 
@@ -1041,7 +1044,6 @@ class DataStoreManager(private val context: Context) {
                 )
             }
         }
-        sendAppRuleRefreshBroadcast()
     }
 
     suspend fun updateUseDayResetMinutes(minutesSinceMidnight: Int) {
@@ -1268,19 +1270,7 @@ class DataStoreManager(private val context: Context) {
             }
         }
         schedulePendingChanges()
-        if (appliedAny) {
-            sendAppRuleRefreshBroadcast()
-        }
         return appliedAny
-    }
-
-    private fun sendAppRuleRefreshBroadcast() {
-        runCatching {
-            context.sendBroadcast(
-                Intent(neth.iecal.curbox.blockers.AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)
-                    .setPackage(context.packageName)
-            )
-        }
     }
 
     /**
