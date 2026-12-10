@@ -1,5 +1,5 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 61 and seed -4038159486696675151 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 33028] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 6 and seed 2283873666338180618 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 38144] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module SettingsOwnerInitRead
-Starting... (2026-12-09 23:52:02)
+Starting... (2026-12-10 23:05:56)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-09 23:52:03.
+Finished computing initial states: 1 distinct state generated at 2026-12-10 23:05:56.
 Error: Invariant WitnessConverged is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -169,7 +169,7 @@ State 6: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIni
 /\ seen = 3
 /\ irv = 0
 
-94 states generated, 68 distinct states found, 33 states left on queue.
-The depth of the complete state graph search is 8.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 4 and the 95th percentile is 3).
-Finished in 01s at (2026-12-09 23:52:03)
+129 states generated, 89 distinct states found, 43 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 2 (minimum is 1, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-12-10 23:05:56)

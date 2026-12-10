@@ -5,23 +5,23 @@
 \* main and the refresh paths read the store themselves. ARB = AppRuleBlocker.kt at f461393e.
 \*
 \* Messages to the owner (main looper, one task = one atomic step, FIFO):
-\*   coll v  : settings value from the collector (ARB:796-834). Owner applies it, revision+1
-\*             (applyAndSubmitRuntimePublication ARB:1207, latestRuntimeRevision+1, ARB:1214).
-\*   trig    : value-less "re-evaluate with the applied settings" (refresh broadcast ARB:2189-2216,
-\*             guardian refresh ARB:3083-3107, both -> publishTriggerPublication ARB:1259, which
-\*             republishes appliedSettings ARB:1262). Owner revision+1, applied unchanged.
+\*   coll v  : settings value from the collector (ARB:817-855). Owner applies it, revision+1
+\*             (applyAndSubmitRuntimePublication ARB:1228, latestRuntimeRevision+1, ARB:1235).
+\*   trig    : value-less "re-evaluate with the applied settings" (refresh broadcast ARB:2212-2239,
+\*             guardian refresh ARB:3106-3130, both -> publishTriggerPublication ARB:1280, which
+\*             republishes appliedSettings ARB:1283). Owner revision+1, applied unchanged.
 \*   (DropGuard "guardPostsValue" only) gval v : guardian reads the store on IO and posts the value.
 \*             That is the guardian refresh before 89bb423f (removed code, kept as a vacuity variant).
 \* No off-main reservation and no `<=` rejection of settings: revision is a counter the owner bumps.
 \*
 \* Guardian check (GuardianApprovalCoordinator): CHECKING -> ALLOWED (offered) / TIMED_OUT / FAILED.
 \* Every owner task while the check is CHECKING or ALLOWED produces an outcome whose settings are
-\* the owner's applied settings. Freshness gate (ARB:3325-3337 handler, classifyGuardianOutcomeLocked ARB:3663-3677):
+\* the owner's applied settings. Freshness gate (ARB:3393-3405 handler, classifyGuardianOutcomeLocked ARB:3731-3745):
 \* before ALLOWED the handler reads the store on IO (GateRead) and compares with the outcome's
 \* settings (GateDecide). Mismatch: no publish of the read value, no failure; the check keeps
 \* waiting for the collector's value, which re-evaluates. Timeout may end the wait at any time.
 \* Gate order in the code: CHECK_NOT_CURRENT, WORKER_REPLACED, SUPERSEDED, SETTINGS_DIFFER, MATCH.
-\* SUPERSEDED (outcome.acceptedRuntimeRevision != latestRuntimeRevision, ARB:3674) ends the outcome
+\* SUPERSEDED (outcome.acceptedRuntimeRevision != latestRuntimeRevision, ARB:3742) ends the outcome
 \* with no trigger and no failure (9b820411); the newer publication already queued a new outcome.
 \* GateDecide models it with o.rev # rev. WORKER_REPLACED is not modeled (one worker only).
 \* GateRead and GateDecide are separate steps (a read and a send are separate steps, rule 2), so
@@ -36,10 +36,10 @@
 \* Step size: Observe and CollPost are separate (the handler suspends between), so the posted
 \* value may be lagging relative to the store.
 \* COPY of SettingsOwner.tla (the original is not changed) plus the initial read (unchanged by 2d8ff508..f461393e):
-\*   InitRead  : off main, enabled only while ~ready (ARB:838 readInitial). Reads the store.
-\*   InitPost  : posts the read value to main (postToOwner "initial settings", ARB:839).
-\*   RunTask init: applyFirstSettings (ARB:865-905) applies it only while the connection is not
-\*               ready (guard awaitingSettingsGeneration, ARB:870-873). Later it is dropped.
+\*   InitRead  : off main, enabled only while ~ready (ARB:859 readInitial). Reads the store.
+\*   InitPost  : posts the read value to main (postToOwner "initial settings", ARB:860).
+\*   RunTask init: applyFirstSettings (ARB:886-926) applies it only while the connection is not
+\*               ready (guard awaitingSettingsGeneration, ARB:891-894). Later it is dropped.
 \* InitRead = FALSE gives the same verdicts as SettingsOwner.tla; the state count differs because GateDecide
 \* also has the SUPERSEDED branch.
 \* DropGuard "initNoGuard": main applies an init value even after ready (broken variant).
@@ -48,7 +48,7 @@
 \* reason; it is reported as found, not fixed in the model.
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS InitRead,  \* TRUE: model the initial read (ARB:838)
+CONSTANTS InitRead,  \* TRUE: model the initial read (ARB:859)
           MaxVer,     \* settings versions 1..MaxVer, init store = 1
           Bs,         \* ids of refresh broadcasts (value-less triggers)
           Gs,         \* ids of guardian refreshes (value-less triggers)
@@ -88,7 +88,7 @@ StoreWrite ==
                    failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
                    allowedSent, allowedAfterMismatch, trigRan>>
 
-\* ---- collector (ARB:796-834), strictly sequential ----
+\* ---- collector (ARB:817-855), strictly sequential ----
 Observe(v) ==
     /\ coll.st = "idle" /\ v <= store
     /\ IF DropGuard = "collReorder" THEN v # seen ELSE seen < v
@@ -106,7 +106,7 @@ CollPost ==
                    failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
                    allowedSent, allowedAfterMismatch, trigRan>>
 
-\* ---- refresh broadcast (ARB:2189-2216): posts a value-less trigger when ready ----
+\* ---- refresh broadcast (ARB:2212-2239): posts a value-less trigger when ready ----
 BPost(j) ==
     /\ ready /\ b[j] = "none"
     /\ b' = [b EXCEPT ![j] = "done"]
@@ -153,7 +153,7 @@ GPost(i) ==
                    failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
                    allowedSent, allowedAfterMismatch, trigRan>>
 
-\* ---- freshness gate (ARB:3325-3337, 3463-3472) ----
+\* ---- freshness gate (ARB:3393-3405, 3531-3540) ----
 GateRead(o) ==
     /\ o \in outs /\ o.st = "new"
     /\ outs' = (outs \ {o}) \cup {[o EXCEPT !.st = "read", !.gv = store]}
@@ -207,7 +207,7 @@ RunTask ==
                    freshGateBad, freshSendBad, freshRevBad, mismatched, allowedSent, allowedAfterMismatch,
                    ir, irv>>
 
-\* ---- initial read (ARB:838), only before ready ----
+\* ---- initial read (ARB:859), only before ready ----
 IRead ==
     /\ InitRead /\ ~ready /\ ir = "none"
     /\ ir' = "read" /\ irv' = store
@@ -253,7 +253,7 @@ SettingsConverge == Quiescent => applied = store
 NoRuntimeRefusalFail == ~failedByRuntime
 NoAllowedThenFailed == ~allowedThenFailed
 \* Observable: every ALLOWED was sent for an outcome whose settings equal the store value read by
-\* the gate (ARB:3325 read, SETTINGS_DIFFER at ARB:3675).
+\* the gate (ARB:3393 read, SETTINGS_DIFFER at ARB:3743).
 AllowedFresh == ~freshGateBad
 \* Stronger, expected violated: equals the store at the send instant (read-then-send window).
 AllowedFreshAtSend == ~freshSendBad

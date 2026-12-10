@@ -1,5 +1,5 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 56 and seed 3015866555104243457 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 8832] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 23 and seed -1561377853174275481 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 39576] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module SettingsOwnerInitRead
-Starting... (2026-12-09 23:51:50)
+Starting... (2026-12-10 23:05:46)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-09 23:51:50.
+Finished computing initial states: 1 distinct state generated at 2026-12-10 23:05:46.
 Error: Invariant NoLostUpdate is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -169,24 +169,24 @@ State 6: <Observe line 93, col 5 to line 98, col 63 of module SettingsOwnerInitR
 /\ seen = 1
 /\ irv = 0
 
-State 7: <CollPost line 102, col 5 to line 107, col 63 of module SettingsOwnerInitRead>
+State 7: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
-/\ ready = FALSE
-/\ coll = [st |-> "idle", v |-> 0]
+/\ ready = TRUE
+/\ coll = [st |-> "got", v |-> 1]
 /\ freshRevBad = FALSE
 /\ allowedThenFailed = FALSE
 /\ outs = {}
 /\ b = <<"none">>
 /\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
 /\ store = 3
-/\ applied = 0
+/\ applied = 2
 /\ trigRan = FALSE
 /\ gPhase = "none"
 /\ mismatched = FALSE
-/\ maxCons = 0
-/\ rev = 0
+/\ maxCons = 2
+/\ rev = 1
 /\ failedByRuntime = FALSE
-/\ queue = <<[v |-> 2, kind |-> "coll"], [v |-> 1, kind |-> "coll"]>>
+/\ queue = <<>>
 /\ allowedSent = FALSE
 /\ ir = "none"
 /\ freshSendBad = FALSE
@@ -195,7 +195,7 @@ State 7: <CollPost line 102, col 5 to line 107, col 63 of module SettingsOwnerIn
 /\ seen = 1
 /\ irv = 0
 
-State 8: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerInitRead>
+State 8: <CollPost line 102, col 5 to line 107, col 63 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
 /\ ready = TRUE
 /\ coll = [st |-> "idle", v |-> 0]
@@ -247,7 +247,7 @@ State 9: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIni
 /\ seen = 1
 /\ irv = 0
 
-338 states generated, 223 distinct states found, 124 states left on queue.
-The depth of the complete state graph search is 9.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 4).
-Finished in 01s at (2026-12-09 23:51:50)
+323 states generated, 215 distinct states found, 118 states left on queue.
+The depth of the complete state graph search is 10.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 4 and the 95th percentile is 4).
+Finished in 00s at (2026-12-10 23:05:47)

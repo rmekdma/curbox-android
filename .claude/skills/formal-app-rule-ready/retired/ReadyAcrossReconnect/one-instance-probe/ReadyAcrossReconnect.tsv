@@ -1,0 +1,15 @@
+spec	label	constants	check	expect	result	match	distinct_states	depth
+ReadyAcrossReconnect	a-tip-ready	Mode="tip";InitFail=FALSE;DropGuard="none"	PROPERTY ReadyEventually	holds	holds	PASS	19	8
+ReadyAcrossReconnect	a-tip-nostale	Mode="tip";InitFail=FALSE;DropGuard="none"	INVARIANT NoStaleReady	holds	holds	PASS	19	8
+ReadyAcrossReconnect	a-tip-dependence	Mode="tip";InitFail=FALSE;DropGuard="none"	INVARIANT ReadyNeedsOldRelease	violated	violated	PASS	12	5
+ReadyAcrossReconnect	b-42a3eebd-ready	Mode="firstUnderLock";InitFail=FALSE;DropGuard="none"	PROPERTY ReadyEventually	violated	holds	FAIL	5	5
+ReadyAcrossReconnect	b-42a3eebd-release-implies-ready	Mode="firstUnderLock";InitFail=FALSE;DropGuard="none"	PROPERTY ReleaseImpliesReady	holds	holds	PASS	5	5
+ReadyAcrossReconnect	b-42a3eebd-dependence	Mode="firstUnderLock";InitFail=FALSE;DropGuard="none"	INVARIANT ReadyNeedsOldRelease	holds	violated	FAIL	5	5
+ReadyAcrossReconnect	b-42a3eebd-nostale	Mode="firstUnderLock";InitFail=FALSE;DropGuard="none"	INVARIANT NoStaleReady	holds	holds	PASS	5	5
+ReadyAcrossReconnect	c-sc2-ready	Mode="noLock";InitFail=FALSE;DropGuard="none"	PROPERTY ReadyEventually	holds	holds	PASS	4	4
+ReadyAcrossReconnect	c-sc2-nostale	Mode="noLock";InitFail=FALSE;DropGuard="none"	INVARIANT NoStaleReady	holds	holds	PASS	4	4
+ReadyAcrossReconnect	c-sc2-dependence	Mode="noLock";InitFail=FALSE;DropGuard="none"	INVARIANT ReadyNeedsOldRelease	violated	violated	PASS	4	4
+ReadyAcrossReconnect	sens-tip-initread-fails	Mode="tip";InitFail=TRUE;DropGuard="none"	PROPERTY ReadyEventually	violated	holds	FAIL	24	8
+ReadyAcrossReconnect	vacuity-nogen-nostale	Mode="firstUnderLock";InitFail=FALSE;DropGuard="noGen"	INVARIANT NoStaleReady	violated	holds	FAIL	5	5
+ReadyAcrossReconnect	vacuity-nogen-b-ready	Mode="firstUnderLock";InitFail=FALSE;DropGuard="noGen"	PROPERTY ReadyEventually	holds	holds	PASS	5	5
+ReadyAcrossReconnect	witness-ready	Mode="noLock";InitFail=FALSE;DropGuard="none"	INVARIANT WitnessReady	violated	violated	PASS	4	4

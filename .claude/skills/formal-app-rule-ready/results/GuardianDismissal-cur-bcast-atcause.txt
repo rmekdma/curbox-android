@@ -1,5 +1,5 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 41 and seed -4379345895455569272 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 19004] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 25 and seed 594802827285764100 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 28804] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\GuardianDismissal.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module GuardianDismissal
-Starting... (2026-12-10 09:49:08)
+Starting... (2026-12-10 23:11:18)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-10 09:49:09.
+Finished computing initial states: 1 distinct state generated at 2026-12-10 23:11:18.
 Error: Invariant DismissFreshAtCause is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -224,7 +224,7 @@ State 10: <RunTask line 181, col 5 to line 208, col 79 of module GuardianDismiss
 /\ wq = <<>>
 /\ seen = 1
 
-2456 states generated, 1052 distinct states found, 403 states left on queue.
+2566 states generated, 1103 distinct states found, 432 states left on queue.
 The depth of the complete state graph search is 11.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 4).
-Finished in 01s at (2026-12-10 09:49:09)
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 4 and the 95th percentile is 4).
+Finished in 00s at (2026-12-10 23:11:19)

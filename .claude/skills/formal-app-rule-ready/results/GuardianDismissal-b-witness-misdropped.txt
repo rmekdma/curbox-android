@@ -1,5 +1,5 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 105 and seed 5512613374478143421 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 40148] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 118 and seed 2770314379953131336 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 16116] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\GuardianDismissal.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module GuardianDismissal
-Starting... (2026-12-10 09:50:21)
+Starting... (2026-12-10 23:12:13)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-10 09:50:22.
+Finished computing initial states: 1 distinct state generated at 2026-12-10 23:12:13.
 Error: Invariant WitnessMisDropped is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -181,7 +181,7 @@ State 8: <Next line 255, col 8 to line 255, col 43 of module GuardianDismissal>
 /\ wq = <<>>
 /\ seen = 1
 
-7738 states generated, 3136 distinct states found, 1652 states left on queue.
+3912 states generated, 1449 distinct states found, 683 states left on queue.
 The depth of the complete state graph search is 9.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 6 and the 95th percentile is 5).
-Finished in 02s at (2026-12-10 09:50:23)
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 6 and the 95th percentile is 4).
+Finished in 00s at (2026-12-10 23:12:14)
