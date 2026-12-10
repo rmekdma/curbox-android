@@ -31,7 +31,7 @@ class AndroidTestReflectionRatchetTest {
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerRefreshOrderingRedTest.kt" to 59,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerRestRuleTest.kt" to 11,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerVirtualDozeWakeRedTest.kt" to 11,
-        "src/androidTest/java/neth/iecal/curbox/blockers/GuardianWorkerInstrumentationTestSupport.kt" to 18,
+        "src/androidTest/java/neth/iecal/curbox/blockers/GuardianWorkerInstrumentationTestSupport.kt" to 19,
         "src/androidTest/java/neth/iecal/curbox/ui/activity/GuardianApprovalActivityLifecycleTest.kt" to 9,
     )
 

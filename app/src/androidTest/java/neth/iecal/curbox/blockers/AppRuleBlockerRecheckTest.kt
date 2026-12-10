@@ -88,14 +88,14 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "launchablePackages", setOf(PACKAGE))
         val snapshots = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         val global = snapshotWithGlobalDeny().appRules.single()
-        snapshots.accept(
-            AppRuleSnapshot(
-                appRules = listOf(
-                    global.copy(timeRanges = listOf(AppRuleTimeRange(720, 721))),
-                    global.copy(id = "later", timeRanges = listOf(AppRuleTimeRange(720, 722)))
-                )
+        val applied = AppRuleSnapshot(
+            appRules = listOf(
+                global.copy(timeRanges = listOf(AppRuleTimeRange(720, 721))),
+                global.copy(id = "later", timeRanges = listOf(AppRuleTimeRange(720, 722)))
             )
         )
+        snapshots.accept(applied)
+        installStoredSettingsInput(blocker, StoredSettingsInput(Settings(appRuleSnapshot = applied)))
         val requestId = "scheduled-guardian"
         openGuardianOwnerForTest(blocker, PACKAGE, requestId, TEST_GUARDIAN_CONNECTION_ID)
         val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
