@@ -198,7 +198,9 @@ private object GuardianApprovalEvaluationTestGates {
 class AppRuleBlocker(
     wakeScheduler: AppRuleWakeScheduler? = null,
     /** Builds the ports on every [setup]. Production uses [DefaultAppRuleDepsFactory]. */
-    private val depsFactory: AppRuleDepsFactory = DefaultAppRuleDepsFactory
+    private val depsFactory: AppRuleDepsFactory = DefaultAppRuleDepsFactory,
+    /** Runs owner work on the main looper. Tests pass a queue they run themselves. */
+    private val ownerPost: OwnerPost = MainHandlerOwnerPost()
 ) {
     companion object {
         const val INTENT_ACTION_REFRESH_APP_RULES = "neth.iecal.curbox.refresh.app_rules"
@@ -293,7 +295,7 @@ class AppRuleBlocker(
      * process would die.
      */
     internal fun postToOwner(name: String, block: () -> Unit) {
-        getHandler().post(
+        ownerPost.post(
             ownerTask(block) { logNonFatal(IllegalStateException("Owner task failed: $name", it)) }
         )
     }
@@ -306,7 +308,7 @@ class AppRuleBlocker(
         if (!BuildConfig.DEBUG) return
         // A check must never break the caller. JVM unit tests have no Looper at all.
         runCatching {
-            if (Looper.myLooper() != Looper.getMainLooper()) {
+            if (!ownerPost.isOwnerThread()) {
                 // The stack tells a test driven call from a production one, because IO and
                 // Default coroutine threads share their names.
                 Log.w(
@@ -714,6 +716,7 @@ class AppRuleBlocker(
         notificationTickJob?.cancel()
         cancelScheduledRechecks()
         handlerInstance?.removeCallbacksAndMessages(null)
+        ownerPost.removeAll()
         receiverLifecycle?.unregister()?.forEach(::logNonFatal)
         receiverLifecycle = null
         // A reconnect owns a fresh scope. This cancels untracked refresh/notification jobs from
@@ -2096,6 +2099,7 @@ class AppRuleBlocker(
                 logNonFatal(error)
             }
             handlerInstance?.removeCallbacksAndMessages(null)
+            ownerPost.removeAll()
             synchronized(decisionWorkerLock) {
                 val worker = decisionWorker
                 decisionWorker = null
@@ -2134,6 +2138,7 @@ class AppRuleBlocker(
                 logNonFatal(error)
             }
             handlerInstance?.removeCallbacksAndMessages(null)
+            ownerPost.removeAll()
         }
         val workerStartedAtElapsedMs = observationElapsedRealtimeMs()
         val workerResult = synchronized(decisionWorkerLock) {
@@ -5248,3 +5253,34 @@ internal fun ownerTask(block: () -> Unit, onNonFatal: (Throwable) -> Unit): Runn
             onNonFatal = onNonFatal
         )
     }
+
+/**
+ * Where [AppRuleBlocker] runs its owner work. [post] runs tasks one at a time in post order on
+ * the owner thread. [removeAll] drops every task not yet run; destroy and reconnect call it.
+ * Production is [MainHandlerOwnerPost].
+ */
+interface OwnerPost {
+    fun post(task: Runnable)
+    fun isOwnerThread(): Boolean
+    fun removeAll()
+}
+
+class MainHandlerOwnerPost : OwnerPost {
+    // Created on first post, so a blocker destroyed before posting never touches the Looper.
+    private val handler = java.util.concurrent.atomic.AtomicReference<Handler?>(null)
+
+    override fun post(task: Runnable) {
+        // Posts come from IO threads too. Keeping one handler lets removeAll reach every task.
+        val current = handler.get() ?: run {
+            handler.compareAndSet(null, Handler(Looper.getMainLooper()))
+            handler.get()!!
+        }
+        current.post(task)
+    }
+
+    override fun isOwnerThread(): Boolean = Looper.myLooper() == Looper.getMainLooper()
+
+    override fun removeAll() {
+        handler.get()?.removeCallbacksAndMessages(null)
+    }
+}
