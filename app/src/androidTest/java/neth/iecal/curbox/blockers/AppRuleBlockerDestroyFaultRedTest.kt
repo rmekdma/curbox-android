@@ -79,6 +79,13 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "could not install the deterministic deny snapshot"
             }
         }
+        // The real store delivers its first value twice, through the initial read and the change
+        // flow, and its own writes during setup (override compaction, settlement) add more. Each
+        // delivery refreshes the live notification and cancels the one this test holds in
+        // flight. Deliver the stored settings once per connection instead.
+        val storedSettings = StoredSettingsInput(
+            runBlocking { service.dataStoreManager.settings.first() }
+        )
 
         val postedCallbacks = CopyOnWriteArrayList<Runnable>()
         val applicationWindowReads = AtomicInteger(0)
@@ -98,7 +105,7 @@ class AppRuleBlockerDestroyFaultRedTest {
 
         // A new source for every connection, as production builds one per setup.
         val blocker = AppRuleBlocker(
-            depsFactory = depsFactoryFor { _ ->
+            depsFactory = depsFactoryFor(settingsInput = storedSettings) { _ ->
                 scriptedObservation(
                     active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
                     windows = {
@@ -1988,14 +1995,18 @@ class AppRuleBlockerDestroyFaultRedTest {
     /**
      * Builds the ports the way production does on every `setup`, but with the observation source
      * [observationOf] picks. `connection` counts the real `setup` calls, starting at 1.
+     * [settingsInput] null keeps the production settings input.
      */
     private fun depsFactoryFor(
+        settingsInput: AppRuleSettingsInput? = null,
         observationOf: (connection: Int) -> ForegroundObservationSource
     ): AppRuleDepsFactory {
         val setups = AtomicInteger(0)
         return AppRuleDepsFactory { host, ctx ->
-            DefaultAppRuleDepsFactory.create(host, ctx).copy(
-                foregroundObservationSource = observationOf(setups.incrementAndGet())
+            val deps = DefaultAppRuleDepsFactory.create(host, ctx)
+            deps.copy(
+                foregroundObservationSource = observationOf(setups.incrementAndGet()),
+                settingsInput = settingsInput ?: deps.settingsInput
             )
         }
     }
@@ -2024,7 +2035,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         val deps: AppRuleDepsFactory = if (observationOf == null) {
             DefaultAppRuleDepsFactory
         } else {
-            depsFactoryFor(observationOf)
+            depsFactoryFor(observationOf = observationOf)
         }
         return AppRuleBlocker(depsFactory = deps).apply {
             if (observationOf != null) {
