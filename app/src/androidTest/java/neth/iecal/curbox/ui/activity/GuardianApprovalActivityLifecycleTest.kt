@@ -70,6 +70,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.After
 import org.junit.Before
+import org.junit.Rule
+import neth.iecal.curbox.testing.AwakeScreenRule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
@@ -80,6 +82,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class GuardianApprovalActivityLifecycleTest {
+    @get:Rule
+    val awakeScreen = AwakeScreenRule()
+
     private val fakeServiceConnectionId = AtomicReference("test-service-connection-1")
     private lateinit var fakeServiceContext: Context
     private lateinit var fakeServiceReceiver: BroadcastReceiver

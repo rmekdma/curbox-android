@@ -11,11 +11,16 @@ import neth.iecal.curbox.Constants
 import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Rule
+import neth.iecal.curbox.testing.AwakeScreenRule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class WarningActivityLifecycleTest {
+    @get:Rule
+    val awakeScreen = AwakeScreenRule()
+
     @Test
     fun warningIsFinishedAfterItLeavesTheForeground() {
         ActivityScenario.launch<WarningActivity>(warningIntent()).use { scenario ->
