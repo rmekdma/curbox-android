@@ -119,6 +119,7 @@ import neth.iecal.curbox.ui.activity.GuardianApprovalTextFormatter
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.UseDayResetTime
 import neth.iecal.curbox.utils.UsageResetManager
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.UUID
@@ -245,6 +246,9 @@ class AppRuleBlocker(
         internal const val EXTRA_TEST_OPERATION_ID = "guardian_test_operation_id"
         internal const val EXTRA_TEST_CHECK_ID = "guardian_test_check_id"
         private const val GUARDIAN_APPROVAL_TEST_LOG_TAG = "GuardianApprovalE2E"
+
+        /** Separate from [OWNER_VIOLATION_TAG]: owner log counts cited elsewhere must not move. */
+        private const val SETUP_REJECTED_TAG = "AppRuleSetup"
 
         internal fun createGuardianApprovalIntent(
             context: Context,
@@ -448,6 +452,8 @@ class AppRuleBlocker(
     /** The connection generation that has set up but not yet applied its first settings; 0 if none. */
     @Volatile private var awaitingSettingsGeneration = 0L
     @Volatile private var destroyed = false
+    /** Set by the first [setup]. It never resets, so a blocker serves one connection. */
+    private val setupStarted = AtomicBoolean(false)
     @Volatile private var resetTime = UseDayResetTime()
     @Volatile private var useDayGenerationStartedAtMs = 0L
     @Volatile private var overrideState = AppRuleOverrideState()
@@ -682,8 +688,18 @@ class AppRuleBlocker(
      * input is dropped. [onReady] runs once in that same main looper task, after [isReady] turns
      * true and before the current screen is checked. It never runs for a connection that ended
      * first. If the first settings cannot be read, the connection stays not ready.
+     *
+     * A blocker serves one connection. Call [setup] once per instance, and never after
+     * [onDestroy]. A rejected call does nothing but log: it neither touches the running
+     * connection nor revives a destroyed one. Build a new blocker for a new connection. The
+     * system never re-initializes a live service object, so a rejection means that assumption
+     * was wrong.
      */
     fun setup(service: BaseBlockingService, onReady: () -> Unit = {}) {
+        if (destroyed || !setupStarted.compareAndSet(false, true)) {
+            rejectSetup(if (destroyed) "after destroy" else "second setup")
+            return
+        }
         servicePackageName = service.packageName
         val nextServiceConnectionId = UUID.randomUUID().toString()
         val connectionGeneration = lifecycleGeneration.incrementAndGet()
@@ -5183,6 +5199,15 @@ class AppRuleBlocker(
             }
             handlerInstance?.removeCallbacks(runnable)
         } catch (error: Throwable) {
+            logNonFatal(error)
+        }
+    }
+
+    /** Reports a setup that the single-use contract rejected. It must never throw. */
+    private fun rejectSetup(cause: String) {
+        runCatching {
+            val error = IllegalStateException("AppRuleBlocker.setup rejected: $cause")
+            Log.w(SETUP_REJECTED_TAG, error.message.orEmpty(), error)
             logNonFatal(error)
         }
     }

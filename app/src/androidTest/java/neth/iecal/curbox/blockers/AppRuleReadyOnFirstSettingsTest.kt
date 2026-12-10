@@ -193,32 +193,84 @@ class AppRuleReadyOnFirstSettingsTest {
         }
     }
 
+    // The blocker is single-use. A rejected setup is an assertion that production never fires,
+    // because the system never re-initializes a live service object. These tests pin that a
+    // rejected setup leaves no trace, so a wrong assumption cannot revive a dead connection.
+
     @Test
-    fun firstSettingsOfAnEarlierConnectionDoNothingAfterReconnect() {
+    fun setupAfterDestroyIsRejected() {
         Fixture(listOf(GatedInput(deniedSettings()), GatedInput(Settings()))).use { fixture ->
             fixture.front = DENIED
             fixture.setup()
-            fixture.setup()
-            fixture.inputs[1].release()
-            awaitReady(fixture.blocker)
-            awaitQuiescent(fixture.blocker)
-            val readyBefore = fixture.readyCount.get()
-            val looksBefore = fixture.kinds.count { it == ObservationKind.RECONNECT }
+            fixture.destroy()
 
-            fixture.inputs[0].release()
-            fixture.inputs[0].awaitReturned()
+            fixture.setup()
+            fixture.inputs.forEach { it.release() }
             Thread.sleep(LATE_POST_MS)
             awaitQuiescent(fixture.blocker)
 
-            assertEquals(1, readyBefore)
-            assertEquals("the old read ran the ready work again", 1, fixture.readyCount.get())
-            assertEquals(
-                "the old read looked at the screen",
-                looksBefore,
-                fixture.kinds.count { it == ObservationKind.RECONNECT }
-            )
-            // The old read carried the rule. The new connection has none, so nothing is covered.
+            assertEquals("the rejected setup reached the deps factory", 1, fixture.factoryCalls)
+            assertFalse(fixture.blocker.isReady)
+            assertEquals(0, fixture.readyCount.get())
+            assertTrue("the rejected setup looked at the screen: ${fixture.kinds}", fixture.kinds.isEmpty())
             assertTrue(fixture.windows.shown.isEmpty())
+        }
+    }
+
+    @Test
+    fun setupOnABlockerThatWasOnlyDestroyedIsRejected() {
+        Fixture(listOf(GatedInput(Settings()))).use { fixture ->
+            fixture.destroy()
+
+            fixture.setup()
+            fixture.inputs[0].release()
+            Thread.sleep(LATE_POST_MS)
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals("the rejected setup reached the deps factory", 0, fixture.factoryCalls)
+            assertFalse(fixture.blocker.isReady)
+            assertEquals(0, fixture.readyCount.get())
+            assertTrue(fixture.windows.shown.isEmpty())
+        }
+    }
+
+    @Test
+    fun secondSetupIsRejectedAndTheFirstConnectionKeepsWorking() {
+        val essential = AtomicReference(setOf(DENIED))
+        val inputs = listOf(GatedInput(deniedSettings()), GatedInput(Settings()))
+        Fixture(inputs, essential).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            fixture.inputs[0].release()
+            awaitReady(fixture.blocker)
+            fixture.setupReceivers()
+            awaitQuiescent(fixture.blocker)
+            assertTrue("an essential app was covered", fixture.windows.shown.isEmpty())
+
+            fixture.setup()
+            fixture.inputs[1].release()
+            Thread.sleep(LATE_POST_MS)
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals("the rejected setup reached the deps factory", 1, fixture.factoryCalls)
+            assertEquals("the rejected setup ran the ready work again", 1, fixture.readyCount.get())
+            assertTrue("the first connection stopped being ready", fixture.blocker.isReady)
+            val scheduler = fixture.schedulers.single()
+            assertTrue(
+                "the rejected setup replaced the wake scheduler",
+                fixture.blocker.wakeScheduler === scheduler
+            )
+            assertTrue("the first connection lost its wake callback", scheduler.onWake != null)
+
+            // The first connection still enforces: its receiver is alive, and the rule it holds
+            // covers the app once the package scope stops treating it as essential.
+            essential.set(emptySet())
+            fixture.sendRefreshBroadcast()
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+            assertEquals(1, fixture.effects.homeCount.get())
         }
     }
 
@@ -413,7 +465,7 @@ class AppRuleReadyOnFirstSettingsTest {
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
     }
 
-    /** Each call of setup takes the next input, so a reconnect can have its own. */
+    /** Each call of setup that reaches the deps factory takes the next input. */
     private class Fixture(
         val inputs: List<GatedInput>,
         private val essential: AtomicReference<Set<String>> = AtomicReference(emptySet())
@@ -424,12 +476,14 @@ class AppRuleReadyOnFirstSettingsTest {
             it.lastBackPressTimeStamp = 0L
         }
         private val setups = AtomicInteger()
+        val factoryCalls: Int get() = setups.get()
 
         @Volatile var front: String? = null
         val kinds = CopyOnWriteArrayList<ObservationKind>()
         val windows = RecordingBlockOverlayWindows()
         val effects = RecordingEffects()
         val readyCount = AtomicInteger()
+        val schedulers = CopyOnWriteArrayList<FakeWakeScheduler>()
         val blocker: AppRuleBlocker
 
         init {
@@ -449,7 +503,7 @@ class AppRuleReadyOnFirstSettingsTest {
                         ),
                         foregroundObservationSource = source,
                         effects = effects,
-                        newWakeScheduler = { FakeWakeScheduler() },
+                        newWakeScheduler = { FakeWakeScheduler().also { schedulers += it } },
                         newBlockOverlayWindows = { _, _, _ -> windows }
                     )
                 }
