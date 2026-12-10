@@ -17,7 +17,7 @@ Describe 'Instrumentation entrypoint' {
     It 'runs the full suite with no selector' {
         Invoke-CurboxInstrumentation @script:params
         Assert-MockCalled Assert-TargetApk -Times 1 -Scope It
-        Assert-MockCalled Get-TestDeviceShellOutput -ParameterFilter { $Command -eq 'am instrument -w -r neth.iecal.curbox.debug.test/androidx.test.runner.AndroidJUnitRunner' } -Times 1
+        Assert-MockCalled Get-TestDeviceShellOutput -ParameterFilter { $Command -eq 'am instrument -w -r neth.iecal.curbox.debug.test/neth.iecal.curbox.testing.CurboxTestRunner' } -Times 1
     }
     It 'fails when runner reports failure' {
         Mock Get-TestDeviceShellOutput {

@@ -52,7 +52,7 @@ function Invoke-CurboxInstrumentation {
         if ($installed -notmatch '^package:(/data/app/[A-Za-z0-9_./~=-]+/base\.apk)$') { throw 'Cannot identify installed instrumentation APK.' }
         $installedHash = Get-TestDeviceShellOutput -Command "sha256sum $($Matches[1])"
         if ($installedHash -notmatch '^([a-fA-F0-9]{64})\s' -or $Matches[1] -ne $InstrumentationApkSha256) { throw 'Installed instrumentation APK hash mismatch.' }
-        $runner = 'neth.iecal.curbox.debug.test/androidx.test.runner.AndroidJUnitRunner'
+        $runner = 'neth.iecal.curbox.debug.test/neth.iecal.curbox.testing.CurboxTestRunner'
         $output = Get-TestDeviceShellOutput -Command "am instrument -w -r $runner"
         Write-Output $output
         if ($output -notmatch '(?m)^OK \([1-9][0-9]* tests?\)' -or $output -match '(?m)^(FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED)') { throw 'Instrumentation did not report success.' }
