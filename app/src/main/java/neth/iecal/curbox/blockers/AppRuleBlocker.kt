@@ -3,6 +3,8 @@ package neth.iecal.curbox.blockers
 import neth.iecal.curbox.utils.AppLog
 import neth.iecal.curbox.domain.apprules.AtomicRestCycleStore
 import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
+import neth.iecal.curbox.domain.apprules.ForegroundPresenceEvidence
+import neth.iecal.curbox.domain.apprules.dropDeniedVerdictsForGonePackages
 import neth.iecal.curbox.domain.apprules.overlayVerdicts
 import neth.iecal.curbox.ui.overlay.BlockOverlayWindowManager
 
@@ -326,6 +328,12 @@ class AppRuleBlocker(
 
     /** Main thread only. Created in [setup] and cleared in [destroyInternal]. */
     private var blockOverlay: BlockOverlayCoordinator? = null
+    /**
+     * Presence evidence of the newest observation submitted. Main thread only: every submit runs
+     * on the main looper and the overlay block that reads it is posted there. Never set by the
+     * worker.
+     */
+    private var latestPresenceEvidence = ForegroundPresenceEvidence()
     /** Denial rows of each covered app. The guardian screen opens with them after Home. */
     private val overlayDenials = java.util.concurrent.ConcurrentHashMap<String, List<AppRuleGuardianDenial>>()
     private val blockOverlayCheck = Runnable {
@@ -1343,10 +1351,17 @@ class AppRuleBlocker(
                     if (!isCurrentWorkerOutcome(outcome, workerInstanceToken)) {
                         return@post
                     }
-                    verdicts.keys.forEach { overlayDenials.remove(it) }
-                    overlayDenials += denials
-                    blockOverlay?.onObservation(
+                    // The outcome's own window view is from submit time. A newer observation may
+                    // have moved the screen on while the worker evaluated, so a denial for an app
+                    // that main already saw leave must not cover the app now in front.
+                    val applied = dropDeniedVerdictsForGonePackages(
                         verdicts,
+                        latestPresenceEvidence
+                    )
+                    applied.keys.forEach { overlayDenials.remove(it) }
+                    overlayDenials += denials.filterKeys { it in applied }
+                    blockOverlay?.onObservation(
+                        applied,
                         outcome.windowView,
                         observationElapsedRealtimeMs()
                     )
@@ -1744,6 +1759,7 @@ class AppRuleBlocker(
                     kind = kind
                 )
             }
+            latestPresenceEvidence = latestPresenceEvidence.after(captured.facts)
             val request = DecisionRequest(
                 sourceOrderIdentity = captured.sourceOrderIdentity,
                 lifecycleGeneration = LifecycleGeneration(connectionGeneration),
