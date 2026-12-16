@@ -242,9 +242,12 @@ class AppRuleReadyOnFirstSettingsTest {
         Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
             fixture.front = DENIED
             val visibleCheckPosts = AtomicInteger()
-            fixture.blocker.visibleApplicationCheckPostDelayed = { _, _ ->
+            // Counts the post and still hands it to main with the same delay, so the screen check,
+            // cover and Home assertions below can fail on a real callback.
+            val mainPost = MainHandlerOwnerPost()
+            fixture.blocker.visibleApplicationCheckPostDelayed = { callback, delayMs ->
                 visibleCheckPosts.incrementAndGet()
-                true
+                mainPost.postDelayed(callback, delayMs)
             }
             fixture.setup(onReady = { fixture.blocker.onDestroy() })
 

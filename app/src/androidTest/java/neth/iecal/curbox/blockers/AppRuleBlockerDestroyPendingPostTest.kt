@@ -43,13 +43,12 @@ import java.util.concurrent.atomic.AtomicInteger
  * "no effect" cannot come from a post that never ran or an effect that never happens.
  *
  * It reads only what a user or a caller sees: notifications published, broadcasts sent, screens
- * covered. It does not read permits or counters, so it stays valid
- * when they are deleted.
+ * covered. It does not read the blocker's internal fields, so it stays valid when they change.
  *
  * The pending posts covered:
  * - the live notification publish, posted after its IO preparation is done;
  * - the guardian result handler, posted after the store read;
- * - the delayed visible application check, the one post that holds an effect permit while it waits.
+ * - the delayed visible application check, whose callback must refuse once the blocker is destroyed.
  */
 @RunWith(AndroidJUnit4::class)
 class AppRuleBlockerDestroyPendingPostTest {
