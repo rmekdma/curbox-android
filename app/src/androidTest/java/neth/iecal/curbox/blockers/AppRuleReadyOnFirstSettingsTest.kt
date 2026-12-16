@@ -45,7 +45,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The blocker becomes ready when the first settings value of its collector is applied, not when
- * setup returns, and from no other source. The settings input is injected, so each test decides
+ * setup returns, and from no other source. The refresh work that follows runs in the order it
+ * was asked for. The settings input is injected, so each test decides
  * when that first value arrives. A value that reaches main after destroy is modelled by holding
  * the owner post, because the collector itself is cancelled by destroy.
  */
@@ -487,6 +488,109 @@ class AppRuleReadyOnFirstSettingsTest {
             assertEquals(listOf(DENIED), fixture.windows.shown.toList())
             assertEquals(1, fixture.effects.homeCount.get())
         }
+    }
+
+    // Refresh work reads the package scope and then posts its result to main, as one unit.
+    // A request that starts later must wait for a read that is still running. Otherwise its
+    // result reaches main first and the older read can write over it.
+
+    @Test
+    fun aRefreshBroadcastWaitsForAnEarlierPackageReadThatIsStillRunning() {
+        val read = BlockedReads()
+        val essential = AtomicReference(setOf(DENIED))
+        Fixture(listOf(GatedInput(deniedSettings())), essential, launchableReader = read.reader).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            fixture.inputs[0].release()
+            awaitReady(fixture.blocker)
+            fixture.setupReceivers()
+            awaitQuiescent(fixture.blocker)
+            assertTrue("an essential app was covered", fixture.windows.shown.isEmpty())
+
+            try {
+                read.blockNext()
+                fixture.sendRefreshBroadcast()
+                read.awaitBlocked()
+                // The package scope no longer holds the app, so a refresh that read it now would
+                // cover the app.
+                essential.set(emptySet())
+                fixture.sendRefreshBroadcast()
+                Thread.sleep(LATE_POST_MS) // a request that overtakes would land within this time
+                awaitQuiescent(fixture.blocker)
+
+                assertTrue(
+                    "a later refresh finished while an earlier read was running: ${fixture.windows.shown}",
+                    fixture.windows.shown.isEmpty()
+                )
+            } finally {
+                read.release()
+            }
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+        }
+    }
+
+    @Test
+    fun aSettingsValueWaitsForAnEarlierPackageReadThatIsStillRunning() {
+        val read = BlockedReads()
+        // Without rules the app on screen is allowed, so a cover can only come from the value
+        // that arrives while the read runs.
+        val input = GatedInput(Settings())
+        Fixture(listOf(input), launchableReader = read.reader).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            input.release()
+            awaitReady(fixture.blocker)
+            fixture.setupReceivers()
+            awaitQuiescent(fixture.blocker)
+            assertTrue("an app without a rule was covered", fixture.windows.shown.isEmpty())
+
+            try {
+                read.blockNext()
+                fixture.sendRefreshBroadcast()
+                read.awaitBlocked()
+                check(input.changes.tryEmit(deniedSettings())) { "the change was not accepted" }
+                Thread.sleep(LATE_POST_MS) // a value that overtakes would be applied within this time
+                awaitQuiescent(fixture.blocker)
+
+                assertTrue(
+                    "a settings value was applied while an earlier read was running: ${fixture.windows.shown}",
+                    fixture.windows.shown.isEmpty()
+                )
+            } finally {
+                read.release()
+            }
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+        }
+    }
+
+    /** A launchable package read that holds the next call until [release]. */
+    private class BlockedReads {
+        private val blockNext = AtomicBoolean(false)
+        private val blocked = CountDownLatch(1)
+        private val released = CountDownLatch(1)
+
+        val reader: () -> Set<String> = {
+            if (blockNext.compareAndSet(true, false)) {
+                blocked.countDown()
+                // Longer than every wait in the tests, so the read cannot free itself first.
+                released.await(WAIT_MS * 3, TimeUnit.MILLISECONDS)
+            }
+            setOf(DENIED, ALLOWED)
+        }
+
+        fun blockNext() = blockNext.set(true)
+
+        fun awaitBlocked() = check(blocked.await(WAIT_MS, TimeUnit.MILLISECONDS)) {
+            "the read never started"
+        }
+
+        fun release() = released.countDown()
     }
 
     /**

@@ -30,6 +30,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -39,8 +40,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import neth.iecal.curbox.Constants
 import neth.iecal.curbox.BuildConfig
@@ -279,8 +279,24 @@ class AppRuleBlocker(
     private lateinit var enforcement: AppRuleEnforcement
     private val snapshot = AppRuleSnapshotCoordinator()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val refreshMutex = Mutex()
+    /**
+     * The one lane that runs "read the package scope, then post to main" as a unit. The post
+     * order of those units is the order the main looper applies them in, so a newer read cannot
+     * be overtaken by an older one. It is a field, not a companion, so a destroyed blocker with
+     * a slow read cannot hold up the next blocker.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val refreshLane = Dispatchers.IO.limitedParallelism(1)
     private val runtimeLock = Any()
+
+    /**
+     * Runs [block] on [refreshLane] and returns its result. [block] is not `suspend` on purpose:
+     * a lane, unlike a lock, is released at every suspension point, so a body that suspended
+     * could be overtaken by the next unit and the order above would be lost. The compiler
+     * rejects a suspend call here.
+     */
+    private suspend fun <T> onRefreshLane(block: () -> T): T = withContext(refreshLane) { block() }
+
     /** Serializes readiness, runtime capture, replacement, and installation as one handoff. */
     private val decisionWorkerLock = Any()
 
@@ -755,9 +771,9 @@ class AppRuleBlocker(
                 ) { settings ->
                     if (!acceptsSettings(connectionGeneration)) return@collectSettingsWithRetry
                     // Serialize settings emissions with the explicit refresh receiver. The
-                    // post happens under the mutex, so the main looper applies publications in
-                    // the same order the mutex admitted them.
-                    refreshMutex.withLock {
+                    // post happens on the refresh lane, so the main looper applies publications
+                    // in the same order the lane admitted them.
+                    onRefreshLane {
                         postToOwner("settings refresh") {
                             // The first value of the collector makes the connection ready.
                             if (applyFirstSettings(connectionGeneration, settings, onReady)) {
@@ -2129,8 +2145,8 @@ class AppRuleBlocker(
             scope.launch {
                 try {
                     if (!isReadyForChecks(connectionGeneration)) return@launch
-                    refreshMutex.withLock {
-                        if (!isReadyForChecks(connectionGeneration)) return@withLock
+                    onRefreshLane {
+                        if (!isReadyForChecks(connectionGeneration)) return@onRefreshLane
                         refreshPackageScope(
                             connectionGeneration = connectionGeneration,
                             writeOnOwner = true
@@ -2989,9 +3005,9 @@ class AppRuleBlocker(
     }.getOrNull()
 
     /**
-     * The one place a guardian trigger is started from. The refresh waits for [refreshMutex], so
-     * it runs on IO, and its failure ends the check from the owner. [refreshMutex] stays because
-     * the package receiver writes the app list under it and does not publish, so the mutex is
+     * The one place a guardian trigger is started from. The refresh waits for [refreshLane], so
+     * it runs on IO, and its failure ends the check from the owner. [refreshLane] stays because
+     * the package receiver writes the app list on it and does not publish, so the lane is
      * what puts this trigger's publication after that write.
      */
     private fun launchGuardianRuntimeRefresh(
@@ -3016,7 +3032,7 @@ class AppRuleBlocker(
         if (!isReadyForChecks(connectionGeneration)) return
         // No settings value here: the trigger republishes the applied settings, and only the
         // settings flow can change them.
-        refreshMutex.withLock {
+        onRefreshLane {
             postToOwner("guardian runtime refresh") {
                 val accepted = try {
                     publishTriggerPublication(connectionGeneration)
@@ -3899,7 +3915,7 @@ class AppRuleBlocker(
             scope.launch {
                 try {
                     if (!isReadyForChecks(connectionGeneration)) return@launch
-                    refreshMutex.withLock {
+                    onRefreshLane {
                         if (isReadyForChecks(connectionGeneration)) {
                             refreshPackageScope(
                                 connectionGeneration = connectionGeneration,
