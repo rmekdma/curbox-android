@@ -153,12 +153,14 @@ class GuardianApprovalActivityLifecycleTest {
                         Long.MAX_VALUE
                     )
             )
-            instrumentation.waitForIdleSync()
         }
         ActivityScenario.launch<GuardianApprovalActivity>(request).use { scenario ->
             val screen = request.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)
             dismiss("replaced-screen", fakeServiceConnectionId.get())
             dismiss(screen, "previous-connection")
+            // Both broadcasts go through system_server, so the RESUMED check below would pass
+            // vacuously if they were still undelivered.
+            awaitEarlierBroadcastsHandled(context)
             assertEquals(Lifecycle.State.RESUMED, scenario.state)
             dismiss(screen, fakeServiceConnectionId.get())
             val deadline = SystemClock.elapsedRealtime() + 3_000L
@@ -188,7 +190,7 @@ class GuardianApprovalActivityLifecycleTest {
             }
 
             instrumentation.targetContext.startActivity(approvalIntent(reason = "Updated denial"))
-            instrumentation.waitForIdleSync()
+            awaitDenialReason(scenario, "Updated denial")
 
             scenario.onActivity { approval ->
                 assertSame(original, approval)
@@ -461,7 +463,7 @@ class GuardianApprovalActivityLifecycleTest {
                 lateinit var originalActivity: GuardianApprovalActivity
                 scenario.onActivity { originalActivity = it }
                 context.startActivity(approvalIntent(ruleId = ruleB, ruleName = "Rule B", targetPackageName = "com.example.guardian.target"))
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                awaitDenialReason(scenario, "Rule B")
                 scenario.onActivity { activity ->
                     assertSame(originalActivity, activity)
                     assertDenialReason(activity, "Rule B")
@@ -665,7 +667,7 @@ class GuardianApprovalActivityLifecycleTest {
                 context.startActivity(
                     approvalIntent(ruleId = ruleB, ruleName = "Rule B", targetPackageName = "com.example.guardian.target")
                 )
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                awaitDenialReason(scenario, "Rule B")
                 scenario.onActivity { activity ->
                     assertSame(originalActivity, activity)
                     assertDenialReason(activity, "Rule B")
