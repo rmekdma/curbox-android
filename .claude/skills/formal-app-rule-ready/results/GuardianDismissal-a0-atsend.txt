@@ -1,6 +1,6 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 112 and seed -4855105506344319575 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 13920] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\GuardianDismissal.tla
+Running breadth-first search Model-Checking with fp 99 and seed 2763139007766205670 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 16644] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\worktrees\fo-repro\.claude\skills\formal-app-rule-ready\GuardianDismissal.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\FiniteSets.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module GuardianDismissal
-Starting... (2026-12-10 23:11:07)
+Starting... (2026-12-16 12:08:13)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-10 23:11:07.
+Finished computing initial states: 1 distinct state generated at 2026-12-16 12:08:13.
 Error: Invariant DismissFreshAtSend is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -55,13 +55,34 @@ State 2: <StoreWrite line 84, col 5 to line 87, col 66 of module GuardianDismiss
 /\ wq = <<>>
 /\ seen = 1
 
-State 3: <Observe line 123, col 5 to line 126, col 66 of module GuardianDismissal>
+State 3: <StoreWrite line 84, col 5 to line 87, col 66 of module GuardianDismissal>
+/\ phase = "checking"
+/\ misDropped = FALSE
+/\ coll = [st |-> "idle", v |-> 0]
+/\ ap = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ bc = <<[cs |-> 0, st |-> "none"], [cs |-> 0, st |-> "none"]>>
+/\ store = 3
+/\ rd = {}
+/\ badStrict = FALSE
+/\ trigOk = FALSE
+/\ gr = << >>
+/\ queue = <<>>
+/\ sent = FALSE
+/\ scr = "open"
+/\ wacc = [s |-> 1, rev |-> 1, cs |-> 0]
+/\ badCause = FALSE
+/\ wk = << >>
+/\ wp = 0
+/\ wq = <<>>
+/\ seen = 1
+
+State 4: <Observe line 123, col 5 to line 126, col 66 of module GuardianDismissal>
 /\ phase = "checking"
 /\ misDropped = FALSE
 /\ coll = [st |-> "got", v |-> 2]
 /\ ap = [s |-> 1, rev |-> 1, cs |-> 0]
 /\ bc = <<[cs |-> 0, st |-> "none"], [cs |-> 0, st |-> "none"]>>
-/\ store = 2
+/\ store = 3
 /\ rd = {}
 /\ badStrict = FALSE
 /\ trigOk = FALSE
@@ -76,13 +97,13 @@ State 3: <Observe line 123, col 5 to line 126, col 66 of module GuardianDismissa
 /\ wq = <<>>
 /\ seen = 2
 
-State 4: <CollPost line 129, col 5 to line 133, col 66 of module GuardianDismissal>
+State 5: <CollPost line 129, col 5 to line 133, col 66 of module GuardianDismissal>
 /\ phase = "checking"
 /\ misDropped = FALSE
 /\ coll = [st |-> "idle", v |-> 0]
 /\ ap = [s |-> 1, rev |-> 1, cs |-> 0]
 /\ bc = <<[cs |-> 0, st |-> "none"], [cs |-> 0, st |-> "none"]>>
-/\ store = 2
+/\ store = 3
 /\ rd = {}
 /\ badStrict = FALSE
 /\ trigOk = FALSE
@@ -97,28 +118,7 @@ State 4: <CollPost line 129, col 5 to line 133, col 66 of module GuardianDismiss
 /\ wq = <<>>
 /\ seen = 2
 
-State 5: <Timeout line 161, col 5 to line 163, col 66 of module GuardianDismissal>
-/\ phase = "timedOut"
-/\ misDropped = FALSE
-/\ coll = [st |-> "idle", v |-> 0]
-/\ ap = [s |-> 1, rev |-> 1, cs |-> 0]
-/\ bc = <<[cs |-> 0, st |-> "none"], [cs |-> 0, st |-> "none"]>>
-/\ store = 2
-/\ rd = {}
-/\ badStrict = FALSE
-/\ trigOk = FALSE
-/\ gr = << >>
-/\ queue = <<[cs |-> 0, v |-> 2, k |-> "coll", o |-> [s |-> 1, rev |-> 1, cs |-> 0]]>>
-/\ sent = FALSE
-/\ scr = "open"
-/\ wacc = [s |-> 1, rev |-> 1, cs |-> 0]
-/\ badCause = FALSE
-/\ wk = << >>
-/\ wp = 0
-/\ wq = <<>>
-/\ seen = 2
-
-State 6: <StoreWrite line 84, col 5 to line 87, col 66 of module GuardianDismissal>
+State 6: <Timeout line 161, col 5 to line 163, col 66 of module GuardianDismissal>
 /\ phase = "timedOut"
 /\ misDropped = FALSE
 /\ coll = [st |-> "idle", v |-> 0]
@@ -139,7 +139,7 @@ State 6: <StoreWrite line 84, col 5 to line 87, col 66 of module GuardianDismiss
 /\ wq = <<>>
 /\ seen = 2
 
-State 7: <RunTask line 181, col 5 to line 208, col 79 of module GuardianDismissal>
+State 7: <RunTask line 184, col 5 to line 211, col 79 of module GuardianDismissal>
 /\ phase = "timedOut"
 /\ misDropped = FALSE
 /\ coll = [st |-> "idle", v |-> 0]
@@ -161,7 +161,7 @@ State 7: <RunTask line 181, col 5 to line 208, col 79 of module GuardianDismissa
    [cs |-> 0, k |-> "dis", r |-> [s |-> 1, rev |-> 1, cs |-> 0]] >>
 /\ seen = 2
 
-State 8: <WorkerStep line 212, col 5 to line 225, col 66 of module GuardianDismissal>
+State 8: <WorkerStep line 215, col 5 to line 228, col 66 of module GuardianDismissal>
 /\ phase = "timedOut"
 /\ misDropped = FALSE
 /\ coll = [st |-> "idle", v |-> 0]
@@ -182,7 +182,7 @@ State 8: <WorkerStep line 212, col 5 to line 225, col 66 of module GuardianDismi
 /\ wq = <<[cs |-> 0, k |-> "dis", r |-> [s |-> 1, rev |-> 1, cs |-> 0]]>>
 /\ seen = 2
 
-State 9: <WorkerStep line 212, col 5 to line 225, col 66 of module GuardianDismissal>
+State 9: <WorkerStep line 215, col 5 to line 228, col 66 of module GuardianDismissal>
 /\ phase = "timedOut"
 /\ misDropped = FALSE
 /\ coll = [st |-> "idle", v |-> 0]
@@ -203,7 +203,7 @@ State 9: <WorkerStep line 212, col 5 to line 225, col 66 of module GuardianDismi
 /\ wq = <<>>
 /\ seen = 2
 
-State 10: <RunTask line 181, col 5 to line 208, col 79 of module GuardianDismissal>
+State 10: <RunTask line 184, col 5 to line 211, col 79 of module GuardianDismissal>
 /\ phase = "timedOut"
 /\ misDropped = FALSE
 /\ coll = [st |-> "idle", v |-> 0]
@@ -224,7 +224,7 @@ State 10: <RunTask line 181, col 5 to line 208, col 79 of module GuardianDismiss
 /\ wq = <<>>
 /\ seen = 2
 
-156 states generated, 88 distinct states found, 4 states left on queue.
-The depth of the complete state graph search is 14.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
-Finished in 00s at (2026-12-10 23:11:07)
+157 states generated, 88 distinct states found, 3 states left on queue.
+The depth of the complete state graph search is 15.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-12-16 12:08:13)

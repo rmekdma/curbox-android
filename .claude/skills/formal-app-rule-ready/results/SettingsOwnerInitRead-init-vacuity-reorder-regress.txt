@@ -1,6 +1,6 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 45 and seed -3759740689904108512 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 48028] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
+Running breadth-first search Model-Checking with fp 108 and seed 8309991713560619835 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 45104] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\worktrees\fo-repro\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\FiniteSets.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module SettingsOwnerInitRead
-Starting... (2026-12-10 23:09:49)
+Starting... (2026-12-16 12:06:48)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-10 23:09:50.
+Finished computing initial states: 1 distinct state generated at 2026-12-16 12:06:48.
 Error: Invariant NoRegress is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -94,7 +94,7 @@ State 3: <StoreWrite line 86, col 5 to line 89, col 63 of module SettingsOwnerIn
 State 4: <Observe line 93, col 5 to line 98, col 63 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
 /\ ready = FALSE
-/\ coll = [st |-> "got", v |-> 2]
+/\ coll = [st |-> "got", v |-> 1]
 /\ freshRevBad = FALSE
 /\ allowedThenFailed = FALSE
 /\ outs = {}
@@ -114,36 +114,10 @@ State 4: <Observe line 93, col 5 to line 98, col 63 of module SettingsOwnerInitR
 /\ freshSendBad = FALSE
 /\ allowedAfterMismatch = FALSE
 /\ regress = FALSE
-/\ seen = 2
+/\ seen = 1
 /\ irv = 0
 
-State 5: <CollPost line 102, col 5 to line 107, col 63 of module SettingsOwnerInitRead>
-/\ freshGateBad = FALSE
-/\ ready = FALSE
-/\ coll = [st |-> "idle", v |-> 0]
-/\ freshRevBad = FALSE
-/\ allowedThenFailed = FALSE
-/\ outs = {}
-/\ b = <<"none">>
-/\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
-/\ store = 3
-/\ applied = 0
-/\ trigRan = FALSE
-/\ gPhase = "none"
-/\ mismatched = FALSE
-/\ maxCons = 0
-/\ rev = 0
-/\ failedByRuntime = FALSE
-/\ queue = <<[v |-> 2, kind |-> "coll"]>>
-/\ allowedSent = FALSE
-/\ ir = "none"
-/\ freshSendBad = FALSE
-/\ allowedAfterMismatch = FALSE
-/\ regress = FALSE
-/\ seen = 2
-/\ irv = 0
-
-State 6: <Observe line 93, col 5 to line 98, col 63 of module SettingsOwnerInitRead>
+State 5: <IRead line 212, col 5 to line 216, col 75 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
 /\ ready = FALSE
 /\ coll = [st |-> "got", v |-> 1]
@@ -160,14 +134,40 @@ State 6: <Observe line 93, col 5 to line 98, col 63 of module SettingsOwnerInitR
 /\ maxCons = 0
 /\ rev = 0
 /\ failedByRuntime = FALSE
-/\ queue = <<[v |-> 2, kind |-> "coll"]>>
+/\ queue = <<>>
 /\ allowedSent = FALSE
-/\ ir = "none"
+/\ ir = "read"
 /\ freshSendBad = FALSE
 /\ allowedAfterMismatch = FALSE
 /\ regress = FALSE
 /\ seen = 1
-/\ irv = 0
+/\ irv = 3
+
+State 6: <IPost line 219, col 5 to line 223, col 80 of module SettingsOwnerInitRead>
+/\ freshGateBad = FALSE
+/\ ready = FALSE
+/\ coll = [st |-> "got", v |-> 1]
+/\ freshRevBad = FALSE
+/\ allowedThenFailed = FALSE
+/\ outs = {}
+/\ b = <<"none">>
+/\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
+/\ store = 3
+/\ applied = 0
+/\ trigRan = FALSE
+/\ gPhase = "none"
+/\ mismatched = FALSE
+/\ maxCons = 0
+/\ rev = 0
+/\ failedByRuntime = FALSE
+/\ queue = <<[v |-> 3, kind |-> "init"]>>
+/\ allowedSent = FALSE
+/\ ir = "posted"
+/\ freshSendBad = FALSE
+/\ allowedAfterMismatch = FALSE
+/\ regress = FALSE
+/\ seen = 1
+/\ irv = 3
 
 State 7: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
@@ -179,21 +179,21 @@ State 7: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIni
 /\ b = <<"none">>
 /\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
 /\ store = 3
-/\ applied = 2
+/\ applied = 3
 /\ trigRan = FALSE
 /\ gPhase = "none"
 /\ mismatched = FALSE
-/\ maxCons = 2
+/\ maxCons = 0
 /\ rev = 1
 /\ failedByRuntime = FALSE
 /\ queue = <<>>
 /\ allowedSent = FALSE
-/\ ir = "none"
+/\ ir = "posted"
 /\ freshSendBad = FALSE
 /\ allowedAfterMismatch = FALSE
 /\ regress = FALSE
 /\ seen = 1
-/\ irv = 0
+/\ irv = 3
 
 State 8: <CollPost line 102, col 5 to line 107, col 63 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
@@ -205,21 +205,21 @@ State 8: <CollPost line 102, col 5 to line 107, col 63 of module SettingsOwnerIn
 /\ b = <<"none">>
 /\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
 /\ store = 3
-/\ applied = 2
+/\ applied = 3
 /\ trigRan = FALSE
 /\ gPhase = "none"
 /\ mismatched = FALSE
-/\ maxCons = 2
+/\ maxCons = 0
 /\ rev = 1
 /\ failedByRuntime = FALSE
 /\ queue = <<[v |-> 1, kind |-> "coll"]>>
 /\ allowedSent = FALSE
-/\ ir = "none"
+/\ ir = "posted"
 /\ freshSendBad = FALSE
 /\ allowedAfterMismatch = FALSE
 /\ regress = FALSE
 /\ seen = 1
-/\ irv = 0
+/\ irv = 3
 
 State 9: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
@@ -235,19 +235,19 @@ State 9: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIni
 /\ trigRan = FALSE
 /\ gPhase = "none"
 /\ mismatched = FALSE
-/\ maxCons = 2
+/\ maxCons = 1
 /\ rev = 2
 /\ failedByRuntime = FALSE
 /\ queue = <<>>
 /\ allowedSent = FALSE
-/\ ir = "none"
+/\ ir = "posted"
 /\ freshSendBad = FALSE
 /\ allowedAfterMismatch = FALSE
 /\ regress = TRUE
 /\ seen = 1
-/\ irv = 0
+/\ irv = 3
 
-899 states generated, 574 distinct states found, 332 states left on queue.
+787 states generated, 497 distinct states found, 286 states left on queue.
 The depth of the complete state graph search is 9.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 4 and the 95th percentile is 4).
-Finished in 00s at (2026-12-10 23:09:50)
+Finished in 01s at (2026-12-16 12:06:48)

@@ -1,6 +1,6 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 102 and seed -3553661929938623169 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 13808] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
+Running breadth-first search Model-Checking with fp 89 and seed 6906177851116461001 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 34008] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\worktrees\fo-repro\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\FiniteSets.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module SettingsOwnerInitRead
-Starting... (2026-12-10 23:09:35)
+Starting... (2026-12-16 12:06:34)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-10 23:09:35.
+Finished computing initial states: 1 distinct state generated at 2026-12-16 12:06:34.
 Error: Invariant AllowedFresh is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -65,33 +65,7 @@ State 2: <StoreWrite line 86, col 5 to line 89, col 63 of module SettingsOwnerIn
 /\ seen = 0
 /\ irv = 0
 
-State 3: <StoreWrite line 86, col 5 to line 89, col 63 of module SettingsOwnerInitRead>
-/\ freshGateBad = FALSE
-/\ ready = FALSE
-/\ coll = [st |-> "idle", v |-> 0]
-/\ freshRevBad = FALSE
-/\ allowedThenFailed = FALSE
-/\ outs = {}
-/\ b = <<"none">>
-/\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
-/\ store = 3
-/\ applied = 0
-/\ trigRan = FALSE
-/\ gPhase = "none"
-/\ mismatched = FALSE
-/\ maxCons = 0
-/\ rev = 0
-/\ failedByRuntime = FALSE
-/\ queue = <<>>
-/\ allowedSent = FALSE
-/\ ir = "none"
-/\ freshSendBad = FALSE
-/\ allowedAfterMismatch = FALSE
-/\ regress = FALSE
-/\ seen = 0
-/\ irv = 0
-
-State 4: <Observe line 93, col 5 to line 98, col 63 of module SettingsOwnerInitRead>
+State 3: <Observe line 93, col 5 to line 98, col 63 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
 /\ ready = FALSE
 /\ coll = [st |-> "got", v |-> 1]
@@ -100,7 +74,7 @@ State 4: <Observe line 93, col 5 to line 98, col 63 of module SettingsOwnerInitR
 /\ outs = {}
 /\ b = <<"none">>
 /\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
-/\ store = 3
+/\ store = 2
 /\ applied = 0
 /\ trigRan = FALSE
 /\ gPhase = "none"
@@ -117,7 +91,7 @@ State 4: <Observe line 93, col 5 to line 98, col 63 of module SettingsOwnerInitR
 /\ seen = 1
 /\ irv = 0
 
-State 5: <CollPost line 102, col 5 to line 107, col 63 of module SettingsOwnerInitRead>
+State 4: <CollPost line 102, col 5 to line 107, col 63 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
 /\ ready = FALSE
 /\ coll = [st |-> "idle", v |-> 0]
@@ -126,7 +100,7 @@ State 5: <CollPost line 102, col 5 to line 107, col 63 of module SettingsOwnerIn
 /\ outs = {}
 /\ b = <<"none">>
 /\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
-/\ store = 3
+/\ store = 2
 /\ applied = 0
 /\ trigRan = FALSE
 /\ gPhase = "none"
@@ -143,7 +117,7 @@ State 5: <CollPost line 102, col 5 to line 107, col 63 of module SettingsOwnerIn
 /\ seen = 1
 /\ irv = 0
 
-State 6: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerInitRead>
+State 5: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
 /\ ready = TRUE
 /\ coll = [st |-> "idle", v |-> 0]
@@ -152,7 +126,7 @@ State 6: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIni
 /\ outs = {}
 /\ b = <<"none">>
 /\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
-/\ store = 3
+/\ store = 2
 /\ applied = 1
 /\ trigRan = FALSE
 /\ gPhase = "none"
@@ -169,33 +143,7 @@ State 6: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIni
 /\ seen = 1
 /\ irv = 0
 
-State 7: <GStart line 120, col 5 to line 123, col 63 of module SettingsOwnerInitRead>
-/\ freshGateBad = FALSE
-/\ ready = TRUE
-/\ coll = [st |-> "idle", v |-> 0]
-/\ freshRevBad = FALSE
-/\ allowedThenFailed = FALSE
-/\ outs = {}
-/\ b = <<"none">>
-/\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
-/\ store = 3
-/\ applied = 1
-/\ trigRan = FALSE
-/\ gPhase = "checking"
-/\ mismatched = FALSE
-/\ maxCons = 1
-/\ rev = 1
-/\ failedByRuntime = FALSE
-/\ queue = <<>>
-/\ allowedSent = FALSE
-/\ ir = "none"
-/\ freshSendBad = FALSE
-/\ allowedAfterMismatch = FALSE
-/\ regress = FALSE
-/\ seen = 1
-/\ irv = 0
-
-State 8: <BPost line 111, col 5 to line 116, col 63 of module SettingsOwnerInitRead>
+State 6: <BPost line 111, col 5 to line 116, col 63 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
 /\ ready = TRUE
 /\ coll = [st |-> "idle", v |-> 0]
@@ -204,7 +152,33 @@ State 8: <BPost line 111, col 5 to line 116, col 63 of module SettingsOwnerInitR
 /\ outs = {}
 /\ b = <<"done">>
 /\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
-/\ store = 3
+/\ store = 2
+/\ applied = 1
+/\ trigRan = FALSE
+/\ gPhase = "none"
+/\ mismatched = FALSE
+/\ maxCons = 1
+/\ rev = 1
+/\ failedByRuntime = FALSE
+/\ queue = <<[v |-> 0, kind |-> "trig"]>>
+/\ allowedSent = FALSE
+/\ ir = "none"
+/\ freshSendBad = FALSE
+/\ allowedAfterMismatch = FALSE
+/\ regress = FALSE
+/\ seen = 1
+/\ irv = 0
+
+State 7: <GStart line 120, col 5 to line 123, col 63 of module SettingsOwnerInitRead>
+/\ freshGateBad = FALSE
+/\ ready = TRUE
+/\ coll = [st |-> "idle", v |-> 0]
+/\ freshRevBad = FALSE
+/\ allowedThenFailed = FALSE
+/\ outs = {}
+/\ b = <<"done">>
+/\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
+/\ store = 2
 /\ applied = 1
 /\ trigRan = FALSE
 /\ gPhase = "checking"
@@ -221,7 +195,7 @@ State 8: <BPost line 111, col 5 to line 116, col 63 of module SettingsOwnerInitR
 /\ seen = 1
 /\ irv = 0
 
-State 9: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerInitRead>
+State 8: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
 /\ ready = TRUE
 /\ coll = [st |-> "idle", v |-> 0]
@@ -230,7 +204,33 @@ State 9: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIni
 /\ outs = {[rev |-> 2, st |-> "new", gv |-> 0, s |-> 1]}
 /\ b = <<"done">>
 /\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
-/\ store = 3
+/\ store = 2
+/\ applied = 1
+/\ trigRan = TRUE
+/\ gPhase = "checking"
+/\ mismatched = FALSE
+/\ maxCons = 1
+/\ rev = 2
+/\ failedByRuntime = FALSE
+/\ queue = <<>>
+/\ allowedSent = FALSE
+/\ ir = "none"
+/\ freshSendBad = FALSE
+/\ allowedAfterMismatch = FALSE
+/\ regress = FALSE
+/\ seen = 1
+/\ irv = 0
+
+State 9: <Next line 232, col 8 to line 232, col 51 of module SettingsOwnerInitRead>
+/\ freshGateBad = FALSE
+/\ ready = TRUE
+/\ coll = [st |-> "idle", v |-> 0]
+/\ freshRevBad = FALSE
+/\ allowedThenFailed = FALSE
+/\ outs = {[rev |-> 2, st |-> "read", gv |-> 2, s |-> 1]}
+/\ b = <<"done">>
+/\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
+/\ store = 2
 /\ applied = 1
 /\ trigRan = TRUE
 /\ gPhase = "checking"
@@ -248,32 +248,6 @@ State 9: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIni
 /\ irv = 0
 
 State 10: <Next line 232, col 8 to line 232, col 51 of module SettingsOwnerInitRead>
-/\ freshGateBad = FALSE
-/\ ready = TRUE
-/\ coll = [st |-> "idle", v |-> 0]
-/\ freshRevBad = FALSE
-/\ allowedThenFailed = FALSE
-/\ outs = {[rev |-> 2, st |-> "read", gv |-> 3, s |-> 1]}
-/\ b = <<"done">>
-/\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
-/\ store = 3
-/\ applied = 1
-/\ trigRan = TRUE
-/\ gPhase = "checking"
-/\ mismatched = FALSE
-/\ maxCons = 1
-/\ rev = 2
-/\ failedByRuntime = FALSE
-/\ queue = <<>>
-/\ allowedSent = FALSE
-/\ ir = "none"
-/\ freshSendBad = FALSE
-/\ allowedAfterMismatch = FALSE
-/\ regress = FALSE
-/\ seen = 1
-/\ irv = 0
-
-State 11: <Next line 232, col 8 to line 232, col 51 of module SettingsOwnerInitRead>
 /\ freshGateBad = TRUE
 /\ ready = TRUE
 /\ coll = [st |-> "idle", v |-> 0]
@@ -282,7 +256,7 @@ State 11: <Next line 232, col 8 to line 232, col 51 of module SettingsOwnerInitR
 /\ outs = {}
 /\ b = <<"done">>
 /\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
-/\ store = 3
+/\ store = 2
 /\ applied = 1
 /\ trigRan = TRUE
 /\ gPhase = "offered"
@@ -299,7 +273,7 @@ State 11: <Next line 232, col 8 to line 232, col 51 of module SettingsOwnerInitR
 /\ seen = 1
 /\ irv = 0
 
-4034 states generated, 2130 distinct states found, 1157 states left on queue.
+3096 states generated, 1636 distinct states found, 889 states left on queue.
 The depth of the complete state graph search is 11.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 4).
-Finished in 01s at (2026-12-10 23:09:35)
+Finished in 01s at (2026-12-16 12:06:34)

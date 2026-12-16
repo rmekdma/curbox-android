@@ -1,6 +1,6 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 106 and seed -820200019694713015 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 47892] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
+Running breadth-first search Model-Checking with fp 14 and seed -2694061305932743968 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 44816] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\worktrees\fo-repro\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\FiniteSets.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module SettingsOwnerInitRead
-Starting... (2026-12-10 23:09:39)
+Starting... (2026-12-16 12:06:37)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-10 23:09:39.
+Finished computing initial states: 1 distinct state generated at 2026-12-16 12:06:37.
 Error: Invariant NoAllowedThenFailed is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -403,7 +403,7 @@ State 15: <Next line 232, col 8 to line 232, col 51 of module SettingsOwnerInitR
 /\ seen = 1
 /\ irv = 2
 
-137771 states generated, 52162 distinct states found, 21368 states left on queue.
-The depth of the complete state graph search is 15.
+125015 states generated, 47322 distinct states found, 19267 states left on queue.
+The depth of the complete state graph search is 16.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 6 and the 95th percentile is 4).
-Finished in 02s at (2026-12-10 23:09:40)
+Finished in 02s at (2026-12-16 12:06:39)
