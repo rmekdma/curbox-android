@@ -730,26 +730,25 @@ internal class ConfirmationHostFixture(
     }
 
     fun externalEffectSnapshot(): ExternalEffectSnapshot {
-        // The coordinator is main thread only. A broadcast observer already runs on main, and
-        // runOnMainSync from main would wait on itself. Read it before taking the lock so the
-        // test thread never holds the lock while it waits for main.
-        val coordinator = getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator
-        val owner = if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            coordinator.currentOwner()
-        } else {
-            onMain { coordinator.currentOwner() }
+        // One read under runtimeLock, so owner, permits and callbacks come from the same moment.
+        // The coordinator is main thread only, so the test thread reads on main, where it also
+        // takes the lock and never holds it while waiting for main. A broadcast observer is
+        // already on main, and runOnMainSync from main would wait on itself.
+        val read = {
+            synchronized(getField(blocker, "runtimeLock") as Any) {
+                ExternalEffectSnapshot(
+                    pendingPermits = (getField(blocker, "pendingExternalEffects") as Set<*>)
+                        .filterNotNull()
+                        .toSet(),
+                    inFlightCallbackCount =
+                        (getField(blocker, "inFlightCallbacks") as java.util.concurrent.atomic.AtomicInteger)
+                            .get(),
+                    owner = (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
+                        .currentOwner()
+                )
+            }
         }
-        return synchronized(getField(blocker, "runtimeLock") as Any) {
-            ExternalEffectSnapshot(
-                pendingPermits = (getField(blocker, "pendingExternalEffects") as Set<*>)
-                    .filterNotNull()
-                    .toSet(),
-                inFlightCallbackCount =
-                    (getField(blocker, "inFlightCallbacks") as java.util.concurrent.atomic.AtomicInteger)
-                        .get(),
-                owner = owner
-            )
-        }
+        return if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) read() else onMain(read)
     }
 
     fun releaseOutcomeGate(
