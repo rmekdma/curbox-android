@@ -30,7 +30,7 @@ class AppRuleOwnershipRatchetTest {
 
     // 2026-12-05 tip(arch-test-cleanup) 기준 실측값. 줄이면 같이 내린다.
     private val blockingCeilings: Map<String, Map<String, Int>> = mapOf(
-        "blockers/AppRuleBlocker.kt" to mapOf("synchronized(" to 64),
+        "blockers/AppRuleBlocker.kt" to mapOf("synchronized(" to 4),
         "domain/apprules/AndroidAppRuleWakeScheduler.kt" to mapOf("synchronized(" to 4),
         "domain/apprules/ForegroundEvidenceContract.kt" to mapOf("synchronized(" to 1),
         "domain/apprules/SerializedDecisionWorker.kt" to mapOf("synchronized(" to 18),
