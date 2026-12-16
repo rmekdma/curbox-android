@@ -28,7 +28,6 @@ import java.time.LocalTime
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -616,20 +615,26 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                     if (identity.checkId == fixture.checkId) handled.incrementAndGet()
                 }
                 val triggerGateId = "${fixture.gateId}-trigger"
+                val dismissalResults = AtomicInteger(0)
+                val previousObserver = fixture.blocker.decisionOutcomeSinkObserver
+                fixture.blocker.decisionOutcomeSinkObserver = { outcome ->
+                    if (outcome is DecisionOutcome.GuardianDismissalReady) dismissalResults.incrementAndGet()
+                    previousObserver?.invoke(outcome)
+                }
 
                 fixture.openScreenAndSubmitCheck()
                 assertTrue("the first result must reach its store read", held.awaitReached())
                 awaitQuiescent(fixture.blocker)
                 val publicationsBefore = observation.publications.get()
-                val workerBefore = getField(fixture.blocker, "decisionWorker")
+                val dismissalsBefore = dismissalResults.get()
                 assertTrue(fixture.armOutcomeGate(triggerGateId))
                 stopWorker(fixture.blocker)
-                onMain { invokePrivate(fixture.blocker, "enqueueGuardianDismissalCheck") }
-                assertNotSame(
-                    "the dismissal submit must have replaced the stopped worker",
-                    workerBefore,
-                    getField(fixture.blocker, "decisionWorker")
-                )
+                // The screen is already registered, so this changes nothing but the submit it ends
+                // with: a dismissal check on a new worker, which is not a publication.
+                fixture.sendScreenOpened()
+                awaitCount("dismissal results of the new worker", dismissalsBefore + 1) {
+                    dismissalResults.get()
+                }
                 awaitQuiescent(fixture.blocker)
                 assertEquals(
                     "a submit that is not a publication queues no evaluation",
@@ -639,11 +644,11 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
 
                 held.release()
                 awaitCount("finished handlers", 1) { handled.get() }
-                awaitCount("held trigger results", 1) { gateReachedCount(fixture, triggerGateId) }
                 awaitQuiescent(fixture.blocker)
-
                 assertFalse("a result of a replaced worker must not offer the app", allowed.isSatisfied)
                 assertFalse("a replaced worker is not a failure", failed.isSatisfied)
+                awaitCount("held trigger results", 1) { gateReachedCount(fixture, triggerGateId) }
+                awaitQuiescent(fixture.blocker)
                 assertEquals(
                     "exactly one trigger publishes",
                     publicationsBefore + 1,
@@ -678,8 +683,10 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
         fun wrap(real: AppRuleSettingsInput): AppRuleSettingsInput =
             object : AppRuleSettingsInput by real {
                 override suspend fun readCurrent(): Settings {
+                    // Taken before the real read, so a read that began earlier cannot take the hold.
+                    val hold = armed.compareAndSet(true, false)
                     val stored = real.readCurrent()
-                    if (armed.compareAndSet(true, false)) {
+                    if (hold) {
                         reached.countDown()
                         kotlinx.coroutines.withTimeoutOrNull(GUARDIAN_WORKER_TEST_TIMEOUT_MS) {
                             released.await()

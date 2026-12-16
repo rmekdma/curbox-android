@@ -598,7 +598,8 @@ internal class ConfirmationHostFixture(
         error("The previous worker outcome gate did not finish")
     }
 
-    fun openScreenAndSubmitCheck() {
+    /** Sent again for a registered screen, the blocker changes nothing and ends with a dismissal check. */
+    fun sendScreenOpened() {
         sendTestBroadcast(
             guardianLifecycleIntent(
                 action = GuardianApprovalActivity.INTENT_ACTION_OPENED,
@@ -607,6 +608,10 @@ internal class ConfirmationHostFixture(
                 connectionId = serviceConnectionId
             )
         )
+    }
+
+    fun openScreenAndSubmitCheck() {
+        sendScreenOpened()
         submitCheck(
             action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED,
             checkId = checkId
