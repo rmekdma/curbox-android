@@ -1147,7 +1147,7 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
     }
 
     @Test
-    fun failedAllowedSendCleansPermitBeforeFailedAndAcceptsNextCheck() {
+    fun aFailedAllowedSendIsFollowedByFailedAndTheNextCheckIsAccepted() {
         val fixture = createConfirmationHostFixture(includeRemainingRule = false)
         fixture.use {
             val gateArmed = fixture.service.expectBroadcast {
@@ -1164,31 +1164,13 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                     it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
                     GuardianApprovalActivity.CONFIRMATION_STATUS_FAILED
             }
-            val failedCheckCleanupObserved = CountDownLatch(1)
             val failedResultSendReturned = CountDownLatch(1)
-            val permitBaseline = AtomicReference<ExternalEffectSnapshot?>()
-            val allowedAttempt = AtomicReference<ExternalEffectSnapshot?>()
-            val cleanupAtFailure = AtomicReference<ExternalEffectSnapshot?>()
             val retryCheckId = "guardian-host-retry-${java.util.UUID.randomUUID()}"
             val retryAllowedResult = fixture.service.expectBroadcast {
                 it.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT &&
                     it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == retryCheckId &&
                     it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
                     GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED
-            }
-            fixture.service.sendBroadcastObserver = { intent ->
-                if (intent.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT &&
-                    intent.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == fixture.checkId
-                ) {
-                    when (intent.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS)) {
-                        GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED ->
-                            allowedAttempt.set(fixture.externalEffectSnapshot())
-                        GuardianApprovalActivity.CONFIRMATION_STATUS_FAILED -> {
-                            cleanupAtFailure.set(fixture.externalEffectSnapshot())
-                            failedCheckCleanupObserved.countDown()
-                        }
-                    }
-                }
             }
             fixture.service.sendBroadcastCompletionObserver = { intent ->
                 if (intent.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT &&
@@ -1216,7 +1198,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 "the actual serialized worker did not publish this guardian evaluation",
                 fixture.workerOutcomePublished.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             )
-            permitBaseline.set(fixture.externalEffectSnapshot())
             val outcome = checkNotNull(fixture.workerOutcome.get())
             assertEquals(fixture.targetPackage, outcome.request.packageName)
             assertEquals(fixture.operationId, outcome.request.operationId)
@@ -1228,10 +1209,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
 
             fixture.releaseOutcomeGate()
             val failedResult = failedResultSent.awaitBroadcast("FAILED after ALLOWED send failure")
-            assertTrue(
-                "the cleanup state was not observed at the FAILED send",
-                failedCheckCleanupObserved.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
             assertTrue(
                 "the FAILED broadcast did not return before the retry",
                 failedResultSendReturned.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -1267,23 +1244,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                     it.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT &&
                         it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == fixture.checkId
                 }.map { it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) }
-            )
-            val baseline = checkNotNull(permitBaseline.get())
-            val allowedSend = checkNotNull(allowedAttempt.get())
-            val failureSnapshot = checkNotNull(cleanupAtFailure.get())
-            val allowedPermit = allowedSend.pendingPermits - baseline.pendingPermits
-            assertEquals("the ALLOWED handler should reserve one fresh permit", 1, allowedPermit.size)
-            assertTrue(
-                "the failed permit remained pending when FAILED was sent",
-                allowedPermit.none { it in failureSnapshot.pendingPermits }
-            )
-            assertTrue(
-                "FAILED must not inherit a permit created by the failed ALLOWED send",
-                failureSnapshot.pendingPermits.all { it in baseline.pendingPermits }
-            )
-            assertTrue(
-                "the failed ALLOWED call's in-flight count was not drained before FAILED",
-                failureSnapshot.inFlightCallbackCount <= allowedSend.inFlightCallbackCount - 1
             )
 
             fixture.submitCheck(

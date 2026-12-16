@@ -89,6 +89,8 @@ internal fun createConfirmationHostFixture(
     seededWallClockMs: Long = System.currentTimeMillis(),
     fixtureGrantMillis: Long = 60L * 60_000L,
     wrapSettingsInput: ((AppRuleSettingsInput) -> AppRuleSettingsInput)? = null,
+    wrapForegroundSource: ((neth.iecal.curbox.domain.apprules.ForegroundObservationSource) ->
+        neth.iecal.curbox.domain.apprules.ForegroundObservationSource)? = null,
     ownerPost: OwnerPost = MainHandlerOwnerPost(),
     packageScopeReader: AppRulePackageScopeReader? = null,
     beforeBlockerSetup: ((AppRuleBlocker) -> Unit)? = null
@@ -210,7 +212,8 @@ internal fun createConfirmationHostFixture(
             depsFactory = { host, depsContext ->
                 val deps = DefaultAppRuleDepsFactory.create(host, depsContext)
                 deps.copy(
-                    foregroundObservationSource = observation.source,
+                    foregroundObservationSource = wrapForegroundSource?.invoke(observation.source)
+                        ?: observation.source,
                     settingsInput = wrapSettingsInput?.invoke(deps.settingsInput) ?: deps.settingsInput,
                     packageScopeReader = packageScopeReader ?: deps.packageScopeReader
                 )
@@ -595,15 +598,6 @@ private fun StringBuilder.appendStack(stack: Array<StackTraceElement>) {
     stack.take(25).forEach { append("    at ").append(it).append('\n') }
 }
 
-internal data class ExternalEffectSnapshot(
-    val pendingPermits: Set<Any>,
-    val inFlightCallbackCount: Int,
-    val owner: GuardianApprovalCoordinator.Owner?
-) {
-    val pendingPermitCount: Int
-        get() = pendingPermits.size
-}
-
 internal class ConfirmationHostFixture(
     val context: Context,
     val service: RecordingService,
@@ -727,28 +721,6 @@ internal class ConfirmationHostFixture(
 
     fun confirmationResults(): List<Intent> = service.sentBroadcasts.filter {
         it.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT
-    }
-
-    fun externalEffectSnapshot(): ExternalEffectSnapshot {
-        // One read under runtimeLock, so owner, permits and callbacks come from the same moment.
-        // The coordinator is main thread only, so the test thread reads on main, where it also
-        // takes the lock and never holds it while waiting for main. A broadcast observer is
-        // already on main, and runOnMainSync from main would wait on itself.
-        val read = {
-            synchronized(getField(blocker, "runtimeLock") as Any) {
-                ExternalEffectSnapshot(
-                    pendingPermits = (getField(blocker, "pendingExternalEffects") as Set<*>)
-                        .filterNotNull()
-                        .toSet(),
-                    inFlightCallbackCount =
-                        (getField(blocker, "inFlightCallbacks") as java.util.concurrent.atomic.AtomicInteger)
-                            .get(),
-                    owner = (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-                        .currentOwner()
-                )
-            }
-        }
-        return if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) read() else onMain(read)
     }
 
     fun releaseOutcomeGate(

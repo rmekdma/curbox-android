@@ -1374,31 +1374,15 @@ class AppRuleBlocker(
                 )
             }
         }
-        if (!isCurrentWorkerRequest(workerInstanceToken, request, accepted)) return
         val observer = evaluationResultObserver ?: return
-        val permit = synchronized(runtimeLock) {
-            reserveExternalEffectLocked {
-                isCurrentWorkerRequestLocked(workerInstanceToken, request, accepted)
-            }
-        } ?: return
+        // Nothing runs between this check and the observer call, in the same main task.
+        if (!isCurrentWorkerRequest(workerInstanceToken, request, accepted)) return
         try {
-            if (!startExternalEffect(permit) {
-                    isCurrentWorkerRequestLocked(workerInstanceToken, request, accepted)
-                }
-            ) return
-            if (!isCurrentWorkerRequest(workerInstanceToken, request, accepted)) return
-            if (!beginExternalEffectCall(permit) {
-                    isCurrentWorkerRequestLocked(workerInstanceToken, request, accepted)
-                }
-            ) return
             observer(evaluation)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
             logNonFatal(error)
-        } finally {
-            completeExternalEffectCall(permit)
-            finishExternalEffect(permit)
         }
     }
 
@@ -1429,33 +1413,27 @@ class AppRuleBlocker(
         workerInstanceToken: AppRuleWorkerInstanceToken?,
         update: RecheckPlanUpdate
     ) {
-        val permit = synchronized(runtimeLock) {
+        val accepted = synchronized(runtimeLock) {
             if (!isCurrentWorkerRecheckBaseLocked(workerInstanceToken, update)) {
-                return@synchronized null
+                return@synchronized false
             }
             val latestSourceOrder = latestRecheckPlanSourceOrderByPackage[update.packageName]
             if (latestSourceOrder != null &&
                 update.sourceOrderIdentity.value < latestSourceOrder.value
             ) {
-                return@synchronized null
+                return@synchronized false
             }
             latestRecheckPlanSourceOrderByPackage[update.packageName] =
                 update.sourceOrderIdentity
-            reserveExternalEffectLocked {
-                isCurrentWorkerRecheckLocked(workerInstanceToken, update)
-            }
-        } ?: return
+            true
+        }
+        if (!accepted) return
         try {
             recheckPlanDeliveryObserver?.let { observer ->
                 observer(update)
             }
-            if (!startExternalEffect(permit) {
-                    isCurrentWorkerRecheckLocked(workerInstanceToken, update)
-                }
-            ) return
             // Revalidate immediately after the delivery barrier and before scheduler state or
-            // registration changes. Destroy can cancel the reserved permit while the observer is
-            // blocked.
+            // registration changes. The observer may destroy or supersede while it runs.
             checkOwner("applyRecheckPlan")
             if (!isCurrentWorkerRecheck(workerInstanceToken, update)) return
             val plan = update.plan
@@ -1471,8 +1449,6 @@ class AppRuleBlocker(
             throw error
         } catch (error: Throwable) {
             logNonFatal(error)
-        } finally {
-            finishExternalEffect(permit)
         }
     }
 
@@ -1592,37 +1568,23 @@ class AppRuleBlocker(
         request: UsageResetRequest,
         succeeded: Boolean
     ) {
-        val permit = synchronized(runtimeLock) {
-            reserveExternalEffectLocked {
-                isReadyForChecks() && workerInstanceMatchesLocked(workerInstanceToken)
-            }
-        } ?: return
+        fun isCurrent(): Boolean = synchronized(runtimeLock) {
+            isReadyForChecks() && workerInstanceMatchesLocked(workerInstanceToken)
+        }
+        if (!isCurrent()) return
         try {
             usageResetCompletionPostObserver?.let { observer ->
                 observer(request, succeeded)
             }
-            if (!startExternalEffect(permit) {
-                    isReadyForChecks() && workerInstanceMatchesLocked(workerInstanceToken)
-                }
-            ) return
             fun publishBroadcast(intent: Intent): Boolean {
-                synchronized(runtimeLock) {
-                    if (!isReadyForChecks() || !workerInstanceMatchesLocked(workerInstanceToken)) {
-                        return false
-                    }
-                }
+                // The first check keeps a stale result away from the observers. The second one
+                // follows them, because they may destroy or supersede before the send.
+                if (!isCurrent()) return false
                 usageResetBroadcastObserver?.invoke(intent)
                 usageResetBeforeFrameworkCallObserver?.invoke(intent)
-                if (!beginExternalEffectCall(permit) {
-                        isReadyForChecks() && workerInstanceMatchesLocked(workerInstanceToken)
-                    }
-                ) return false
-                try {
-                    service.sendBroadcast(intent)
-                    return true
-                } finally {
-                    completeExternalEffectCall(permit)
-                }
+                if (!isCurrent()) return false
+                service.sendBroadcast(intent)
+                return true
             }
             val completionIntent = Intent(UsageResetManager.ACTION_USAGE_RESET)
                 .setPackage(service.packageName)
@@ -1637,18 +1599,12 @@ class AppRuleBlocker(
             if (succeeded) {
                 val refreshIntent = Intent(INTENT_ACTION_REFRESH_APP_RULES)
                     .setPackage(service.packageName)
-                if (!rearmExternalEffect(permit) {
-                        isReadyForChecks() && workerInstanceMatchesLocked(workerInstanceToken)
-                    }
-                ) return
                 publishBroadcast(refreshIntent)
             }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
             logNonFatal(error)
-        } finally {
-            finishExternalEffect(permit)
         }
     }
 
@@ -1871,8 +1827,8 @@ class AppRuleBlocker(
     }
 
     /**
-     * Chooses the candidate, reserves the permit, calls the framework, and confirms, all in this
-     * one main task. A destroy cannot run between those steps, so no permit outlives it. The
+     * Chooses the candidate, calls the framework, and confirms, all in this one main task. A
+     * destroy cannot run between those steps. The
      * recheck generation and the newest launch are checked before the dedupe, so a stale job
      * never registers a candidate or posts.
      */
@@ -1887,7 +1843,7 @@ class AppRuleBlocker(
         if (readEssentialPackages != null) {
             writeEssentialPackages(readEssentialPackages, connectionGeneration)
         }
-        val reserved = synchronized(runtimeLock) {
+        val candidate = synchronized(runtimeLock) {
             if (isReadyForChecks(connectionGeneration) &&
                 recheckGeneration.get() == generation &&
                 liveNotificationLaunchSequence.get() == launchId &&
@@ -1899,37 +1855,17 @@ class AppRuleBlocker(
                     model = model
                 )
                 pendingNotificationPublication = candidate
-                val permit = reserveExternalEffectLocked {
-                    isReadyForChecks(connectionGeneration) &&
-                        recheckGeneration.get() == generation &&
-                        pendingNotificationPublication == candidate
-                }
-                if (permit == null) {
-                    pendingNotificationPublication = null
-                    null
-                } else {
-                    candidate to permit
-                }
+                candidate
             } else {
                 null
             }
         } ?: return
-        val (candidate, permit) = reserved
+        // The check above and the framework call below are one main task with no call between.
         try {
-            if (!startExternalEffect(permit) {
-                    isNotificationPublicationCurrentLocked(candidate, connectionGeneration, generation)
-                }
-            ) return
-            if (!beginExternalEffectCall(permit) {
-                    isNotificationPublicationCurrentLocked(candidate, connectionGeneration, generation)
-                }
-            ) return
             service.updateForegroundNotification(model)
             finalizeLiveNotificationSuccess(candidate, model, connectionGeneration, generation)
             notificationPublicationObserver?.invoke(model)
         } finally {
-            completeExternalEffectCall(permit)
-            finishExternalEffect(permit)
             cleanupPendingNotificationCandidate(candidate)
         }
     }
@@ -3395,59 +3331,26 @@ class AppRuleBlocker(
             launchGuardianRuntimeRefresh(request.checkIdentity())
             return
         }
-        val permit = synchronized(runtimeLock) {
-            reserveExternalEffectLocked {
-                gate = classifyGuardianOutcomeLocked(
-                    outcome,
-                    workerInstanceToken,
-                    latestSettings,
-                    normalizedLatest
-                )
-                gate == GuardianOutcomeGate.MATCH &&
-                    legacyDisplayState() == DisplayState.UNLOCKED &&
-                    isGuardianApprovalEvaluationWindowCurrent(outcome)
-            }
+        // One gate before the calls below. Nothing runs between it and the offer except those
+        // reads, so the offer repeats the gate after them.
+        val gateOpen = synchronized(runtimeLock) {
+            gate = classifyGuardianOutcomeLocked(
+                outcome,
+                workerInstanceToken,
+                latestSettings,
+                normalizedLatest
+            )
+            gate == GuardianOutcomeGate.MATCH &&
+                legacyDisplayState() == DisplayState.UNLOCKED &&
+                isGuardianApprovalEvaluationWindowCurrent(outcome)
         }
-        if (permit == null) {
+        if (!gateOpen) {
             refreshAfterUnusableGuardianOutcome(outcome, gate)
             return
         }
         var authorizationSent = false
         var waitingForConfirmationTimeout = false
-        var refusedAtStart = false
-        // The permit is released here whatever happens after the reservation, including a start
-        // predicate that throws. Release is idempotent.
         try {
-            if (!startExternalEffect(permit) {
-                    gate = classifyGuardianOutcomeLocked(
-                        outcome,
-                        workerInstanceToken,
-                        latestSettings,
-                        normalizedLatest
-                    )
-                    gate == GuardianOutcomeGate.MATCH &&
-                        legacyDisplayState() == DisplayState.UNLOCKED &&
-                        isGuardianApprovalEvaluationWindowCurrent(outcome)
-                }
-            ) {
-                refusedAtStart = true
-                refreshAfterUnusableGuardianOutcome(outcome, gate)
-                return
-            }
-            if (!beginExternalEffectCall(permit) {
-                    gate = classifyGuardianOutcomeLocked(
-                        outcome,
-                        workerInstanceToken,
-                        latestSettings,
-                        normalizedLatest
-                    )
-                    gate == GuardianOutcomeGate.MATCH &&
-                        legacyDisplayState() == DisplayState.UNLOCKED &&
-                        isGuardianApprovalEvaluationWindowCurrent(outcome)
-                }
-            ) {
-                return
-            }
             if (legacyDisplayState() != DisplayState.UNLOCKED) {
                 failGuardianCheckIfCurrent(request.checkIdentity())
                 return
@@ -3497,9 +3400,7 @@ class AppRuleBlocker(
         } catch (error: Throwable) {
             logNonFatal(error)
         } finally {
-            completeExternalEffectCall(permit)
-            finishExternalEffect(permit)
-            if (!authorizationSent && !waitingForConfirmationTimeout && !refusedAtStart) {
+            if (!authorizationSent && !waitingForConfirmationTimeout) {
                 when {
                     gate == GuardianOutcomeGate.WORKER_REPLACED ->
                         launchGuardianRuntimeRefresh(request.checkIdentity())
@@ -4923,35 +4824,6 @@ class AppRuleBlocker(
         }
         if (finishedByThisCall) finishDrainWork()
         return started
-    }
-
-    /** Marks a direct framework call complete while retaining the permit for later work. */
-    private fun completeExternalEffectCall(permit: ExternalEffectPermit) {
-        synchronized(runtimeLock) {
-            permit.externalInvocationInProgress = false
-        }
-    }
-
-    /** Rearms one multi-call permit only after the previous direct framework call has returned. */
-    private fun rearmExternalEffect(
-        permit: ExternalEffectPermit,
-        isCurrentLocked: () -> Boolean
-    ): Boolean {
-        var finishedByThisCall = false
-        val rearmed = synchronized(runtimeLock) {
-            if (permit.state.get() != EXTERNAL_EFFECT_RUNNING ||
-                permit.externalInvocationInProgress ||
-                !isCurrentLocked()
-            ) {
-                finishedByThisCall = finishExternalEffectLocked(permit)
-                false
-            } else {
-                permit.state.set(EXTERNAL_EFFECT_STARTING)
-                true
-            }
-        }
-        if (finishedByThisCall) finishDrainWork()
-        return rearmed
     }
 
     /** Completes the external post handshake without invoking a framework callback under lock. */

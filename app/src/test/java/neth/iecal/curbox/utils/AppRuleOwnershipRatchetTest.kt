@@ -30,7 +30,7 @@ class AppRuleOwnershipRatchetTest {
 
     // 2026-12-05 tip(arch-test-cleanup) 기준 실측값. 줄이면 같이 내린다.
     private val blockingCeilings: Map<String, Map<String, Int>> = mapOf(
-        "blockers/AppRuleBlocker.kt" to mapOf("synchronized(" to 76),
+        "blockers/AppRuleBlocker.kt" to mapOf("synchronized(" to 72),
         "domain/apprules/AndroidAppRuleWakeScheduler.kt" to mapOf("synchronized(" to 4),
         "domain/apprules/ForegroundEvidenceContract.kt" to mapOf("synchronized(" to 1),
         "domain/apprules/SerializedDecisionWorker.kt" to mapOf("synchronized(" to 18),
@@ -111,7 +111,6 @@ class AppRuleOwnershipRatchetTest {
 
     // 지금 tip에 남아 있는 위반. 늘리지 말고, 고치면 같이 줄인다.
     private val reflectedLockBaseline: Map<String, Int> = mapOf(
-        "src/androidTest/java/neth/iecal/curbox/blockers/GuardianWorkerInstrumentationTestSupport.kt" to 1,
     )
 
     private val reflectedLockRead = Regex(
