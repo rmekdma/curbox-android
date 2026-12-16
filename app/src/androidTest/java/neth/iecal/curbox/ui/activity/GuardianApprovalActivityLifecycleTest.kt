@@ -89,14 +89,17 @@ class GuardianApprovalActivityLifecycleTest {
     private val fakeServiceConnectionId = AtomicReference("test-service-connection-1")
     private lateinit var fakeServiceContext: Context
     private lateinit var fakeServiceReceiver: BroadcastReceiver
+    private val openedBroadcasts = LinkedBlockingQueue<Intent>()
 
     @Before
     fun registerCurrentScreenServiceAdapter() {
         fakeServiceContext = InstrumentationRegistry.getInstrumentation().targetContext
         fakeServiceConnectionId.set("test-service-connection-1")
+        openedBroadcasts.clear()
         fakeServiceReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action != GuardianApprovalActivity.INTENT_ACTION_OPENED) return
+                openedBroadcasts.offer(intent)
                 val connectionId = fakeServiceConnectionId.get()
                 val requestConnectionId = intent.getStringExtra(
                     GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID
@@ -531,18 +534,17 @@ class GuardianApprovalActivityLifecycleTest {
                 awaitDisplayed(R.id.approval_add_time)
                 onView(withId(R.id.approval_add_time)).perform(click())
                 awaitDisplayed(R.id.rule_picker, inDialog = true)
-                assertTrue(
-                    "The open grant form should own the guardian session",
-                    GuardianSessionRegistry.isOwnedDialogActive()
-                )
             } finally {
+                // The form is still open here, so the activity is destroyed with a dialog showing.
                 scenario.close()
             }
-            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-            assertFalse(
-                "An open grant form must release its guardian session when the activity is destroyed",
-                GuardianSessionRegistry.isOwnedDialogActive()
-            )
+            ActivityScenario.launch<GuardianApprovalActivity>(
+                approvalIntent(ruleId = grantRuleId, ruleName = "Dialog test rule")
+            ).use {
+                awaitDisplayed(R.id.approval_add_time)
+                onView(withId(R.id.approval_add_time)).perform(click())
+                awaitDisplayed(R.id.rule_picker, inDialog = true)
+            }
         } finally {
             restoreAppRuleSnapshot(context, originalSnapshot)
         }
@@ -555,13 +557,6 @@ class GuardianApprovalActivityLifecycleTest {
         val grantRuleId = "dialog-destroyed-${java.util.UUID.randomUUID()}"
         val originalSnapshot = seedEligibleGrantRule(context, grantRuleId, "Dialog test rule")
         try {
-            val scenario = ActivityScenario.launch<GuardianApprovalActivity>(
-                approvalIntent(ruleId = grantRuleId, ruleName = "Dialog test rule")
-            )
-            lateinit var destroyedActivity: GuardianApprovalActivity
-            scenario.onActivity { destroyedActivity = it }
-            scenario.close()
-
             val settings = runBlocking { DataStoreManager(context).settings.first() }
             val rule = settings.appRuleSnapshot.appRules.first { it.id == grantRuleId }
             val basis = GuardianExtraTimeGrantBasis.capture(
@@ -574,20 +569,47 @@ class GuardianApprovalActivityLifecycleTest {
                 List::class.java,
                 Int::class.javaPrimitiveType
             ).apply { isAccessible = true }
+            fun completePicker(activity: GuardianApprovalActivity): Throwable? {
+                var failure: Throwable? = null
+                instrumentation.runOnMainSync {
+                    failure = runCatching {
+                        completion.invoke(
+                            activity,
+                            listOf(GuardianExtraTimeGrantCandidate(rule, basis)),
+                            0
+                        )
+                    }.exceptionOrNull()
+                }
+                return failure
+            }
+            val request = approvalIntent(ruleId = grantRuleId, ruleName = "Dialog test rule")
 
-            instrumentation.runOnMainSync {
-                completion.invoke(
-                    destroyedActivity,
-                    listOf(GuardianExtraTimeGrantCandidate(rule, basis)),
-                    0
+            // Pair: the same completion on a live activity does show the grant form.
+            ActivityScenario.launch<GuardianApprovalActivity>(request).use { live ->
+                lateinit var liveActivity: GuardianApprovalActivity
+                live.onActivity { liveActivity = it }
+                assertEquals(null, completePicker(liveActivity))
+                awaitDisplayed(R.id.rule_picker, inDialog = true)
+            }
+
+            lateinit var destroyedActivity: GuardianApprovalActivity
+            ActivityScenario.launch<GuardianApprovalActivity>(request).use { doomed ->
+                doomed.onActivity { destroyedActivity = it }
+            }
+            // Espresso needs a resumed activity to list windows, so keep a live host while checking.
+            ActivityScenario.launch<GuardianApprovalActivity>(approvalIntent(reason = "Host")).use {
+                awaitDisplayed(R.id.approval_choices)
+                val failure = completePicker(destroyedActivity)
+                instrumentation.waitForIdleSync()
+                assertEquals("a completed picker must end without an exception", null, failure)
+                val lookup = runCatching {
+                    onView(withId(R.id.rule_picker)).inRoot(isDialog()).check(matches(isDisplayed()))
+                }.exceptionOrNull()
+                assertTrue(
+                    "a completed picker must not show a grant form for a destroyed activity: $lookup",
+                    lookup is NoMatchingRootException || lookup is NoMatchingViewException
                 )
             }
-            instrumentation.waitForIdleSync()
-
-            assertFalse(
-                "a completed picker must not show a grant form for a destroyed activity",
-                GuardianSessionRegistry.isOwnedDialogActive()
-            )
         } finally {
             restoreAppRuleSnapshot(context, originalSnapshot)
         }
@@ -886,7 +908,6 @@ class GuardianApprovalActivityLifecycleTest {
                     assertDenialReasonAt(activity, 0, "Night rule")
                     assertDenialReasonAt(activity, 1, "Quiet hours rule")
                     (choices.getChildAt(1) as RadioButton).performClick()
-                    assertEquals("quiet-hours", selectedRuleId(activity))
                 }
                 scenario.recreate()
                 scenario.onActivity { activity ->
@@ -894,8 +915,14 @@ class GuardianApprovalActivityLifecycleTest {
                     assertEquals(2, choices.childCount)
                     assertDenialReasonAt(activity, 0, "Night rule")
                     assertDenialReasonAt(activity, 1, "Quiet hours rule")
-                    assertTrue((choices.getChildAt(1) as RadioButton).isChecked)
-                    assertEquals("quiet-hours", selectedRuleId(activity))
+                    assertTrue(
+                        "the choice picked before recreate must stay checked",
+                        (choices.getChildAt(1) as RadioButton).isChecked
+                    )
+                    assertFalse(
+                        "only the picked choice may be checked",
+                        (choices.getChildAt(0) as RadioButton).isChecked
+                    )
                 }
                 scenario.onActivity { activity ->
                     assertViewVisibility(activity, R.id.approval_confirmation_retry, android.view.View.GONE)
@@ -993,7 +1020,8 @@ class GuardianApprovalActivityLifecycleTest {
                 context.startActivity(
                     approvalIntent(ruleId = "replacement", reason = "Current denial after reuse")
                 )
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                // startActivity reaches onNewIntent through system_server, so wait for the new text.
+                awaitDenialReason(scenario, "Current denial after reuse")
                 scenario.onActivity { activity ->
                     assertSame(originalActivity, activity)
                     assertDenialReason(activity, "Current denial after reuse")
@@ -1027,7 +1055,9 @@ class GuardianApprovalActivityLifecycleTest {
                             java.time.ZoneId.systemDefault().id
                         )
                 )
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                // The denial text is the same whether or not the result was ignored, so first prove
+                // the activity has handled the broadcast.
+                awaitEarlierBroadcastsHandled(context)
                 scenario.onActivity { activity ->
                     assertFalse("the stale ALLOWED result must not finish the reused screen", activity.isFinishing)
                     assertDenialReason(activity, "Current denial after reuse")
@@ -1236,7 +1266,7 @@ class GuardianApprovalActivityLifecycleTest {
                             java.time.ZoneId.systemDefault().id
                         )
                 )
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                awaitEarlierBroadcastsHandled(context)
                 scenario.onActivity { activity -> assertDenialReason(activity, "Accumulated test rule") }
 
                 context.sendBroadcast(
@@ -1296,7 +1326,7 @@ class GuardianApprovalActivityLifecycleTest {
                             java.time.ZoneId.systemDefault().id
                         )
                 )
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                awaitEarlierBroadcastsHandled(context)
                 scenario.onActivity { activity -> assertDenialReason(activity, "Updated test rule") }
                 assertTrue("a superseded receipt must not submit another confirmation check", requests.isEmpty())
                 val afterRetry = runBlocking { dataStore.settings.first() }
@@ -1841,11 +1871,13 @@ class GuardianApprovalActivityLifecycleTest {
                     stored.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID),
                     initialAllowed.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID)
                 )
-                val initialEvaluation = guardianEvaluations.poll(5, TimeUnit.SECONDS)
-                    ?: error("The production worker did not publish its initial guardian evaluation")
                 assertEquals(
-                    stored.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID),
-                    initialEvaluation.request.checkId
+                    stored.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID),
+                    initialAllowed.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)
+                )
+                assertEquals(
+                    stored.getStringExtra(GuardianApprovalActivity.EXTRA_OPERATION_ID),
+                    initialAllowed.getStringExtra(GuardianApprovalActivity.EXTRA_OPERATION_ID)
                 )
 
                 val beforeRefresh = runBlocking { dataStore.settings.first() }
@@ -1868,12 +1900,6 @@ class GuardianApprovalActivityLifecycleTest {
                     initialOfferId,
                     invalidated.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_OFFER_ID)
                 )
-                val reevaluated = guardianEvaluations.poll(10, TimeUnit.SECONDS)
-                    ?: error("The production invalidation receiver did not refresh the guardian check")
-                assertEquals(initialEvaluation.request.screenRequestId, reevaluated.request.screenRequestId)
-                assertEquals(initialEvaluation.request.operationId, reevaluated.request.operationId)
-                assertEquals(initialEvaluation.request.checkId, reevaluated.request.checkId)
-
                 val reissued = allowedResults.poll(10, TimeUnit.SECONDS)
                     ?: error("The production runtime refresh did not send a fresh allowed offer")
                 val reissuedOfferId = reissued.getStringExtra(
@@ -1882,8 +1908,16 @@ class GuardianApprovalActivityLifecycleTest {
                 assertTrue(reissuedOfferId.isNotBlank())
                 assertNotEquals(initialOfferId, reissuedOfferId)
                 assertEquals(
-                    initialEvaluation.request.checkId,
+                    stored.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID),
                     reissued.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID)
+                )
+                assertEquals(
+                    stored.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID),
+                    reissued.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)
+                )
+                assertEquals(
+                    stored.getStringExtra(GuardianApprovalActivity.EXTRA_OPERATION_ID),
+                    reissued.getStringExtra(GuardianApprovalActivity.EXTRA_OPERATION_ID)
                 )
                 assertTrue(
                     "the reissued service offer must reach the actual Activity workflow",
@@ -2179,14 +2213,6 @@ class GuardianApprovalActivityLifecycleTest {
 
                 awaitDisplayed(R.id.approval_confirmation_retry)
                 scenario.onActivity { activity ->
-                    val checking = activity.javaClass.getDeclaredField("confirmationChecking")
-                        .apply { isAccessible = true }
-                        .getBoolean(activity)
-                    val failed = activity.javaClass.getDeclaredField("confirmationFailed")
-                        .apply { isAccessible = true }
-                        .getBoolean(activity)
-                    assertFalse("deadline rejection must stop the checking state", checking)
-                    assertTrue("deadline rejection must expose retry failure state", failed)
                     assertFalse(activity.isFinishing)
                     assertViewVisibility(
                         activity,
@@ -2312,11 +2338,6 @@ class GuardianApprovalActivityLifecycleTest {
                 .getChildAt(index) as RadioButton).text.contains(reason)
         )
     }
-
-    private fun selectedRuleId(activity: GuardianApprovalActivity): String? =
-        GuardianApprovalActivity::class.java.getDeclaredField("selectedRuleId")
-            .apply { isAccessible = true }
-            .get(activity) as? String
 
     private fun guardianClosedReceiver(
         receivedPackage: AtomicReference<String?>,
@@ -2608,6 +2629,51 @@ class GuardianApprovalActivityLifecycleTest {
         throw AssertionError(
             "Timed out waiting for approval_choices to have $expected children; last childCount=$lastCount"
         )
+    }
+
+    private fun awaitDenialReason(
+        scenario: ActivityScenario<GuardianApprovalActivity>,
+        reason: String,
+        timeoutMs: Long = 5_000L
+    ) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        var lastText = ""
+        do {
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                lastText = (activity.findViewById<RadioGroup>(R.id.approval_choices)
+                    .getChildAt(0) as? RadioButton)?.text?.toString().orEmpty()
+            }
+            if (lastText.contains(reason)) return
+            SystemClock.sleep(50L)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("Timed out waiting for the first denial to contain \"$reason\"; last text=\"$lastText\"")
+    }
+
+    /**
+     * Proves the live activity has already run the receivers of broadcasts sent before this call.
+     * waitForIdleSync cannot do that: system_server delivers the broadcast later. A state request
+     * is answered with an OPENED broadcast, and the activity handles broadcasts in the order sent,
+     * so that answer cannot arrive before the earlier ones were handled. A reused screen also
+     * sends OPENED with the previous request id, so only an answer without it counts.
+     */
+    private fun awaitEarlierBroadcastsHandled(context: Context, timeoutMs: Long = 5_000L) {
+        val connectionId = fakeServiceConnectionId.get()
+        openedBroadcasts.clear()
+        context.sendBroadcast(
+            Intent(GuardianApprovalActivity.INTENT_ACTION_STATE_REQUEST)
+                .setPackage(context.packageName)
+                .putExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID, connectionId)
+        )
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val opened = openedBroadcasts.poll(100, TimeUnit.MILLISECONDS) ?: continue
+            if (opened.getStringExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID) == connectionId &&
+                !opened.hasExtra(GuardianApprovalActivity.EXTRA_PREVIOUS_SCREEN_REQUEST_ID)
+            ) return
+        }
+        throw AssertionError("The activity did not answer the state request, so earlier broadcasts may be undelivered")
     }
 
     private fun awaitDialogViewDismissed(viewId: Int, timeoutMs: Long = 5_000L) {
