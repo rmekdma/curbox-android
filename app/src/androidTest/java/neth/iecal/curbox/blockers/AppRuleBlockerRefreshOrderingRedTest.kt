@@ -113,8 +113,11 @@ class AppRuleBlockerRefreshOrderingRedTest {
         blocker.keyguardLockedProvider = { false }
         blocker.evaluationResultObserver = { evaluation -> visibleChecks += evaluation }
         val postedChecks = HeldVisibleChecks(blocker)
-        snapshotCoordinator.accept(initialSnapshot)
-        invokePrivate(blocker, "createDecisionWorker", 1L)
+        // The owner applies the first settings and creates the worker on main.
+        onMain {
+            snapshotCoordinator.accept(initialSnapshot)
+            invokePrivate(blocker, "createDecisionWorker", 1L)
+        }
         val releaseOldEvaluation = CompletableDeferred<Unit>()
 
         try {
@@ -233,7 +236,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
                     visibleChecks += evaluation
                 }
             }
-            invokePrivate(blocker, "checkCurrentlyVisibleApplications")
+            onMain { invokePrivate(blocker, "checkCurrentlyVisibleApplications") }
             assertTrue(
                 "old visible evaluation did not enter the deterministic interleaving",
                 awaitCondition { oldEvaluationStarted.isCompleted }
@@ -313,7 +316,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
             )
         } finally {
             releaseOldEvaluation.complete(Unit)
-            blocker.onDestroy()
+            onMain { blocker.onDestroy() }
         }
     }
 
@@ -372,7 +375,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 TARGET_PACKAGE in fixture.service.covers
             )
         } finally {
-            fixture.blocker.onDestroy()
+            onMain { fixture.blocker.onDestroy() }
         }
     }
 
@@ -430,13 +433,15 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
                 lifecycleGeneration = LifecycleGeneration(1L)
             )
-            val replacementSubmission = invokePrivateResult(
-                fixture.blocker,
-                "submitDecisionRequest",
-                replacementRequest,
-                1L,
-                "foreground decision"
-            ) as SubmissionResult
+            val replacementSubmission = onMain {
+                invokePrivateResult(
+                    fixture.blocker,
+                    "submitDecisionRequest",
+                    replacementRequest,
+                    1L,
+                    "foreground decision"
+                ) as SubmissionResult
+            }
             assertEquals(SubmissionResult.ACCEPTED, replacementSubmission)
             assertTrue(
                 "replacement did not retain revision 2",
@@ -455,31 +460,35 @@ class AppRuleBlockerRefreshOrderingRedTest {
             val staleRuntime = acceptedRuntime(fixture.blocker).runtime.copy(
                 snapshot = staleSnapshot.normalized()
             )
-            val staleWorkerSubmission = invokePrivateResult(
-                fixture.blocker,
-                "submitDecisionRequest",
-                foregroundRequest(
-                    sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
-                    lifecycleGeneration = LifecycleGeneration(1L),
-                    runtimePublication = RuntimePublication(
-                        runtimeRevision = revision1,
-                        candidateRuntime = staleRuntime
-                    )
-                ),
-                1L,
-                "delayed revision 1 worker handoff"
-            ) as SubmissionResult
+            val staleWorkerSubmission = onMain {
+                invokePrivateResult(
+                    fixture.blocker,
+                    "submitDecisionRequest",
+                    foregroundRequest(
+                        sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
+                        lifecycleGeneration = LifecycleGeneration(1L),
+                        runtimePublication = RuntimePublication(
+                            runtimeRevision = revision1,
+                            candidateRuntime = staleRuntime
+                        )
+                    ),
+                    1L,
+                    "delayed revision 1 worker handoff"
+                ) as SubmissionResult
+            }
             assertEquals(SubmissionResult.ACCEPTED, staleWorkerSubmission)
-            val freshWorkerSubmission = invokePrivateResult(
-                fixture.blocker,
-                "submitDecisionRequest",
-                foregroundRequest(
-                    sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
-                    lifecycleGeneration = LifecycleGeneration(1L)
-                ),
-                1L,
-                "post-stale foreground decision"
-            ) as SubmissionResult
+            val freshWorkerSubmission = onMain {
+                invokePrivateResult(
+                    fixture.blocker,
+                    "submitDecisionRequest",
+                    foregroundRequest(
+                        sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
+                        lifecycleGeneration = LifecycleGeneration(1L)
+                    ),
+                    1L,
+                    "post-stale foreground decision"
+                ) as SubmissionResult
+            }
             assertEquals(SubmissionResult.ACCEPTED, freshWorkerSubmission)
             assertTrue(
                 "the worker did not drain the delayed revision before the fresh request",
@@ -526,7 +535,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 )
             }
         } finally {
-            fixture.blocker.onDestroy()
+            onMain { fixture.blocker.onDestroy() }
         }
     }
 
@@ -659,7 +668,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 newerPublication?.join()
                 fixture.blocker.decisionWorkerRecoveryAfterCapture = null
                 fixture.blocker.runtimePublicationBeforeWorkerHandoff = null
-                fixture.blocker.onDestroy()
+                onMain { fixture.blocker.onDestroy() }
             }
         }
 
@@ -774,8 +783,11 @@ class AppRuleBlockerRefreshOrderingRedTest {
         blocker.keyguardLockedProvider = { false }
         blocker.evaluationResultObserver = { evaluation -> visibleChecks += evaluation }
         val postedChecks = HeldVisibleChecks(blocker)
-        snapshotCoordinator.accept(initialSnapshot)
-        invokePrivate(blocker, "createDecisionWorker", 1L)
+        // The owner applies the first settings and creates the worker on main.
+        onMain {
+            snapshotCoordinator.accept(initialSnapshot)
+            invokePrivate(blocker, "createDecisionWorker", 1L)
+        }
 
         return ProductionHandoffFixture(
             blocker = blocker,
