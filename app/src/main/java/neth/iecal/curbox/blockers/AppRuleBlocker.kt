@@ -610,10 +610,6 @@ class AppRuleBlocker(
 
     internal var wallClockMsProvider: () -> Long = { System.currentTimeMillis() }
     internal var elapsedRealtimeMsProvider: () -> Long = { SystemClock.elapsedRealtime() }
-    internal var recheckPostDelayed: ((Runnable, Long) -> Boolean)? = null
-    /** Failure recovery uses an independent post seam so a dead primary adapter can re-arm. */
-    internal var recheckRecoveryPostDelayed: ((Runnable, Long) -> Boolean)? = null
-    internal var recheckRemoveCallback: ((Runnable) -> Unit)? = null
     /** Temporary seam for deterministic wake-reconciliation contract tests. */
     internal var visibleApplicationCheckPostDelayed: ((Runnable, Long) -> Boolean)? = null
     /** Temporary seam for observing removal of virtual wake-reconciliation callbacks. */
@@ -649,12 +645,6 @@ class AppRuleBlocker(
     internal var usageResetBroadcastObserver: ((Intent) -> Unit)? = null
     /** Deterministic seam after the final completion recheck and before Context.sendBroadcast. */
     internal var usageResetBeforeFrameworkCallObserver: ((Intent) -> Unit)? = null
-    /** Deterministic seam immediately before scheduler Handler/alarm publication. */
-    internal var recheckBeforeFrameworkPostObserver: ((String) -> Unit)? = null
-    /** Deterministic seam immediately before AlarmManager publication. */
-    internal var alarmBeforeFrameworkCallObserver: ((String) -> Unit)? = null
-    /** Test-only recorder after AlarmManager publication returns. */
-    internal var alarmPublicationObserver: ((String) -> Unit)? = null
     /** Deterministic seam at worker-generated recheck-plan delivery. */
     internal var recheckPlanDeliveryObserver: ((RecheckPlanUpdate) -> Unit)? = null
     /** Passive seam immediately at DecisionOutcomeSink.publish entry before external effects. */
@@ -4582,50 +4572,6 @@ class AppRuleBlocker(
         }
     }
 
-    private fun observeForegroundOutcome(
-        packageName: String,
-        expectedRecheckGeneration: Long
-    ): ObservedForegroundOutcome? {
-        val capturedBoundary = captureLifecycleBoundary(expectedRecheckGeneration) ?: return null
-        val configuredEssentialPackages = readEssentialPackagesForEvaluation(
-            capturedBoundary.connectionGeneration
-        )
-        val facts = captureForegroundFacts(
-            event = null,
-            kind = ObservationKind.SYNTHETIC_RECHECK
-        )
-        val result = foregroundEvidenceModule.classify(
-            facts = facts,
-            policy = ForegroundEvidencePolicySnapshot(
-                essentialPackages = configuredEssentialPackages +
-                    setOf(servicePackageName, Constants.SYSTEM_UI_PACKAGE_NAME)
-            )
-        )
-        return ObservedForegroundOutcome(
-            outcome = result.outcomes.firstOrNull { it.packageName == packageName },
-            facts = facts,
-            capturedBoundary = capturedBoundary
-        )
-    }
-
-    private fun shouldUseRecentForegroundEvidence(
-        packageName: String,
-        facts: ForegroundFacts
-    ): Boolean {
-        if (facts.displayState != DisplayState.UNLOCKED) return false
-        val activeRoot = facts.activeRoot
-        if (activeRoot.readState == ForegroundReadState.AVAILABLE &&
-            !activeRoot.packageName.isNullOrBlank() &&
-            activeRoot.packageName != packageName
-        ) return false
-        val nowElapsedMs = observationElapsedRealtimeMs()
-        return synchronized(runtimeLock) {
-            if (currentForegroundPackage != packageName) return@synchronized false
-            val ageMs = nowElapsedMs - currentForegroundEvidenceAtElapsedMs
-            ageMs in 0L..ForegroundEvidenceModule.RECENT_EVENT_MAX_AGE_MS
-        }
-    }
-
     private fun readApplicationWindowSnapshot(): ApplicationWindowSnapshot {
         applicationWindowSnapshotProvider?.let { provider ->
             return try {
@@ -5121,18 +5067,6 @@ class AppRuleBlocker(
             } catch (error: Exception) {
                 logNonFatal(error)
             }
-        }
-    }
-
-    private fun removeHandlerCallback(runnable: Runnable) {
-        try {
-            recheckRemoveCallback?.let {
-                it(runnable)
-                return
-            }
-            handlerInstance?.removeCallbacks(runnable)
-        } catch (error: Throwable) {
-            logNonFatal(error)
         }
     }
 

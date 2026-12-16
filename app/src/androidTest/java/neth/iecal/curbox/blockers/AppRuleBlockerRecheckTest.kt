@@ -334,7 +334,8 @@ class AppRuleBlockerRecheckTest {
     fun staleEvaluationCannotRegisterBoundaryAfterScreenOffInvalidation() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         var screenInteractive = true
-        val blocker = AppRuleBlocker().apply {
+        val fakeScheduler = FakeWakeScheduler()
+        val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
             screenInteractiveProvider = { screenInteractive }
             keyguardLockedProvider = { false }
             activeWindowSnapshotProvider = {
@@ -349,15 +350,8 @@ class AppRuleBlockerRecheckTest {
             }
         }
         val repository = EmptySessionRepository()
-        val posts = mutableListOf<Long>()
-        val queued = ArrayDeque<Runnable>()
         val invalidated = AtomicBoolean(false)
         val callbackFinished = AtomicBoolean(false)
-        blocker.recheckPostDelayed = { runnable, delayMillis ->
-            posts += delayMillis
-            queued.addLast(runnable)
-            true
-        }
         blocker.evaluationResultObserver = {
             if (invalidated.compareAndSet(false, true)) {
                 screenInteractive = false
@@ -409,7 +403,7 @@ class AppRuleBlockerRecheckTest {
         assertEquals(
             "screen-off invalidation must discard an in-flight boundary plan",
             0,
-            posts.size
+            fakeScheduler.scheduledCount()
         )
         blocker.onDestroy()
     }
@@ -975,7 +969,6 @@ class AppRuleBlockerRecheckTest {
             evaluationResultObserver = { evaluation ->
                 evaluatedRuleIds += evaluation.evaluations.single().ruleId
             }
-            recheckPostDelayed = { _, _ -> true }
         }
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
