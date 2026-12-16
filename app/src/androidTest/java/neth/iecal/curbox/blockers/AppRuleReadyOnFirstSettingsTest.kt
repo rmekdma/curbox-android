@@ -519,6 +519,10 @@ class AppRuleReadyOnFirstSettingsTest {
             if (holding.compareAndSet(true, false)) held.add(task) else main.post(task)
         }
 
+        override fun postDelayed(task: Runnable, delayMs: Long): Boolean = main.postDelayed(task, delayMs)
+
+        override fun remove(task: Runnable) = main.remove(task)
+
         override fun isOwnerThread(): Boolean = main.isOwnerThread()
 
         override fun removeAll() = main.removeAll()

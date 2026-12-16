@@ -295,6 +295,8 @@ class AppRuleBlockerWakeSchedulerWiringTest {
     /** Holds owner tasks until the test runs them, in post order, on the test thread. */
     private class QueueOwnerPost : OwnerPost {
         private val tasks = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+        // Delayed tasks wait here and never run: these tests do not advance time.
+        private val delayed = java.util.concurrent.CopyOnWriteArrayList<Runnable>()
 
         fun awaitNext(): Runnable =
             checkNotNull(tasks.poll(2, java.util.concurrent.TimeUnit.SECONDS)) { "no owner task was posted" }
@@ -307,10 +309,18 @@ class AppRuleBlockerWakeSchedulerWiringTest {
             tasks.add(task)
         }
 
+        override fun postDelayed(task: Runnable, delayMs: Long): Boolean = delayed.add(task)
+
+        override fun remove(task: Runnable) {
+            tasks.remove(task)
+            delayed.remove(task)
+        }
+
         override fun isOwnerThread(): Boolean = true
 
         override fun removeAll() {
             tasks.clear()
+            delayed.clear()
         }
     }
 }

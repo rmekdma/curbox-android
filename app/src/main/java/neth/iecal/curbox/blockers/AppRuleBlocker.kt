@@ -283,15 +283,6 @@ class AppRuleBlocker(
     private val runtimeLock = Any()
     /** Serializes readiness, runtime capture, replacement, and installation as one handoff. */
     private val decisionWorkerLock = Any()
-    @Volatile private var handlerInstance: Handler? = null
-    private fun getHandler(): Handler {
-        var h = handlerInstance
-        if (h == null) {
-            h = Handler(Looper.getMainLooper())
-            handlerInstance = h
-        }
-        return h
-    }
 
     /**
      * Runs [block] on the main looper, the only thread that touches wake scheduling. The caller
@@ -720,14 +711,14 @@ class AppRuleBlocker(
                     { packageName -> overlayDenials.remove(packageName) }
                 ),
                 scheduleCheck = { delayMs ->
-                    getHandler().removeCallbacks(blockOverlayCheck)
-                    getHandler().postDelayed(blockOverlayCheck, delayMs)
+                    ownerPost.remove(blockOverlayCheck)
+                    ownerPost.postDelayed(blockOverlayCheck, delayMs)
                 },
                 onError = ::logNonFatal,
                 sendHome = { effects.pressHome() },
                 scheduleOpen = { delayMs ->
-                    getHandler().removeCallbacks(blockOverlayOpenDelay)
-                    getHandler().postDelayed(blockOverlayOpenDelay, delayMs)
+                    ownerPost.remove(blockOverlayOpenDelay)
+                    ownerPost.postDelayed(blockOverlayOpenDelay, delayMs)
                 },
                 openGuardianScreen = ::openGuardianScreenFromOverlay,
                 // Unknown state (null) allows the start, as before.
@@ -1257,10 +1248,10 @@ class AppRuleBlocker(
                 logNonFatal(error)
                 emptyMap()
             }
-            getHandler().post {
+            postToOwner("block overlay apply") {
                 try {
                     if (!isCurrentWorkerOutcome(outcome, workerInstanceToken)) {
-                        return@post
+                        return@postToOwner
                     }
                     // The outcome's own window view is from submit time. A newer observation may
                     // have moved the screen on while the worker evaluated, so a denial for an app
@@ -1317,8 +1308,8 @@ class AppRuleBlocker(
     private fun clearBlockOverlay() {
         overlayDenials.clear()
         try {
-            handlerInstance?.removeCallbacks(blockOverlayCheck)
-            handlerInstance?.removeCallbacks(blockOverlayOpenDelay)
+            ownerPost.remove(blockOverlayCheck)
+            ownerPost.remove(blockOverlayOpenDelay)
             blockOverlay?.clear()
         } catch (error: Throwable) {
             logNonFatal(error)
@@ -2046,7 +2037,6 @@ class AppRuleBlocker(
             } catch (error: Throwable) {
                 logNonFatal(error)
             }
-            handlerInstance?.removeCallbacksAndMessages(null)
             ownerPost.removeAll()
             synchronized(decisionWorkerLock) {
                 val worker = decisionWorker
@@ -2080,7 +2070,6 @@ class AppRuleBlocker(
             } catch (error: Throwable) {
                 logNonFatal(error)
             }
-            handlerInstance?.removeCallbacksAndMessages(null)
             ownerPost.removeAll()
         }
         val workerStartedAtElapsedMs = observationElapsedRealtimeMs()
@@ -3862,7 +3851,7 @@ class AppRuleBlocker(
         scheduleNextSettlementAlarm()
         // The worker's SCREEN_OFF outcome also clears the cover, but it is skipped when the
         // session write fails. A cover must never be left on a screen that wakes into keyguard.
-        getHandler().post { clearBlockOverlay() }
+        postToOwner("screen off cover clear") { clearBlockOverlay() }
         submitForegroundDecision(
             event = null,
             kind = ObservationKind.SCREEN_OFF,
@@ -4338,7 +4327,12 @@ class AppRuleBlocker(
             }
             val posted = try {
                 visibleApplicationCheckPostDelayed?.invoke(callback, retryDelay)
-                    ?: getHandler().postDelayed(callback, retryDelay)
+                    ?: ownerPost.postDelayed(
+                        ownerTask(callback::run) {
+                            logNonFatal(IllegalStateException("Owner task failed: visible application check", it))
+                        },
+                        retryDelay
+                    )
             } catch (error: CancellationException) {
                 finishExternalEffect(permit)
                 throw error
@@ -5179,6 +5173,16 @@ internal fun ownerTask(block: () -> Unit, onNonFatal: (Throwable) -> Unit): Runn
  */
 interface OwnerPost {
     fun post(task: Runnable)
+
+    /**
+     * Runs [task] on the owner thread after [delayMs]. Returns false when the task was not
+     * accepted, as `Handler.postDelayed` does; the caller retries or falls back on that.
+     */
+    fun postDelayed(task: Runnable, delayMs: Long): Boolean
+
+    /** Drops the posts of this [task] instance that have not run yet. Other tasks are kept. */
+    fun remove(task: Runnable)
+
     fun isOwnerThread(): Boolean
     fun removeAll()
 }
@@ -5188,12 +5192,20 @@ class MainHandlerOwnerPost : OwnerPost {
     private val handler = java.util.concurrent.atomic.AtomicReference<Handler?>(null)
 
     override fun post(task: Runnable) {
-        // Posts come from IO threads too. Keeping one handler lets removeAll reach every task.
-        val current = handler.get() ?: run {
-            handler.compareAndSet(null, Handler(Looper.getMainLooper()))
-            handler.get()!!
-        }
-        current.post(task)
+        mainHandler().post(task)
+    }
+
+    override fun postDelayed(task: Runnable, delayMs: Long): Boolean =
+        mainHandler().postDelayed(task, delayMs)
+
+    override fun remove(task: Runnable) {
+        handler.get()?.removeCallbacks(task)
+    }
+
+    // Posts come from IO threads too. Keeping one handler lets removeAll reach every task.
+    private fun mainHandler(): Handler = handler.get() ?: run {
+        handler.compareAndSet(null, Handler(Looper.getMainLooper()))
+        handler.get()!!
     }
 
     override fun isOwnerThread(): Boolean = Looper.myLooper() == Looper.getMainLooper()

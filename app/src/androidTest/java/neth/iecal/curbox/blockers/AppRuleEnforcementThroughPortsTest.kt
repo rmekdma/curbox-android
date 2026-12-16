@@ -29,6 +29,7 @@ import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -81,6 +82,117 @@ class AppRuleEnforcementThroughPortsTest {
 
             assertEquals(listOf(DENIED), fixture.windows.shown.toList())
             assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
+    /**
+     * Every wait of the blocker is a post on the owner port. With a port that holds delayed posts,
+     * the test moves time itself: a wait is not over one millisecond early and is over on time.
+     */
+    @Test
+    fun coverLiftOpenAndRecheckRunOnlyWhenTheirDelayHasPassed() {
+        val clock = VirtualTimeOwnerPost()
+        Fixture(clock = clock).use { fixture ->
+            // The look at the screen after ready is a post of its own. Its read has an unknown
+            // window slot, so it asks for one more look 250 ms later.
+            assertFalse("a look ran before its post", ObservationKind.RECONNECT in fixture.kinds)
+            clock.advance(0L)
+            awaitQuiescent(fixture.blocker)
+            assertTrue("the look never ran", ObservationKind.RECONNECT in fixture.kinds)
+            clock.awaitPending(250L)
+            val rechecksBefore = fixture.kinds.count { it == ObservationKind.SYNTHETIC_RECHECK }
+            clock.advance(249L)
+            awaitQuiescent(fixture.blocker)
+            assertEquals(
+                "the recheck ran 1 ms early",
+                rechecksBefore,
+                fixture.kinds.count { it == ObservationKind.SYNTHETIC_RECHECK }
+            )
+            clock.advance(1L)
+            awaitQuiescent(fixture.blocker)
+            assertTrue(
+                "the recheck never ran",
+                fixture.kinds.count { it == ObservationKind.SYNTHETIC_RECHECK } > rechecksBefore
+            )
+
+            // Home goes at once. The guardian screen starts only after the open delay.
+            fixture.bringToFront(DENIED)
+            fixture.awaitHome()
+            clock.awaitPending(300L)
+            assertTrue(fixture.effects.started.isEmpty())
+            clock.advance(299L)
+            assertTrue("the screen started 1 ms early", fixture.effects.started.isEmpty())
+            clock.advance(1L)
+            assertEquals(1, fixture.effects.started.size)
+
+            // The cover lifts only after the app has been missing for the whole grace.
+            assertTrue(fixture.windows.isCovered(DENIED))
+            fixture.bringToFront(ALLOWED)
+            awaitQuiescent(fixture.blocker)
+            clock.awaitPending(500L)
+            clock.advance(499L)
+            assertTrue("the cover lifted 1 ms early", fixture.windows.isCovered(DENIED))
+            clock.advance(1L)
+            assertFalse(fixture.windows.isCovered(DENIED))
+        }
+    }
+
+    /**
+     * Owner port with a virtual clock. Plain posts go to the main looper as in production.
+     * Delayed posts wait until [advance] reaches them, then run on the main looper in due order.
+     */
+    private class VirtualTimeOwnerPost : OwnerPost {
+        private class Held(val dueMs: Long, val order: Long, val task: Runnable)
+
+        private val main = MainHandlerOwnerPost()
+        private val held = ArrayList<Held>()
+        private var order = 0L
+
+        @Volatile
+        var nowMs = 0L
+            private set
+
+        override fun post(task: Runnable) = main.post(task)
+
+        override fun postDelayed(task: Runnable, delayMs: Long): Boolean = synchronized(held) {
+            held += Held(nowMs + delayMs, order++, task)
+            true
+        }
+
+        override fun remove(task: Runnable) {
+            synchronized(held) { held.removeAll { it.task === task } }
+            main.remove(task)
+        }
+
+        override fun isOwnerThread(): Boolean = main.isOwnerThread()
+
+        override fun removeAll() {
+            synchronized(held) { held.clear() }
+            main.removeAll()
+        }
+
+        fun advance(ms: Long) {
+            val target = nowMs + ms
+            while (true) {
+                val next = synchronized(held) {
+                    held.filter { it.dueMs <= target }
+                        .minWithOrNull(compareBy<Held>({ it.dueMs }, { it.order }))
+                        ?.also { held.remove(it) }
+                } ?: break
+                nowMs = maxOf(nowMs, next.dueMs)
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(next.task)
+            }
+            nowMs = target
+        }
+
+        /** Waits until a post is held that is [delayMs] from now, because the owner posts it asynchronously. */
+        fun awaitPending(delayMs: Long) {
+            val deadline = SystemClock.elapsedRealtime() + 10_000L
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (synchronized(held) { held.any { it.dueMs - nowMs == delayMs } }) return
+                SystemClock.sleep(10L)
+            }
+            error("no post was held for $delayMs ms: ${synchronized(held) { held.map { it.dueMs - nowMs } }}")
         }
     }
 
@@ -138,7 +250,13 @@ class AppRuleEnforcementThroughPortsTest {
     }
 
     /** With [fakeSettings] the blocker reads no DataStore and the rule is not written to it. */
-    private class Fixture(private val fakeSettings: AppRuleSettingsInput? = null) : AutoCloseable {
+    private class Fixture(
+        private val fakeSettings: AppRuleSettingsInput? = null,
+        clock: VirtualTimeOwnerPost? = null
+    ) : AutoCloseable {
+        /** With a clock, the first look at the screen reads one unknown window slot, so it is rechecked. */
+        private val firstLookIsUnsure = clock != null
+
         private val instrumentation = InstrumentationRegistry.getInstrumentation()
         private val service = RecordingService().also {
             it.attach(instrumentation.targetContext)
@@ -148,8 +266,9 @@ class AppRuleEnforcementThroughPortsTest {
             service.dataStoreManager.settings.first().appRuleSnapshot
         }
 
-        @Volatile private var front: String? = null
+        @Volatile private var front: String? = if (clock != null) ALLOWED else null
         val askedAbout = CopyOnWriteArrayList<String>()
+        val kinds = CopyOnWriteArrayList<ObservationKind>()
         val windows = RecordingBlockOverlayWindows()
         val effects = RecordingEffects()
         val blocker: AppRuleBlocker
@@ -165,9 +284,17 @@ class AppRuleEnforcementThroughPortsTest {
             val now = System.currentTimeMillis()
             val source = DeterministicForegroundObservationSource { trigger ->
                 trigger.eventPackage?.let(askedAbout::add)
-                facts(trigger.requestedAtWallMs, trigger.requestedAtElapsedMs, trigger.kind, front)
+                kinds += trigger.kind
+                facts(
+                    trigger.requestedAtWallMs,
+                    trigger.requestedAtElapsedMs,
+                    trigger.kind,
+                    front,
+                    unknownSlots = if (firstLookIsUnsure && trigger.kind == ObservationKind.RECONNECT) 1 else 0
+                )
             }
             blocker = AppRuleBlocker(
+                ownerPost = clock ?: MainHandlerOwnerPost(),
                 depsFactory = { host, context ->
                     DefaultAppRuleDepsFactory.create(host, context).copy(
                         settingsInput = fakeSettings ?: DataStoreAppRuleSettingsInput(host.dataStoreManager),
@@ -183,6 +310,12 @@ class AppRuleEnforcementThroughPortsTest {
                     )
                 }
             )
+            if (clock != null) {
+                // The cover lifts by elapsed time, so that clock moves with the virtual one.
+                blocker.elapsedRealtimeMsProvider = { SystemClock.elapsedRealtime() + clock.nowMs }
+                blocker.screenInteractiveProvider = { true }
+                blocker.keyguardLockedProvider = { false }
+            }
             instrumentation.runOnMainSync { blocker.setup(service) }
             awaitReady(blocker)
         }
@@ -243,7 +376,13 @@ class AppRuleEnforcementThroughPortsTest {
             )
         )
 
-        fun facts(wallMs: Long, elapsedMs: Long, kind: ObservationKind, front: String?): ForegroundFacts {
+        fun facts(
+            wallMs: Long,
+            elapsedMs: Long,
+            kind: ObservationKind,
+            front: String?,
+            unknownSlots: Int = 0
+        ): ForegroundFacts {
             val eventPackage = front.takeIf { kind == ObservationKind.REAL_EVENT }
             val readState = if (front == null) ForegroundReadState.EMPTY else ForegroundReadState.AVAILABLE
             return ForegroundFacts(
@@ -258,6 +397,7 @@ class AppRuleEnforcementThroughPortsTest {
                 activeRoot = ActiveRootFact(packageName = front, readState = readState),
                 applicationWindows = ApplicationWindowsFact(
                     packages = setOfNotNull(front),
+                    unknownSlotCount = unknownSlots,
                     readState = readState
                 ),
                 displayState = DisplayState.UNLOCKED
