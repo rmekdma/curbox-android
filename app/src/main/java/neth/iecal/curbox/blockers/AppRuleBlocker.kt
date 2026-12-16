@@ -322,7 +322,7 @@ class AppRuleBlocker(
         }
     }
 
-    /** Main thread only. Created in [setup] and cleared in [destroyInternal]. */
+    /** Main thread only. Created in [setup] and cleared in [onDestroy]. */
     private var blockOverlay: BlockOverlayCoordinator? = null
     /**
      * Presence evidence of the newest observation submitted. Main thread only: every submit runs
