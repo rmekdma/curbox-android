@@ -23,45 +23,40 @@ import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
 import neth.iecal.curbox.domain.apprules.BlockOverlayWindows
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.GuardianApprovalCoordinator
-import neth.iecal.curbox.domain.apprules.LifecycleGeneration
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.DataStoreManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 internal const val GUARDIAN_WORKER_TARGET_PACKAGE = "com.example.reader"
 
 internal const val GUARDIAN_WORKER_TEST_TIMEOUT_MS = 10_000L
 
-internal fun assertConfirmation(
-    fixture: ConfirmationHostFixture,
-    checkId: String,
-    phase: GuardianApprovalCoordinator.ConfirmationPhase
-) {
-    val owner = checkNotNull(
-        (getField(fixture.blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-            .currentOwner()
+private const val RECEIVED_AT_ELAPSED_MS_EXTRA = "test_received_at_elapsed_ms"
+
+/** When the recording service received this broadcast, in `SystemClock.elapsedRealtime()` ms. */
+internal fun Intent.receivedAtElapsedMs(): Long = getLongExtra(RECEIVED_AT_ELAPSED_MS_EXTRA, -1L)
+
+/**
+ * A timeout result must come a full 10 seconds after the confirmation it times out was accepted.
+ * [acceptedAtElapsedMs] is read just before the accepting call, so it is never later than the
+ * real acceptance. The 1 second slack absorbs clock granularity and keeps the check far from the
+ * several seconds an inherited, earlier deadline would be off by.
+ */
+internal fun assertArrivedAfterFullTimeout(result: Intent, acceptedAtElapsedMs: Long) {
+    val earliestMs = acceptedAtElapsedMs + 10_000L - 1_000L
+    val receivedAtMs = result.receivedAtElapsedMs()
+    assertTrue(
+        "the timeout arrived ${earliestMs - receivedAtMs} ms before its own 10 second deadline",
+        receivedAtMs >= earliestMs
     )
-    val confirmation = checkNotNull(owner.confirmation)
-    assertEquals(fixture.screenRequestId, owner.screenRequestId)
-    assertEquals(fixture.targetPackage, owner.packageName)
-    assertEquals(
-        LifecycleGeneration(
-            (getField(fixture.blocker, "lifecycleGeneration") as AtomicLong).get().coerceAtLeast(1L)
-        ),
-        owner.lifecycleGeneration
-    )
-    assertEquals(fixture.operationId, confirmation.operationId)
-    assertEquals(fixture.receipt, confirmation.receipt)
-    assertEquals(checkId, confirmation.checkId)
-    assertEquals(phase, confirmation.phase)
 }
 
 internal fun assertTimeoutIdentity(
@@ -436,6 +431,7 @@ internal class RecordingService : BaseBlockingService() {
 
     override fun sendBroadcast(intent: Intent) {
         val recorded = Intent(intent)
+            .putExtra(RECEIVED_AT_ELAPSED_MS_EXTRA, android.os.SystemClock.elapsedRealtime())
         sentBroadcasts += recorded
         broadcastExpectations.forEach { expectation ->
             expectation.record(recorded)

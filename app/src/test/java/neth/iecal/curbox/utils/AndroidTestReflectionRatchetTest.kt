@@ -24,14 +24,14 @@ class AndroidTestReflectionRatchetTest {
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerCallbackFlushOrderingRedTest.kt" to 17,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerCoherentOutcomeTest.kt" to 11,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerDestroyFaultRedTest.kt" to 60,
-        "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerGuardianWorkerIntegrationTest.kt" to 10,
+        "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerGuardianWorkerIntegrationTest.kt" to 8,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerLongBoundaryRedTest.kt" to 14,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerOwnerTestSupport.kt" to 4,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerRecheckTest.kt" to 352,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerRefreshOrderingRedTest.kt" to 54,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerRestRuleTest.kt" to 11,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerVirtualDozeWakeRedTest.kt" to 11,
-        "src/androidTest/java/neth/iecal/curbox/blockers/GuardianWorkerInstrumentationTestSupport.kt" to 19,
+        "src/androidTest/java/neth/iecal/curbox/blockers/GuardianWorkerInstrumentationTestSupport.kt" to 17,
         "src/androidTest/java/neth/iecal/curbox/ui/activity/GuardianApprovalActivityLifecycleTest.kt" to 9,
     )
 

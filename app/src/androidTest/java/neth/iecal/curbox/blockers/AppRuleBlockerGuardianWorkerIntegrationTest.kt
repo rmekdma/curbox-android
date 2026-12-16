@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.gson.Gson
 import kotlinx.coroutines.flow.first
@@ -1125,6 +1126,10 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
         val releaseTimeoutA = CountDownLatch(1)
         val timeoutBReachedBeforeLock = CountDownLatch(1)
         val handledByCheck = ConcurrentHashMap<String, CountDownLatch>()
+        val bOutcomeAtSink = CountDownLatch(1)
+        val releaseBOutcomeAtSink = CountDownLatch(1)
+        val bOutcomeSinkTimedOut = AtomicBoolean(false)
+        val originalOutcomeSinkObserver = fixture.blocker.decisionOutcomeSinkObserver
         val timeoutObserver: (GuardianApprovalCoordinator.CheckIdentity) -> Unit = { identity ->
             when (identity.checkId) {
                 checkA -> {
@@ -1154,6 +1159,19 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
         fixture.use {
             try {
                 setField(fixture.blocker, "guardianTimeoutPostDelayObserverForTest", timeoutObserver)
+                // B's evaluation is held at the real outcome sink until gate B is armed. Without
+                // this hold B can pass the gate point before the test arms its gate.
+                fixture.blocker.decisionOutcomeSinkObserver = { outcome ->
+                    originalOutcomeSinkObserver?.invoke(outcome)
+                    if (outcome is DecisionOutcome.GuardianApprovalEvaluationReady &&
+                        outcome.request.checkId == checkB
+                    ) {
+                        bOutcomeAtSink.countDown()
+                        if (!releaseBOutcomeAtSink.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                            bOutcomeSinkTimedOut.set(true)
+                        }
+                    }
+                }
                 setField(
                     fixture.blocker,
                     "guardianOutcomeHandlerFinishedObserverForTest",
@@ -1175,44 +1193,34 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 val outcomeA = fixture.awaitWorkerOutcome(checkA)
                 assertTrue("A must remain gated before its timeout", outcomeA.evaluation?.isAllowed == true)
 
-                val gateBId = run {
-                    assertTrue(
-                        "A's production delay did not reach the pre-lock boundary",
-                        timeoutAReachedBeforeLock.await(30_000L, TimeUnit.MILLISECONDS)
-                    )
-                    assertConfirmation(
-                        fixture,
-                        checkA,
-                        GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-                    )
+                assertTrue(
+                    "A's production delay did not reach the pre-lock boundary",
+                    timeoutAReachedBeforeLock.await(30_000L, TimeUnit.MILLISECONDS)
+                )
+                fixture.receiveCheckSynchronously(
+                    action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
+                    checkId = checkB
+                )
+                // Taken before the call, so it is never later than the moment B's deadline starts.
+                val recoveryRequestedAtMs = SystemClock.elapsedRealtime()
+                fixture.receiveCheckSynchronously(
+                    action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER,
+                    checkId = checkB
+                )
+                assertTrue(
+                    "B's worker did not reach the outcome sink",
+                    bOutcomeAtSink.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                )
 
-                    fixture.receiveCheckSynchronously(
-                        action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
-                        checkId = checkB
-                    )
-                    assertConfirmation(
-                        fixture,
-                        checkA,
-                        GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-                    )
-
-                    fixture.receiveCheckSynchronously(
-                        action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER,
-                        checkId = checkB
-                    )
-                    assertConfirmation(
-                        fixture,
-                        checkB,
-                        GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-                    )
-
-                    fixture.releaseOutcomeGate(fixture.gateId)
-                    val acceptedGateId = fixture.armOutcomeGateWhenAvailable("guardian-host-gate-b")
-                    val replacementTimer = getField(fixture.blocker, "guardianConfirmationTimeoutJob")
-                        as kotlinx.coroutines.Job
-                    assertTrue("B's replacement timeout job must still be active", replacementTimer.isActive)
-                    acceptedGateId
-                }
+                fixture.releaseOutcomeGate(fixture.gateId)
+                assertTrue(
+                    "A's stale handler did not finish after its gate was released",
+                    handledByCheck.computeIfAbsent(checkA) { CountDownLatch(1) }
+                        .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                )
+                val gateBId = fixture.armOutcomeGateWhenAvailable("guardian-host-gate-b")
+                releaseBOutcomeAtSink.countDown()
+                assertFalse("B outcome sink synchronization must release promptly", bOutcomeSinkTimedOut.get())
                 // B is current and has its own deadline. Now A's late timeout may proceed, and it
                 // must find that it no longer owns the confirmation.
                 releaseTimeoutA.countDown()
@@ -1220,26 +1228,17 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 val reachedB = gateBReached.awaitBroadcast("B worker gate reach")
                 assertTrue(reachedB.getBooleanExtra("guardian_test_gate_accepted", false))
                 assertEquals(checkB, reachedB.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID))
-                assertTrue(
-                    "A's stale handler did not finish after its gate was released",
-                    handledByCheck.computeIfAbsent(checkA) { CountDownLatch(1) }
-                        .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                )
                 val outcomeB = fixture.awaitWorkerOutcome(checkB)
                 assertEquals(fixture.targetPackage, outcomeB.request.packageName)
                 assertEquals(fixture.operationId, outcomeB.request.operationId)
                 assertTrue(outcomeB.evaluation?.isAllowed == true)
-                assertConfirmation(
-                    fixture,
-                    checkB,
-                    GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-                )
 
                 val timeoutResult = timeoutBResult.awaitBroadcast(
                     "B timeout at its own deadline",
                     timeoutMs = 25_000L
                 )
                 assertTimeoutIdentity(fixture, timeoutResult, checkB)
+                assertArrivedAfterFullTimeout(timeoutResult, recoveryRequestedAtMs)
                 assertTrue(
                     "B's timeout delay did not reach its pre-lock signal",
                     timeoutBReachedBeforeLock.await(5_000L, TimeUnit.MILLISECONDS)
@@ -1250,11 +1249,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                     handledByCheck.computeIfAbsent(checkB) { CountDownLatch(1) }
                         .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 )
-                assertConfirmation(
-                    fixture,
-                    checkB,
-                    GuardianApprovalCoordinator.ConfirmationPhase.TIMED_OUT
-                )
                 awaitQuiescent(fixture.blocker)
                 assertEquals(
                     listOf(checkB to GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT),
@@ -1264,6 +1258,8 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 )
             } finally {
                 releaseTimeoutA.countDown()
+                releaseBOutcomeAtSink.countDown()
+                fixture.blocker.decisionOutcomeSinkObserver = originalOutcomeSinkObserver
                 setField(fixture.blocker, "guardianTimeoutPostDelayObserverForTest", null)
                 setField(fixture.blocker, "guardianOutcomeHandlerFinishedObserverForTest", null)
             }
@@ -1367,24 +1363,13 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                     timeoutAResult.awaitBroadcast("A timeout send entered"),
                     checkA
                 )
-                assertConfirmation(
-                    fixture,
-                    checkA,
-                    GuardianApprovalCoordinator.ConfirmationPhase.TIMED_OUT
-                )
 
+                // Taken before the call, so it is never later than the moment B's deadline starts.
+                val retryRequestedAtMs = SystemClock.elapsedRealtime()
                 fixture.receiveCheckSynchronously(
                     action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
                     checkId = checkB
                 )
-                assertConfirmation(
-                    fixture,
-                    checkB,
-                    GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-                )
-                val replacementTimer = getField(fixture.blocker, "guardianConfirmationTimeoutJob")
-                    as kotlinx.coroutines.Job
-                assertTrue("B's retry timeout job must be active", replacementTimer.isActive)
 
                 // A and B use the single-slot production gate. Hold B at the real outcome sink after
                 // A's gate is released, then install B's gate before allowing handler dispatch.
@@ -1403,11 +1388,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                     fixture.awaitWorkerOutcome(checkB).status
                 )
                 assertTrue(fixture.awaitWorkerOutcome(checkB).evaluation?.isAllowed == true)
-                assertConfirmation(
-                    fixture,
-                    checkB,
-                    GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-                )
 
                 val gateBId = fixture.armOutcomeGateWhenAvailable("guardian-host-gate-after-timeout")
                 releaseBOutcomeAtSink.countDown()
@@ -1428,11 +1408,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                         GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT
                 }
                 assertTimeoutIdentity(fixture, lateTimeoutA, checkA)
-                assertConfirmation(
-                    fixture,
-                    checkB,
-                    GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-                )
 
                 assertEquals(fixture.operationId, fixture.awaitWorkerOutcome(checkB).request.operationId)
                 val timeoutResult = timeoutBResult.awaitBroadcast(
@@ -1440,16 +1415,12 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                     timeoutMs = 25_000L
                 )
                 assertTimeoutIdentity(fixture, timeoutResult, checkB)
+                assertArrivedAfterFullTimeout(timeoutResult, retryRequestedAtMs)
                 fixture.releaseOutcomeGate(gateBId)
                 assertTrue(
                     "B's held worker result did not finish behind stale fencing",
                     handledByCheck.computeIfAbsent(checkB) { CountDownLatch(1) }
                         .await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                )
-                assertConfirmation(
-                    fixture,
-                    checkB,
-                    GuardianApprovalCoordinator.ConfirmationPhase.TIMED_OUT
                 )
                 awaitQuiescent(fixture.blocker)
                 assertEquals(
