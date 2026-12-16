@@ -357,8 +357,7 @@ class FinalOwnerFindingsReproTest {
      * both measured device runs.
      *
      * The check must not start another publication. Each one posts a check again, so that would
-     * never end. The count is compared after the sequence settled, not to a fixed number, because
-     * setup may still deliver the first settings value a second time.
+     * never end. The count is compared after the sequence settled, not to a fixed number.
      *
      * The state is the fixture's: on a device the guardian screen closes its owner in onStop, so
      * with a single window no approval check runs while A is in front.
@@ -515,7 +514,6 @@ class FinalOwnerFindingsReproTest {
 
     private class ChangingSettings(initial: Settings) : AppRuleSettingsInput {
         private val current = MutableStateFlow(initial)
-        override suspend fun readInitial(): Settings = current.value
         override suspend fun readCurrent(): Settings = current.value
         override val updates: Flow<Settings> get() = current
 

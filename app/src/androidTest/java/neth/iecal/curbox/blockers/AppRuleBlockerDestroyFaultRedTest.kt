@@ -88,10 +88,10 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "could not install the deterministic deny snapshot"
             }
         }
-        // The real store delivers its first value twice, through the initial read and the change
-        // flow, and its own writes during setup (override compaction, settlement) add more. Each
-        // delivery refreshes the live notification and cancels the one this test holds in
-        // flight. Deliver the stored settings once per connection instead.
+        // The real store delivers its first value once, but its own writes during setup
+        // (settlement) add more. Each delivery refreshes the live notification and cancels
+        // the one this test holds in flight. Deliver the stored settings once per connection
+        // instead.
         val storedSettings = StoredSettingsInput(
             runBlocking { service.dataStoreManager.settings.first() }
         )

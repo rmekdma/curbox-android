@@ -805,7 +805,8 @@ internal fun setField(target: Any, name: String, value: Any?) {
 
 /**
  * A settings store a test controls. [readCurrent] returns [settings] as they are now, so a test
- * that changes [settings] changes what the blocker's checks see as stored. [reads] counts the
+ * that changes [settings] changes what the blocker's checks see as stored. [updates] delivers
+ * the settings once, so a real setup becomes ready. [reads] counts the
  * reads, so a test can wait for a check to look at the store before it asserts that nothing was
  * sent.
  */
@@ -814,11 +815,11 @@ internal class StoredSettingsInput(settings: Settings) : AppRuleSettingsInput {
     private val readCount = java.util.concurrent.atomic.AtomicInteger()
     val reads: Int get() = readCount.get()
 
-    override suspend fun readInitial(): Settings = settings
-
     override suspend fun readCurrent(): Settings = settings.also { readCount.incrementAndGet() }
 
-    override val updates: kotlinx.coroutines.flow.Flow<Settings> = kotlinx.coroutines.flow.emptyFlow()
+    // The first value makes a blocker with a real setup ready. Nothing changes after it.
+    override val updates: kotlinx.coroutines.flow.Flow<Settings> =
+        kotlinx.coroutines.flow.flow { emit(settings) }
 }
 
 /**

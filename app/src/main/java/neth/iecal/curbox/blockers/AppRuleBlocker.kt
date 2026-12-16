@@ -693,7 +693,8 @@ class AppRuleBlocker(
      * becomes ready on the main looper when its first settings arrive, and until then every
      * input is dropped. [onReady] runs once in that same main looper task, after [isReady] turns
      * true and before the current screen is checked. It never runs for a connection that ended
-     * first. If the first settings cannot be read, the connection stays not ready.
+     * first. While the first settings cannot be read, the connection stays not ready and the
+     * read is retried.
      *
      * A blocker serves one connection. Call [setup] once per instance, and never after
      * [onDestroy]. A rejected call does nothing but log: it neither touches the running
@@ -781,8 +782,7 @@ class AppRuleBlocker(
                     // the same order the mutex admitted them.
                     refreshMutex.withLock {
                         postToOwner("settings refresh") {
-                            // The first settings may be this change instead of the initial
-                            // read. Newer than the initial value, so it is the one applied.
+                            // The first value of the collector makes the connection ready.
                             if (applyFirstSettings(connectionGeneration, settings, onReady)) {
                                 return@postToOwner
                             }
@@ -801,21 +801,6 @@ class AppRuleBlocker(
                 logNonFatal(error)
             }
         }
-        scope.launch {
-            try {
-                val initialSettings = settingsInput.readInitial()
-                postToOwner("initial settings") {
-                    // Dropped when a change already made this connection ready, or when the
-                    // connection ended while the read was running.
-                    applyFirstSettings(connectionGeneration, initialSettings, onReady)
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                // Not ready. The change flow may still deliver the first settings.
-                logNonFatal(error)
-            }
-        }
     }
 
     /** True while [connectionGeneration] is the live connection and can still take settings. */
@@ -827,8 +812,8 @@ class AppRuleBlocker(
      * Main thread. Returns false when this connection is not waiting for settings: it is already
      * ready, or it ended. Otherwise [settings] is consumed and the result is true, including
      * when applying them failed and the connection keeps waiting.
-     * The generation is checked here, in the same task that makes the transition, so a read
-     * that finishes after [onDestroy] changes nothing.
+     * The generation is checked here, in the same task that makes the transition, so a first
+     * value that is posted before [onDestroy] and runs after it changes nothing.
      */
     private fun applyFirstSettings(
         connectionGeneration: Long,
