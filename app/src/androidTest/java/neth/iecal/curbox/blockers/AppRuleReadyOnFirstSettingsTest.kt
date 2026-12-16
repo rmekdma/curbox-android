@@ -25,6 +25,7 @@ import neth.iecal.curbox.domain.apprules.DisplayState
 import neth.iecal.curbox.domain.apprules.FakeWakeScheduler
 import neth.iecal.curbox.domain.apprules.ForegroundFacts
 import neth.iecal.curbox.domain.apprules.ForegroundReadState
+import neth.iecal.curbox.domain.apprules.LiveRuleNotificationModel
 import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
@@ -226,6 +227,51 @@ class AppRuleReadyOnFirstSettingsTest {
 
             assertTrue(fixture.blocker.isReady)
             assertEquals(1, fixture.readyCount.get())
+        }
+    }
+
+    // The service's ready callback may destroy the blocker in the same main task that made it
+    // ready (AppBlockerService.onAppRuleBlockerReady when the usage handoff fails). What
+    // applyFirstSettings does after the callback must then do nothing.
+
+    @Test
+    fun destroyInsideTheReadyCallbackLeavesNoScreenCheckNotificationOrCover() {
+        Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup(onReady = { fixture.blocker.onDestroy() })
+
+            fixture.inputs[0].release()
+            fixture.awaitReadyCallback()
+            Thread.sleep(LATE_POST_MS) // a late effect would land within this time
+            awaitQuiescent(fixture.blocker)
+
+            assertFalse(fixture.blocker.isReady)
+            assertTrue("the destroyed blocker looked at the screen: ${fixture.kinds}", fixture.kinds.isEmpty())
+            assertTrue(fixture.windows.shown.isEmpty())
+            assertEquals(0, fixture.effects.homeCount.get())
+            assertTrue(
+                "the destroyed blocker published a notification: ${fixture.publications}",
+                fixture.publications.isEmpty()
+            )
+        }
+    }
+
+    @Test
+    fun aReadyCallbackThatDoesNotDestroyIsFollowedByTheScreenCheckNotificationAndCover() {
+        // Control for the test above: the same callback, without the destroy.
+        Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup(onReady = {})
+
+            fixture.inputs[0].release()
+            awaitReady(fixture.blocker)
+            fixture.awaitHome()
+            fixture.awaitPublication()
+            awaitQuiescent(fixture.blocker)
+
+            assertTrue(ObservationKind.RECONNECT in fixture.kinds)
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+            assertEquals(1, fixture.effects.homeCount.get())
         }
     }
 
@@ -585,6 +631,7 @@ class AppRuleReadyOnFirstSettingsTest {
         val effects = RecordingEffects()
         val readyCount = AtomicInteger()
         val schedulers = CopyOnWriteArrayList<FakeWakeScheduler>()
+        val publications = CopyOnWriteArrayList<LiveRuleNotificationModel>()
         val blocker: AppRuleBlocker
 
         init {
@@ -609,13 +656,21 @@ class AppRuleReadyOnFirstSettingsTest {
                     )
                 },
                 ownerPost = ownerPost
-            )
+            ).apply {
+                notificationPublicationObserver = { publications += it }
+            }
         }
 
-        /** Like the service: on main, and without waiting for the first settings. */
-        fun setup() {
+        /**
+         * Like the service: on main, and without waiting for the first settings. [onReady] runs
+         * on main after the ready count was raised, as the service's callback does.
+         */
+        fun setup(onReady: () -> Unit = {}) {
             instrumentation.runOnMainSync {
-                blocker.setup(service, onReady = { readyCount.incrementAndGet() })
+                blocker.setup(service, onReady = {
+                    readyCount.incrementAndGet()
+                    onReady()
+                })
             }
         }
 
@@ -645,6 +700,19 @@ class AppRuleReadyOnFirstSettingsTest {
                     AccessibilityFrameworkTestObjects.releaseEvent(event)
                 }
             }
+        }
+
+        /** The ready callback ran. A blocker the callback destroyed is never [AppRuleBlocker.isReady]. */
+        fun awaitReadyCallback() {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+            while (readyCount.get() == 0 && System.nanoTime() < deadline) Thread.sleep(10L)
+            assertTrue("the ready callback never ran", readyCount.get() > 0)
+        }
+
+        fun awaitPublication() {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+            while (publications.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10L)
+            assertTrue("no notification was published", publications.isNotEmpty())
         }
 
         fun awaitHome() {
