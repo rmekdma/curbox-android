@@ -509,8 +509,15 @@ class AppRuleBlockerRecheckTest {
         }
         scheduler.deliverWakesOnMain(blocker)
         installObservation(blocker, observation)
-        val repository = EmptySessionRepository()
         val useDayId = ConfigurableUseDayCalculator().idAt(now)
+        // The app stays in front from `now` until the virtual clock's current time, so the
+        // guardian time is spent as the clock moves.
+        val repository = ForegroundSinceRepository(
+            useDayId = useDayId,
+            packageName = PACKAGE,
+            startedAtMs = now,
+            nowMs = { scheduler.currentWallClockMs }
+        )
         val overrideState = AppRuleGuardianOverrides.grant(
             AppRuleOverrideState(useDayId),
             "target",
@@ -539,11 +546,12 @@ class AppRuleBlockerRecheckTest {
             now + grantedMillis,
             scheduler.getScheduled(PACKAGE)?.dueAtWallClockMs
         )
-        // A new rule denies everything, but no event tells the blocker about it. Only the
-        // scheduled recheck can show the cover.
-        coordinator.accept(snapshotWithGlobalDeny())
+        // No event arrives from here on. Only the scheduled recheck can show the cover.
         awaitQuiescent(blocker)
-        assertTrue("the denial must not show before the recheck is due", overlay.shown.isEmpty())
+        assertTrue(
+            "the app must stay open while guardian time remains (covers=${overlay.shown.size})",
+            overlay.shown.isEmpty()
+        )
 
         scheduler.advanceWhenQuiescent(blocker, grantedMillis)
 
@@ -3793,6 +3801,37 @@ class AppRuleBlockerRecheckTest {
         override suspend fun finishSession(id: Long, endedAtMs: Long) = Unit
         override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) = Unit
         override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> = sessions
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = sessionsForUseDay(useDayId).sinceGeneration(generationStartedAtMs)
+        override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
+    }
+
+    /**
+     * Reports one session of [packageName] that began at [startedAtMs] and ends at [nowMs], so
+     * usage grows as a virtual clock moves. Sessions the blocker starts are ignored, which keeps
+     * the usage from being counted twice.
+     */
+    private class ForegroundSinceRepository(
+        private val useDayId: String,
+        private val packageName: String,
+        private val startedAtMs: Long,
+        private val nowMs: () -> Long
+    ) : CurrentUseDaySessionRepository {
+        override suspend fun startSession(useDayId: String, packageName: String, startedAtMs: Long) = 1L
+        override suspend fun finishSession(id: Long, endedAtMs: Long) = Unit
+        override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) = Unit
+        override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> =
+            listOf(
+                ForegroundSession(
+                    useDayId = this.useDayId,
+                    packageName = packageName,
+                    startedAtMs = startedAtMs,
+                    endedAtMs = nowMs()
+                )
+            )
 
         override suspend fun sessionsForUseDay(
             useDayId: String,
