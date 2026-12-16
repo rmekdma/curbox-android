@@ -125,9 +125,10 @@ internal fun FakeWakeScheduler.fireDueWakesWhenQuiescent(
 /**
  * Sends the runtime a test installed by hand to the decision worker, with the next revision.
  * Production never publishes a runtime without applying settings, so it has no entry for this.
- * Call it from the test thread, with no settings flow running.
+ * Call it with no settings flow running. It runs its whole body on main, the way the owner
+ * publishes, so the caller may be the test thread.
  */
-internal fun publishInstalledRuntime(blocker: AppRuleBlocker, connectionGeneration: Long) {
+internal fun publishInstalledRuntime(blocker: AppRuleBlocker, connectionGeneration: Long) = onMain {
     val sequencer = getField(blocker, "sourceOrderSequencer")
         as neth.iecal.curbox.domain.apprules.ConnectionScopedSourceOrderSequencer
     val revision = (getField(blocker, "latestRuntimeRevision") as Number).toLong() + 1L
@@ -137,4 +138,5 @@ internal fun publishInstalledRuntime(blocker: AppRuleBlocker, connectionGenerati
     }
     submit.isAccessible = true
     submit.invoke(blocker, connectionGeneration, sequencer.nextSourceOrderIdentity().value, revision)
+    Unit
 }

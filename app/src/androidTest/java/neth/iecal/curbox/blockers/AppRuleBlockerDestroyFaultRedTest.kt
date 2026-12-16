@@ -190,9 +190,9 @@ class AppRuleBlockerDestroyFaultRedTest {
         val oldBlocker = createBlocker()
         var replacementOrNull: AppRuleBlocker? = null
         try {
-            oldBlocker.setup(service)
+            onMain { oldBlocker.setup(service) }
             awaitReady(oldBlocker)
-            oldBlocker.setupReceivers()
+            onMain { oldBlocker.setupReceivers() }
             installDeterministicRuntime(oldBlocker)
             check(oldNotificationEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "first real-host setup did not reach notification publication"
@@ -219,7 +219,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             val evaluationsAtDestroy = evaluationCount.get()
             val notificationsAtDestroy = publishedNotificationCount.get()
             val warningsAtDestroy = service.covers.size
-            oldBlocker.onDestroy()
+            destroyOnMain(oldBlocker)
             check(oldEvaluationCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "destroy did not complete the cancelled old evaluator callback"
             }
@@ -248,9 +248,9 @@ class AppRuleBlockerDestroyFaultRedTest {
             reconnectStarted.set(true)
             val replacement = createBlocker()
             replacementOrNull = replacement
-            replacement.setup(service)
+            onMain { replacement.setup(service) }
             awaitReady(replacement)
-            replacement.setupReceivers()
+            onMain { replacement.setupReceivers() }
             installDeterministicRuntime(replacement)
             check(reconnectNotificationPublished.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "new setup did not publish its notification"
@@ -273,7 +273,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             // The window read count is the assert that can catch a leak here. The warning count is
             // weaker: the old blocker has no overlay, so it only catches the stale delivery
             // triggering a warning on the replacement.
-            firstCallback.run()
+            onMain { firstCallback.run() }
             awaitQuiescent(oldBlocker)
             val staleWorkerDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
             while (newWorker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < staleWorkerDeadline) {
@@ -307,7 +307,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         } finally {
             oldEvaluationRelease.countDown()
             oldNotificationRelease.countDown()
-            oldBlocker.onDestroy()
+            destroyOnMain(oldBlocker)
             replacementOrNull?.onDestroy()
             runCatching {
                 runBlocking {
@@ -364,7 +364,24 @@ class AppRuleBlockerDestroyFaultRedTest {
             repository = repository,
             service = service,
             snapshot = snapshotWithSpentTargetAllowance(),
-            observer = { evaluation -> evaluations += evaluation }
+            observer = { evaluation -> evaluations += evaluation },
+            observationOf = { _ ->
+                scriptedObservation(
+                    active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
+                    windows = {
+                        if (blockWindowProvider.get()) {
+                            callbackEntered.countDown()
+                            callbackRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        }
+                        AppRuleBlocker.ApplicationWindowSnapshot(
+                            packages = setOf(TARGET_PACKAGE),
+                            hasApplicationWindow = true,
+                            hasUnknownApplicationWindow = false,
+                            applicationWindowCount = 1
+                        )
+                    }
+                ).source
+            }
         ).apply {
             notificationBeforeFrameworkCallObserver = { _ ->
                 notificationUpdateEntered.countDown()
@@ -382,19 +399,6 @@ class AppRuleBlockerDestroyFaultRedTest {
                 true
             }
             visibleApplicationCheckRemoveCallbacks = {}
-            activeWindowSnapshotProvider = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) }
-            applicationWindowSnapshotProvider = {
-                if (blockWindowProvider.get()) {
-                    callbackEntered.countDown()
-                    callbackRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                }
-                AppRuleBlocker.ApplicationWindowSnapshot(
-                    packages = setOf(TARGET_PACKAGE),
-                    hasApplicationWindow = true,
-                    hasUnknownApplicationWindow = false,
-                    applicationWindowCount = 1
-                )
-            }
         }
         setField(blocker, "sourceOrderSequencer",
             AtomicConnectionScopedSourceOrderSequencer(initialSourceOrder = 100L))
@@ -405,7 +409,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             runBlocking { refreshMutex.lock() }
             val childrenBeforeRefresh = parentJob.children.toSet()
             val refreshReceiver = getField(blocker, "refreshReceiver") as BroadcastReceiver
-            refreshReceiver.onReceive(service, Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES))
+            onMain { refreshReceiver.onReceive(service, Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)) }
             val refreshDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
             var refreshJob: Job? = null
             while (refreshJob == null && android.os.SystemClock.elapsedRealtime() < refreshDeadline) {
@@ -414,7 +418,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             val oldRefreshJob = checkNotNull(refreshJob) { "the old refresh was not submitted" }
 
-            blocker.updateLiveNotification(TARGET_PACKAGE)
+            onMain { blocker.updateLiveNotification(TARGET_PACKAGE) }
             check(repository.notificationReadStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "notification did not reach its deterministic read gate"
             }
@@ -433,7 +437,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             val oldWorker = getField(blocker, "decisionWorker") as SerializedDecisionWorker
             check(oldWorker.drainSnapshot().hasWork) { "the old decision was not in flight" }
             blockWindowProvider.set(true)
-            invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L)
+            onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) }
             val callback = checkNotNull(callbackThread.get()) {
                 "visible callback was not captured"
             }
@@ -447,7 +451,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
 
             val postCountBeforeDestroy = postedCallbacks.get()
-            val destroy = Thread { blocker.onDestroy() }
+            val destroy = Thread { onMain { blocker.onDestroy() } }
             destroy.start()
             destroy.join(WAIT_TIMEOUT_MS)
             check(!destroy.isAlive) { "destroy did not return within the test harness timeout" }
@@ -529,7 +533,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                     "latest reconnect generation did not publish its warning"
                 }
             } finally {
-                recoveryBlocker.onDestroy()
+                destroyOnMain(recoveryBlocker)
             }
         } finally {
             repository.releaseDecisionRead()
@@ -539,7 +543,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             if (refreshMutex.isLocked) refreshMutex.unlock()
             callbackThread.get()?.join(WAIT_TIMEOUT_MS)
             decisionThread.get()?.join(WAIT_TIMEOUT_MS)
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -579,7 +583,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             foregroundEvidenceRecordObserver = { recordedEvidence += it }
         }
         try {
-            invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L)
+            onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) }
             val callback = checkNotNull(postedCallbacks.singleOrNull()) {
                 "provider-backed handler callback was not posted"
             }
@@ -589,7 +593,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "provider read did not reach its deterministic barrier"
             }
 
-            blocker.onDestroy()
+            destroyOnMain(blocker)
             providerRelease.countDown()
             callbackThread.join(WAIT_TIMEOUT_MS)
             check(!callbackThread.isAlive) { "provider callback remained blocked after release" }
@@ -601,7 +605,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
         } finally {
             providerRelease.countDown()
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -624,14 +628,14 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             foregroundEvidenceRecordObserver = { recordedEvidence += it }
         }
-        val eventThread = Thread({ sendWindowEvent(blocker, TARGET_PACKAGE) }, "ticket15-event-read")
+        val eventThread = Thread({ sendWindowEventOffMain(blocker, TARGET_PACKAGE) }, "ticket15-event-read")
         try {
             eventThread.start()
             check(readCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "accessibility event read did not reach its deterministic barrier"
             }
 
-            blocker.onDestroy()
+            destroyOnMain(blocker)
             readRelease.countDown()
             eventThread.join(WAIT_TIMEOUT_MS)
             check(!eventThread.isAlive) { "accessibility event callback remained blocked" }
@@ -643,7 +647,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
         } finally {
             readRelease.countDown()
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -684,7 +688,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             notificationPublicationObserver = { publications += it }
         }
         try {
-            blocker.updateLiveNotification(TARGET_PACKAGE)
+            onMain { blocker.updateLiveNotification(TARGET_PACKAGE) }
             check(repository.notificationReadStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "notification did not reach its deterministic read gate"
             }
@@ -693,7 +697,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "notification did not reach its final framework-call barrier"
             }
 
-            blocker.onDestroy()
+            destroyOnMain(blocker)
             publicationRelease.countDown()
             check(awaitAtomicZero(getField(blocker, "inFlightCallbacks") as AtomicInteger)) {
                 "notification did not drain after destroy"
@@ -703,7 +707,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
         } finally {
             publicationRelease.countDown()
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -729,7 +733,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             notificationPublicationObserver = { publications += it }
         }
         try {
-            blocker.updateLiveNotification(TARGET_PACKAGE)
+            onMain { blocker.updateLiveNotification(TARGET_PACKAGE) }
             check(updateEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "notification did not reach the cancellable publication boundary"
             }
@@ -737,7 +741,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "cancelled notification worker did not finish"
             }
 
-            blocker.updateLiveNotification(TARGET_PACKAGE)
+            onMain { blocker.updateLiveNotification(TARGET_PACKAGE) }
             check(awaitNonEmpty(publications)) {
                 "identical notification model was not retried after cancellation"
             }
@@ -745,7 +749,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "notification dedup state did not roll back for the identical retry"
             }
         } finally {
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -782,7 +786,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "handler post did not reach its final framework-call barrier"
             }
 
-            blocker.onDestroy()
+            destroyOnMain(blocker)
             handlerRelease.countDown()
             postThread.join(WAIT_TIMEOUT_MS)
             check(!postThread.isAlive) { "handler post remained blocked after release" }
@@ -792,28 +796,98 @@ class AppRuleBlockerDestroyFaultRedTest {
         } finally {
             handlerRelease.countDown()
             postThread.join(WAIT_TIMEOUT_MS)
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
+    /**
+     * Main owns the blocker, so a destroy cannot land in the middle of a wake registration. What
+     * is left to check is the order: after destroy no registration stays active, and a wake that
+     * still arrives later changes nothing. The control delivers the same wake without destroy and
+     * must see its effect, so the no-effect result is not just a wake that never matches.
+     */
     @Test
     fun inFlightScheduledWakeIsCancelledOnDestroyAndLateDeliveryHasNoEffect() {
+        val control = lateScheduledWake(destroyBeforeDelivery = false)
+        check(control.visiblePosts > 0) { "the wake did not post a visible check without destroy" }
+
+        val destroyed = lateScheduledWake(destroyBeforeDelivery = true)
+        check(destroyed.registrationsAfterDestroy == 0) { "destroy left an active wake registration" }
+        check(destroyed.visiblePosts == 0) { "late wake posted a visible check" }
+        check(destroyed.evaluationDelta == 0) { "late wake produced an evaluation" }
+        check(destroyed.coverDelta == 0) { "late wake launched a warning" }
+    }
+
+    /** Order test, see [inFlightScheduledWakeIsCancelledOnDestroyAndLateDeliveryHasNoEffect]. */
+    @Test
+    fun rearmedWakeIsCancelledWhenDestroyRacesItsRegistration() {
+        val control = lateRearmedWake(destroyBeforeDelivery = false)
+        check(control.postAttempts > 3) { "the rearmed wake did not attempt a visible post without destroy" }
+
+        val destroyed = lateRearmedWake(destroyBeforeDelivery = true)
+        check(destroyed.registrationsAfterDestroy == 0) { "destroy left the rearmed wake registered" }
+        check(destroyed.postAttempts == 3) { "late rearmed wake attempted another visible post" }
+        check(destroyed.evaluationDelta == 0) { "late rearmed wake evaluated a rule" }
+        check(destroyed.coverDelta == 0) { "late rearmed wake requested a warning" }
+    }
+
+    /** Order test, see [inFlightScheduledWakeIsCancelledOnDestroyAndLateDeliveryHasNoEffect]. */
+    @Test
+    fun inFlightAlarmIsCancelledOnDestroyAndLateDeliveryHasNoEffect() {
+        val control = lateAlarm(destroyBeforeDelivery = false)
+        check(control.alarmActiveBeforeDelivery) { "the alarm was not published before the delivery" }
+        check(control.visiblePosts > 0) { "the alarm did not post a visible check without destroy" }
+
+        val destroyed = lateAlarm(destroyBeforeDelivery = true)
+        check(destroyed.alarmActiveBeforeDelivery) { "the alarm was not published before destroy" }
+        check(destroyed.cancelled > 0 && !destroyed.alarmActiveAfterDestroy) {
+            "destroy left the published alarm active"
+        }
+        check(destroyed.handlerCallbacksAfterDestroy == 0) { "destroy left an adapter handler callback" }
+        check(destroyed.receiverRegistrations > 0 && !destroyed.receiverRegisteredAfterDestroy) {
+            "destroy did not unregister the adapter receiver"
+        }
+        check(destroyed.visiblePosts == 0) { "late alarm posted a visible check" }
+        check(destroyed.evaluationDelta == 0) { "late alarm produced an evaluation" }
+        check(destroyed.coverDelta == 0) { "late alarm launched a warning" }
+    }
+
+    private class LateWakeOutcome(
+        val registrationsAfterDestroy: Int,
+        val visiblePosts: Int,
+        val postAttempts: Int,
+        val evaluationDelta: Int,
+        val coverDelta: Int
+    )
+
+    private class LateAlarmOutcome(
+        val alarmActiveBeforeDelivery: Boolean,
+        val alarmActiveAfterDestroy: Boolean,
+        val cancelled: Int,
+        val handlerCallbacksAfterDestroy: Int,
+        val receiverRegistrations: Int,
+        val receiverRegisteredAfterDestroy: Boolean,
+        val visiblePosts: Int,
+        val evaluationDelta: Int,
+        val coverDelta: Int
+    )
+
+    /** Registers the target wake, optionally destroys, then delivers that wake on main. */
+    private fun lateScheduledWake(destroyBeforeDelivery: Boolean): LateWakeOutcome {
         val repository = FaultRepository(FaultMode.HEALTHY)
         val service = recordingService()
-        val schedulerEntered = CountDownLatch(1)
-        val schedulerRelease = CountDownLatch(1)
+        val registered = CountDownLatch(1)
         val evaluations = CopyOnWriteArrayList<AppRulesEvaluation>()
         val scheduledToken = AtomicLong(-1L)
-        val lateVisiblePosts = AtomicInteger(0)
+        val visiblePosts = AtomicInteger(0)
         val delegate = FakeWakeScheduler()
         val scheduler = object : AppRuleWakeScheduler by delegate {
             override fun schedule(key: String, dueAtWallClockMs: Long, token: Long) {
+                delegate.schedule(key, dueAtWallClockMs, token)
                 if (key == TARGET_PACKAGE) {
                     scheduledToken.set(token)
-                    schedulerEntered.countDown()
-                    schedulerRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    registered.countDown()
                 }
-                delegate.schedule(key, dueAtWallClockMs, token)
             }
         }
         val blocker = configureBlocker(
@@ -823,69 +897,59 @@ class AppRuleBlockerDestroyFaultRedTest {
             observer = { evaluations += it }
         ).apply {
             wakeScheduler = scheduler
-            visibleApplicationCheckPostDelayed = { _, _ -> lateVisiblePosts.incrementAndGet(); true }
-        }
-        val destroyReturned = CountDownLatch(1)
-        val destroyThread = Thread {
-            try { blocker.onDestroy() } finally { destroyReturned.countDown() }
+            visibleApplicationCheckPostDelayed = { _, _ -> visiblePosts.incrementAndGet(); true }
         }
         try {
             sendWindowEvent(blocker, TARGET_PACKAGE)
-            check(schedulerEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            check(registered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "the target wake never entered scheduler registration"
             }
+            awaitQuiescent(blocker)
+            // Destroy clears the callback, so take it first, as a late scheduler delivery would.
             val staleWake = checkNotNull(scheduler.onWake) { "the scheduler callback was not installed" }
-            val worker = getField(blocker, "decisionWorker") as SerializedDecisionWorker
-            val evaluationsBeforeDestroy = evaluations.size
-            val warningsBeforeDestroy = service.covers.size
-            destroyThread.start()
-            val invalidationDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (getField(blocker, "destroyed") != true &&
-                android.os.SystemClock.elapsedRealtime() < invalidationDeadline
-            ) Thread.yield()
-            check(getField(blocker, "destroyed") == true) { "destroy did not invalidate the old generation" }
-            schedulerRelease.countDown()
-            check(destroyReturned.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) { "destroy did not return" }
-            val completionDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (worker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < completionDeadline) {
-                Thread.yield()
-            }
-            check(!worker.drainSnapshot().hasWork) { "the old scheduler worker did not complete" }
-            check(delegate.scheduledCount() == 0) { "destroy left an active wake registration" }
-            staleWake(TARGET_PACKAGE, scheduledToken.get())
-            check(lateVisiblePosts.get() == 0) { "late wake posted a visible check" }
-            check(evaluations.size == evaluationsBeforeDestroy) { "late wake produced an evaluation" }
-            check(service.covers.size == warningsBeforeDestroy) { "late wake launched a warning" }
+            val evaluationsBefore = evaluations.size
+            val coversBefore = service.covers.size
+            if (destroyBeforeDelivery) destroyOnMain(blocker)
+            val registrationsAfterDestroy = delegate.scheduledCount()
+            val postsBeforeDelivery = visiblePosts.get()
+            onMain { staleWake(TARGET_PACKAGE, scheduledToken.get()) }
+            awaitQuiescent(blocker)
+            return LateWakeOutcome(
+                registrationsAfterDestroy = registrationsAfterDestroy,
+                visiblePosts = visiblePosts.get() - postsBeforeDelivery,
+                postAttempts = visiblePosts.get(),
+                evaluationDelta = evaluations.size - evaluationsBefore,
+                coverDelta = service.covers.size - coversBefore
+            )
         } finally {
-            schedulerRelease.countDown()
-            destroyThread.join(WAIT_TIMEOUT_MS)
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
-    @Test
-    fun rearmedWakeIsCancelledWhenDestroyRacesItsRegistration() {
+    /**
+     * An early wake whose visible posts all fail rearms itself. Optionally destroys, then delivers
+     * the rearmed wake on main.
+     */
+    private fun lateRearmedWake(destroyBeforeDelivery: Boolean): LateWakeOutcome {
         val service = recordingService()
         val repository = FaultRepository(FaultMode.HEALTHY)
         val now = System.currentTimeMillis()
         val elapsed = android.os.SystemClock.elapsedRealtime()
         val delegate = FakeWakeScheduler(initialWallClockMs = now, initialElapsedRealtimeMs = elapsed)
         val schedules = AtomicInteger(0)
-        val rearmEntered = CountDownLatch(1)
-        val rearmRelease = CountDownLatch(1)
+        val rearmRegistered = CountDownLatch(1)
         val rearmDue = AtomicLong(-1L)
         val rearmToken = AtomicLong(-1L)
         val postAttempts = AtomicInteger(0)
         val evaluations = CopyOnWriteArrayList<AppRulesEvaluation>()
         val scheduler = object : AppRuleWakeScheduler by delegate {
             override fun schedule(key: String, dueAtWallClockMs: Long, token: Long) {
+                delegate.schedule(key, dueAtWallClockMs, token)
                 if (key == TARGET_PACKAGE && schedules.incrementAndGet() == 2) {
                     rearmDue.set(dueAtWallClockMs)
                     rearmToken.set(token)
-                    rearmEntered.countDown()
-                    rearmRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    rearmRegistered.countDown()
                 }
-                delegate.schedule(key, dueAtWallClockMs, token)
             }
         }
         val blocker = configureBlocker(
@@ -910,16 +974,6 @@ class AppRuleBlockerDestroyFaultRedTest {
             elapsedRealtimeMsProvider = { delegate.currentElapsedRealtimeMs }
             visibleApplicationCheckPostDelayed = { _, _ -> postAttempts.incrementAndGet(); false }
         }
-        val triggerFailure = AtomicReference<Throwable?>()
-        val triggered = AtomicBoolean(false)
-        val triggerThread = Thread {
-            try { triggered.set(delegate.triggerWake(TARGET_PACKAGE)) }
-            catch (error: Throwable) { triggerFailure.set(error) }
-        }
-        val destroyReturned = CountDownLatch(1)
-        val destroyThread = Thread {
-            try { blocker.onDestroy() } finally { destroyReturned.countDown() }
-        }
         try {
             sendWindowEvent(blocker, TARGET_PACKAGE)
             val initialDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
@@ -930,52 +984,38 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "the initial target wake was not registered"
             }.dueAtWallClockMs
             check(originalDue > now) { "the initial target wake must still be in the future" }
+            awaitQuiescent(blocker)
             val staleWake = checkNotNull(scheduler.onWake)
-            val evaluationsBeforeDestroy = evaluations.size
-            val warningsBeforeDestroy = service.covers.size
-            val worker = getField(blocker, "decisionWorker") as SerializedDecisionWorker
-            triggerThread.start()
-            check(rearmEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            val evaluationsBefore = evaluations.size
+            val coversBefore = service.covers.size
+            check(onMain { delegate.triggerWake(TARGET_PACKAGE) }) { "the original wake did not complete" }
+            check(rearmRegistered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "failed visible posts did not reach scheduler re-registration"
             }
             check(postAttempts.get() == 3 && rearmDue.get() == originalDue) {
                 "the early wake did not retain its deadline after three failed posts"
             }
-            destroyThread.start()
-            val invalidationDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (getField(blocker, "destroyed") != true &&
-                android.os.SystemClock.elapsedRealtime() < invalidationDeadline
-            ) Thread.yield()
-            check(getField(blocker, "destroyed") == true) { "destroy did not invalidate the old generation" }
-            rearmRelease.countDown()
-            triggerThread.join(WAIT_TIMEOUT_MS)
-            check(!triggerThread.isAlive && triggered.get()) { "the original wake did not complete" }
-            triggerFailure.get()?.let { throw it }
-            check(destroyReturned.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) { "destroy did not return" }
-            val completionDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (worker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < completionDeadline) {
-                Thread.yield()
-            }
-            check(!worker.drainSnapshot().hasWork) { "the old worker did not complete" }
-            check(delegate.scheduledCount() == 0) { "destroy left the rearmed wake registered" }
-            staleWake(TARGET_PACKAGE, rearmToken.get())
-            check(postAttempts.get() == 3) { "late rearmed wake attempted another visible post" }
-            check(evaluations.size == evaluationsBeforeDestroy) { "late rearmed wake evaluated a rule" }
-            check(service.covers.size == warningsBeforeDestroy) { "late rearmed wake requested a warning" }
+            if (destroyBeforeDelivery) destroyOnMain(blocker)
+            val registrationsAfterDestroy = delegate.scheduledCount()
+            onMain { staleWake(TARGET_PACKAGE, rearmToken.get()) }
+            awaitQuiescent(blocker)
+            return LateWakeOutcome(
+                registrationsAfterDestroy = registrationsAfterDestroy,
+                visiblePosts = 0,
+                postAttempts = postAttempts.get(),
+                evaluationDelta = evaluations.size - evaluationsBefore,
+                coverDelta = service.covers.size - coversBefore
+            )
         } finally {
-            rearmRelease.countDown()
-            triggerThread.join(WAIT_TIMEOUT_MS)
-            destroyThread.join(WAIT_TIMEOUT_MS)
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
-    @Test
-    fun inFlightAlarmIsCancelledOnDestroyAndLateDeliveryHasNoEffect() {
+    /** Publishes a real alarm through the adapter, optionally destroys, then delivers its intent. */
+    private fun lateAlarm(destroyBeforeDelivery: Boolean): LateAlarmOutcome {
         val service = recordingService()
         val repository = FaultRepository(FaultMode.HEALTHY)
-        val alarmEntered = CountDownLatch(1)
-        val alarmRelease = CountDownLatch(1)
+        val alarmPublished = CountDownLatch(1)
         val activeAlarm = AtomicBoolean(false)
         val cancelled = AtomicInteger(0)
         val scheduledToken = AtomicLong(-1L)
@@ -987,9 +1027,8 @@ class AppRuleBlockerDestroyFaultRedTest {
         val evaluations = CopyOnWriteArrayList<AppRulesEvaluation>()
         val publisher = object : AlarmPublisher {
             override fun setExactAndAllowWhileIdle(type: Int, triggerAtMillis: Long, operation: PendingIntent) {
-                alarmEntered.countDown()
-                alarmRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 activeAlarm.set(true)
+                alarmPublished.countDown()
             }
             override fun setAndAllowWhileIdle(type: Int, triggerAtMillis: Long, operation: PendingIntent) {
                 error("unexpected inexact alarm")
@@ -1027,49 +1066,42 @@ class AppRuleBlockerDestroyFaultRedTest {
             wakeScheduler = scheduler
             visibleApplicationCheckPostDelayed = { _, _ -> visiblePosts.incrementAndGet(); true }
         }
-        val destroyReturned = CountDownLatch(1)
-        val destroyThread = Thread {
-            try { blocker.onDestroy() } finally { destroyReturned.countDown() }
-        }
         try {
             sendWindowEvent(blocker, TARGET_PACKAGE)
-            check(alarmEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            check(alarmPublished.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "the target alarm did not reach the adapter publisher"
             }
-            val worker = getField(blocker, "decisionWorker") as SerializedDecisionWorker
-            val oldEvaluations = evaluations.size
-            val oldWarnings = service.covers.size
-            destroyThread.start()
-            val invalidationDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (getField(blocker, "destroyed") != true &&
-                android.os.SystemClock.elapsedRealtime() < invalidationDeadline
-            ) Thread.yield()
-            check(getField(blocker, "destroyed") == true) { "destroy did not invalidate the old generation" }
-            alarmRelease.countDown()
-            check(destroyReturned.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) { "destroy did not return" }
-            val completionDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (worker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < completionDeadline) {
-                Thread.yield()
+            awaitQuiescent(blocker)
+            val alarmActiveBeforeDelivery = activeAlarm.get()
+            val evaluationsBefore = evaluations.size
+            val coversBefore = service.covers.size
+            if (destroyBeforeDelivery) destroyOnMain(blocker)
+            val alarmActiveAfterDestroy = activeAlarm.get()
+            val cancelledAfterDestroy = cancelled.get()
+            val handlerCallbacksAfterDestroy = handlerCallbacks.size
+            val receiverRegisteredAfterDestroy = receiverRegistered.get()
+            onMain {
+                scheduler.receiver.onReceive(
+                    service,
+                    Intent(AndroidAppRuleWakeScheduler.ACTION_APP_RULE_WAKE)
+                        .putExtra(AndroidAppRuleWakeScheduler.EXTRA_KEY, TARGET_PACKAGE)
+                        .putExtra(AndroidAppRuleWakeScheduler.EXTRA_TOKEN, scheduledToken.get())
+                )
             }
-            check(!worker.drainSnapshot().hasWork) { "the old alarm worker did not complete" }
-            check(cancelled.get() > 0 && !activeAlarm.get()) { "destroy left the published alarm active" }
-            check(handlerCallbacks.isEmpty()) { "destroy left an adapter handler callback" }
-            check(receiverRegistrations.get() > 0 && !receiverRegistered.get()) {
-                "destroy did not unregister the adapter receiver"
-            }
-            scheduler.receiver.onReceive(
-                service,
-                Intent(AndroidAppRuleWakeScheduler.ACTION_APP_RULE_WAKE)
-                    .putExtra(AndroidAppRuleWakeScheduler.EXTRA_KEY, TARGET_PACKAGE)
-                    .putExtra(AndroidAppRuleWakeScheduler.EXTRA_TOKEN, scheduledToken.get())
+            awaitQuiescent(blocker)
+            return LateAlarmOutcome(
+                alarmActiveBeforeDelivery = alarmActiveBeforeDelivery,
+                alarmActiveAfterDestroy = alarmActiveAfterDestroy,
+                cancelled = cancelledAfterDestroy,
+                handlerCallbacksAfterDestroy = handlerCallbacksAfterDestroy,
+                receiverRegistrations = receiverRegistrations.get(),
+                receiverRegisteredAfterDestroy = receiverRegisteredAfterDestroy,
+                visiblePosts = visiblePosts.get(),
+                evaluationDelta = evaluations.size - evaluationsBefore,
+                coverDelta = service.covers.size - coversBefore
             )
-            check(visiblePosts.get() == 0) { "late alarm posted a visible check" }
-            check(evaluations.size == oldEvaluations) { "late alarm produced an evaluation" }
-            check(service.covers.size == oldWarnings) { "late alarm launched a warning" }
         } finally {
-            alarmRelease.countDown()
-            destroyThread.join(WAIT_TIMEOUT_MS)
-            blocker.onDestroy()
+            destroyOnMain(blocker)
             scheduler.cancelAll()
             pendingIntent.get()?.cancel()
         }
@@ -1113,7 +1145,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             repository.releaseNotificationRead()
             repository.releaseDecisionRead()
-            check(blocker.submitUsageReset(setOf(TARGET_PACKAGE), "ticket15-reset")) {
+            check(onMain { blocker.submitUsageReset(setOf(TARGET_PACKAGE), "ticket15-reset") }) {
                 "usage reset was not accepted by the serialized worker"
             }
             check(completionEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
@@ -1138,7 +1170,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         } finally {
             completionRelease.countDown()
             broadcastRelease.countDown()
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -1207,7 +1239,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
         } finally {
             planRelease.countDown()
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -1258,16 +1290,16 @@ class AppRuleBlockerDestroyFaultRedTest {
         }
         try {
             val beforeFirst = parentJob.children.toSet()
-            receiver.onReceive(service, Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES))
+            onMain { receiver.onReceive(service, Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)) }
             val firstJob = waitForNewChild(beforeFirst)
             check(readerEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "the first refresh did not enter its package read under the mutex"
             }
             val beforeSecond = parentJob.children.toSet()
-            receiver.onReceive(service, Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES))
+            onMain { receiver.onReceive(service, Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)) }
             val secondJob = waitForNewChild(beforeSecond)
             check(firstJob !== secondJob) { "refresh broadcasts did not create distinct jobs" }
-            blocker.onDestroy()
+            destroyOnMain(blocker)
             postedChecks.clear()
             readerRelease.countDown()
             check(readerCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
@@ -1285,7 +1317,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(postedChecks.isEmpty()) { "a refresh posted a visible reconciliation after destroy" }
         } finally {
             readerRelease.countDown()
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -1331,13 +1363,13 @@ class AppRuleBlockerDestroyFaultRedTest {
             visibleApplicationCheckRemoveCallbacks = visibleCallbacks::removeAll
         }
         try {
-            blocker.updateLiveNotification(TARGET_PACKAGE)
+            onMain { blocker.updateLiveNotification(TARGET_PACKAGE) }
             check(repository.notificationReadStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "notification did not reach its durable read gate"
             }
             val notificationJob = getField(blocker, "liveNotificationJob") as kotlinx.coroutines.Job
             setField(blocker, "currentForegroundPackage", TARGET_PACKAGE)
-            invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L)
+            onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) }
             check(visibleCallbacks.pendingCount == 1) { "the visible callback was not queued" }
             sendWindowEvent(blocker, TARGET_PACKAGE)
             check(repository.secondReadStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
@@ -1345,7 +1377,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             val worker = getField(blocker, "decisionWorker") as SerializedDecisionWorker
             check(worker.drainSnapshot().hasWork) { "the old decision was not in flight" }
-            blocker.onDestroy()
+            destroyOnMain(blocker)
             repository.releaseDecisionRead()
             repository.releaseNotificationRead()
             check(repository.decisionReadCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
@@ -1363,7 +1395,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(visibleCallbacks.pendingCount == 0 && visibleCallbacks.removedCount == 1) {
                 "destroy did not remove the queued visible callback"
             }
-            visibleCallbacks.deliverPending()
+            onMain { visibleCallbacks.deliverPending() }
             check(visibleCallbacks.deliveredCount == 0) { "a removed visible callback was delivered" }
             check(evaluations.isEmpty()) { "the old decision was published after destroy" }
             check(notifications.isEmpty()) { "old notification was published after destroy" }
@@ -1395,12 +1427,12 @@ class AppRuleBlockerDestroyFaultRedTest {
                 check(repository.successfulReadCount.get() > readsBeforeReconnect) { "reconnect did not read durable state" }
                 check(awaitNonEmpty(recoveryService.covers)) { "reconnect did not request its warning" }
             } finally {
-                recoveryBlocker.onDestroy()
+                destroyOnMain(recoveryBlocker)
             }
         } finally {
             repository.releaseDecisionRead()
             repository.releaseNotificationRead()
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -1477,7 +1509,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 failure
             }
         } finally {
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -1494,7 +1526,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         )
 
         try {
-            blocker.updateLiveNotification(TARGET_PACKAGE)
+            onMain { blocker.updateLiveNotification(TARGET_PACKAGE) }
             check(repository.faultExecuted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "notification worker cancellation fault did not execute"
             }
@@ -1511,7 +1543,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 failure
             }
         } finally {
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -1547,13 +1579,13 @@ class AppRuleBlockerDestroyFaultRedTest {
                 capturedCallback.set(callback)
                 true
             }
-            invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L)
+            onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) }
             val callback = capturedCallback.get()
             check(callback != null) {
                 "handler callback was not captured"
             }
             val escaped = try {
-                callback.run()
+                onMain { callback.run() }
                 null
             } catch (error: Throwable) {
                 error
@@ -1578,7 +1610,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 failure
             }
         } finally {
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -1654,7 +1686,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         } catch (error: Throwable) {
             "${mode.name} escaped the service boundary: $error"
         } finally {
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -1675,7 +1707,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 callbackFaultExecuted.countDown()
                 throw IllegalStateException("injected handler callback post failure")
             }
-            invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L)
+            onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) }
             if (!callbackFaultExecuted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 return "callback post fault did not execute"
             }
@@ -1691,7 +1723,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         } catch (error: Throwable) {
             "callback post failure escaped the service boundary: $error"
         } finally {
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -1707,7 +1739,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         )
 
         return try {
-            blocker.updateLiveNotification(TARGET_PACKAGE)
+            onMain { blocker.updateLiveNotification(TARGET_PACKAGE) }
             if (!repository.faultExecuted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 return "notification worker fault did not execute"
             }
@@ -1723,7 +1755,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         } catch (error: Throwable) {
             "notification worker failure escaped the service boundary: $error"
         } finally {
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -1854,7 +1886,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             check(scheduler.hasScheduled(TARGET_PACKAGE)) { "the target was not scheduled" }
             blockProvider.set(true)
-            check(scheduler.triggerWake(TARGET_PACKAGE)) { "the wake was not delivered" }
+            check(onMain { scheduler.triggerWake(TARGET_PACKAGE) }) { "the wake was not delivered" }
             val callback = checkNotNull(queuedChecks.firstOrNull()) { "the wake did not post a visible check" }
             val thread = Thread {
                 try { callback.run() } catch (error: Throwable) { callbackFailure.set(error) }
@@ -1866,7 +1898,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
 
             val evaluatedBeforeRelease = evaluated.size
-            if (destroyBeforeRelease) blocker.onDestroy()
+            if (destroyBeforeRelease) destroyOnMain(blocker)
             providerRelease.countDown()
             thread.join(WAIT_TIMEOUT_MS)
             check(!thread.isAlive) { "the provider did not complete" }
@@ -1887,7 +1919,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         } finally {
             providerRelease.countDown()
             callbackThread?.join(WAIT_TIMEOUT_MS)
-            blocker.onDestroy()
+            destroyOnMain(blocker)
         }
     }
 
@@ -1958,13 +1990,31 @@ class AppRuleBlockerDestroyFaultRedTest {
             )
         )
 
+    /** Destroys on main, the way the framework does. Use [onMain] directly where main is blocked. */
+    private fun destroyOnMain(blocker: AppRuleBlocker) {
+        onMain { blocker.onDestroy() }
+    }
+
     private fun sendWindowEvent(blocker: AppRuleBlocker, packageName: String) {
+        deliverWindowEvent(blocker, packageName, onMainLooper = true)
+    }
+
+    /**
+     * Delivers the event on the calling thread. Only for a test whose observer holds the event
+     * inside the blocker. On main it would hold the looper, and the destroy that test sends
+     * from main could not run.
+     */
+    private fun sendWindowEventOffMain(blocker: AppRuleBlocker, packageName: String) {
+        deliverWindowEvent(blocker, packageName, onMainLooper = false)
+    }
+
+    private fun deliverWindowEvent(blocker: AppRuleBlocker, packageName: String, onMainLooper: Boolean) {
         val event = AccessibilityFrameworkTestObjects.createEvent(
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         )
         try {
             event.packageName = packageName
-            blocker.doAppRuleCheck(event)
+            if (onMainLooper) onMain { blocker.doAppRuleCheck(event) } else blocker.doAppRuleCheck(event)
         } finally {
             AccessibilityFrameworkTestObjects.releaseEvent(event)
         }
