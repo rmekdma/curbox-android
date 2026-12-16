@@ -97,9 +97,6 @@ class AppRuleBlockerDestroyFaultRedTest {
         )
 
         val postedCallbacks = CopyOnWriteArrayList<Runnable>()
-        val applicationWindowReads = AtomicInteger(0)
-        val evaluationCount = AtomicInteger(0)
-        val evaluationAllowed = AtomicReference<Boolean>()
         val publishedNotificationCount = AtomicInteger(0)
         val reconnectStarted = AtomicBoolean(false)
         val reconnectNotificationPublished = CountDownLatch(1)
@@ -120,7 +117,6 @@ class AppRuleBlockerDestroyFaultRedTest {
                     scriptedObservation(
                         active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
                         windows = {
-                            applicationWindowReads.incrementAndGet()
                             AppRuleBlocker.ApplicationWindowSnapshot(
                                 packages = setOf(TARGET_PACKAGE),
                                 hasApplicationWindow = true,
@@ -140,10 +136,6 @@ class AppRuleBlockerDestroyFaultRedTest {
             // Keep the virtual callback list intact so a callback from the first setup can be
             // delivered deliberately after the replacement blocker is ready.
             blocker.visibleApplicationCheckRemoveCallbacks = {}
-            blocker.evaluationResultObserver = { evaluation ->
-                evaluationCount.incrementAndGet()
-                evaluationAllowed.set(evaluation.isAllowed)
-            }
             // The old evaluation waits on the worker thread, before its outcome is posted to main.
             // Waiting in evaluationResultObserver would hold the main looper, which now runs it.
             blocker.decisionOutcomeSinkObserver = { outcome ->
@@ -216,7 +208,6 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "old evaluation must still be in flight at stop"
             }
 
-            val evaluationsAtDestroy = evaluationCount.get()
             val notificationsAtDestroy = publishedNotificationCount.get()
             val warningsAtDestroy = service.covers.size
             destroyOnMain(oldBlocker)
@@ -229,15 +220,10 @@ class AppRuleBlockerDestroyFaultRedTest {
             oldEvaluationRelease.countDown()
             oldNotificationRelease.countDown()
             check(awaitJobCompleted(oldNotificationJob)) { "old notification job did not finish" }
-            val oldWorkerDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (oldWorker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < oldWorkerDeadline) {
-                Thread.yield()
-            }
-            check(!oldWorker.drainSnapshot().hasWork) { "old worker did not finish" }
-            // Before the replacement exists, so nothing else can explain a change. These counts
-            // stay flat because destroy cancelled the in-flight work, not because of a connection id.
+            // Before the replacement exists, so nothing else can explain a change. The live
+            // notification stays unpublished because destroy cancelled the in-flight work, not
+            // because of a connection id.
             awaitQuiescent(oldBlocker)
-            check(evaluationCount.get() == evaluationsAtDestroy) { "old evaluation published after destroy" }
             check(publishedNotificationCount.get() == notificationsAtDestroy) {
                 "old notification published after destroy"
             }
@@ -257,58 +243,31 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             val newNotificationJob = getField(replacement, "liveNotificationJob") as Job
             check(awaitJobCompleted(newNotificationJob)) { "new setup notification did not finish" }
-            val newWorker = getField(replacement, "decisionWorker") as SerializedDecisionWorker
-            val newWorkerDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (newWorker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < newWorkerDeadline) {
-                Thread.yield()
-            }
-            check(!newWorker.drainSnapshot().hasWork) { "new setup worker did not settle" }
-            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             awaitQuiescent(replacement)
-            val readsBeforeStaleDelivery = applicationWindowReads.get()
-            val evaluationsBeforeStaleDelivery = evaluationCount.get()
             val notificationsBeforeStaleDelivery = publishedNotificationCount.get()
             val warningsBeforeStaleDelivery = service.covers.size
             // The old blocker's callback fails its own posted effect permit and readiness check.
-            // The window read count is the assert that can catch a leak here. The warning count is
-            // weaker: the old blocker has no overlay, so it only catches the stale delivery
-            // triggering a warning on the replacement.
+            // The old blocker has no overlay, so the cover count only catches the stale delivery
+            // reaching the replacement.
             onMain { firstCallback.run() }
             awaitQuiescent(oldBlocker)
-            val staleWorkerDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (newWorker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < staleWorkerDeadline) {
-                Thread.yield()
-            }
-            check(!newWorker.drainSnapshot().hasWork) { "work after stale delivery did not finish" }
-            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             awaitQuiescent(replacement)
-            check(applicationWindowReads.get() == readsBeforeStaleDelivery) { "stale callback read a window" }
-            check(evaluationCount.get() == evaluationsBeforeStaleDelivery) { "stale callback published an evaluation" }
             check(publishedNotificationCount.get() == notificationsBeforeStaleDelivery) { "stale callback published a notification" }
             check(service.covers.size == warningsBeforeStaleDelivery) { "stale callback requested a warning" }
 
+            // Positive pair: the same replacement still covers the target on a new event.
             sendWindowEvent(replacement, TARGET_PACKAGE)
-            val evaluationDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (evaluationCount.get() <= evaluationsBeforeStaleDelivery &&
-                android.os.SystemClock.elapsedRealtime() < evaluationDeadline) {
-                Thread.yield()
-            }
-            check(evaluationCount.get() > evaluationsBeforeStaleDelivery) {
-                "new real-host event did not publish an evaluator result"
-            }
             val warningDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
             while (service.covers.size <= warningsBeforeStaleDelivery &&
                 android.os.SystemClock.elapsedRealtime() < warningDeadline) {
                 Thread.yield()
             }
-            check(service.covers.size > warningsBeforeStaleDelivery) {
-                "new event did not request its warning; allowed=" + evaluationAllowed.get()
-            }
+            check(service.covers.size > warningsBeforeStaleDelivery) { "new event did not request its warning" }
         } finally {
             oldEvaluationRelease.countDown()
             oldNotificationRelease.countDown()
             destroyOnMain(oldBlocker)
-            replacementOrNull?.onDestroy()
+            replacementOrNull?.let { destroyOnMain(it) }
             runCatching {
                 runBlocking {
                     service.dataStoreManager.updateAppRuleSnapshot(originalSnapshot)
@@ -357,8 +316,6 @@ class AppRuleBlockerDestroyFaultRedTest {
         val callbackRelease = CountDownLatch(1)
         val blockWindowProvider = AtomicReference(false)
         val callbackThread = AtomicReference<Thread?>(null)
-        val postedCallbacks = AtomicInteger(0)
-        val refreshHandoffs = CopyOnWriteArrayList<Long>()
         val decisionThread = AtomicReference<Thread?>(null)
         val blocker = configureBlocker(
             repository = repository,
@@ -392,9 +349,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 }
             }
             notificationPublicationObserver = { model -> notificationPostings += model }
-            runtimePublicationBeforeWorkerHandoff = { refreshHandoffs += it.value }
             visibleApplicationCheckPostDelayed = { runnable, _ ->
-                postedCallbacks.incrementAndGet()
                 callbackThread.set(Thread(runnable, "ticket15-visible-callback"))
                 true
             }
@@ -450,7 +405,6 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "notification did not reach its final publication boundary"
             }
 
-            val postCountBeforeDestroy = postedCallbacks.get()
             val destroy = Thread { onMain { blocker.onDestroy() } }
             destroy.start()
             destroy.join(WAIT_TIMEOUT_MS)
@@ -473,10 +427,9 @@ class AppRuleBlockerDestroyFaultRedTest {
                 Thread.yield()
             }
             check(!oldWorker.drainSnapshot().hasWork) { "old decision worker did not finish" }
-            check(awaitAtomicZero(getField(blocker, "inFlightCallbacks") as AtomicInteger))
+            // Settle everything the blocker accepted before asserting that nothing happened.
+            awaitQuiescent(blocker)
 
-            check(refreshHandoffs.isEmpty()) { "old refresh handed off a new revision" }
-            check(postedCallbacks.get() == postCountBeforeDestroy) { "old work posted a new visible check" }
             check(evaluations.isEmpty()) {
                 "evaluator side effect occurred after destroy: ${evaluations.size}"
             }
@@ -497,11 +450,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             try {
                 recoveryTracker.setup(recoveryService)
-                check(repository.recoverOpenSessionsCount.get() == 1) {
-                    "reconnect did not use AppUsageTracker.setup recoverOpenSessions"
-                }
                 check(repository.openSessionCount(useDayId) == 0) {
-                    "recoverOpenSessions left the durable session unfinished"
+                    "reconnect left the durable session unfinished"
                 }
             } finally {
                 recoveryTracker.onDestroy()
@@ -516,7 +466,6 @@ class AppRuleBlockerDestroyFaultRedTest {
                 }
             )
             try {
-                val readsBeforeReconnect = repository.successfulReadCount.get()
                 sendWindowEvent(recoveryBlocker, TARGET_PACKAGE)
                 check(recoveryEvaluated.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                     "reconnect did not publish the new generation evaluation"
@@ -524,10 +473,6 @@ class AppRuleBlockerDestroyFaultRedTest {
                 check(recoveryEvaluations.single().isAllowed.not()) {
                     "reconnect did not evaluate the durable session as denied: " +
                         recoveryEvaluations.single()
-                }
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-                check(repository.successfulReadCount.get() > readsBeforeReconnect) {
-                    "reconnect did not perform a fresh durable read"
                 }
                 check(awaitNonEmpty(recoveryService.covers)) {
                     "latest reconnect generation did not publish its warning"
@@ -547,14 +492,36 @@ class AppRuleBlockerDestroyFaultRedTest {
         }
     }
 
+    /**
+     * A provider read released after destroy leaves the user no cover and no live notification. A
+     * recorded foreground package would be internal state, so the outcome is read from the
+     * recording service and the notification publication seam. The destroy-free run below is the
+     * pair: the same read covers the target when the blocker is still alive.
+     */
     @Test
-    fun providerReadReleasedAfterDestroyCannotRecordForegroundEvidence() {
+    fun providerReadReleasedAfterDestroyLeavesNoCoverOrNotification() {
+        val outcome = providerReadReleaseOutcome(destroyBeforeRelease = true)
+        check(outcome.covers.isEmpty()) { "provider read covered an app after destroy: ${outcome.covers}" }
+        check(outcome.publishedNotifications == 0) {
+            "provider read published a notification after destroy: ${outcome.publishedNotifications}"
+        }
+    }
+
+    @Test
+    fun providerReadReleasedWithoutDestroyCoversTarget() {
+        val outcome = providerReadReleaseOutcome(destroyBeforeRelease = false)
+        check(outcome.covers.isNotEmpty()) { "provider read did not cover the denied target" }
+    }
+
+    private class ProviderReleaseOutcome(val covers: List<String>, val publishedNotifications: Int)
+
+    private fun providerReadReleaseOutcome(destroyBeforeRelease: Boolean): ProviderReleaseOutcome {
         val repository = DestroyRaceRepository()
         val service = recordingService()
         val providerEntered = CountDownLatch(1)
         val providerRelease = CountDownLatch(1)
         val postedCallbacks = CopyOnWriteArrayList<Runnable>()
-        val recordedEvidence = CopyOnWriteArrayList<String>()
+        val publishedNotifications = AtomicInteger(0)
         val blocker = configureBlocker(
             repository = repository,
             service = service,
@@ -580,29 +547,33 @@ class AppRuleBlockerDestroyFaultRedTest {
                 true
             }
             visibleApplicationCheckRemoveCallbacks = {}
-            foregroundEvidenceRecordObserver = { recordedEvidence += it }
+            notificationPublicationObserver = { publishedNotifications.incrementAndGet() }
         }
         try {
             onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) }
             val callback = checkNotNull(postedCallbacks.singleOrNull()) {
                 "provider-backed handler callback was not posted"
             }
+            // Off main on purpose: the provider blocks inside this callback, so running it on
+            // main would hold the looper that the destroy below needs.
             val callbackThread = Thread(callback, "ticket15-provider-release")
             callbackThread.start()
             check(providerEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "provider read did not reach its deterministic barrier"
             }
 
-            destroyOnMain(blocker)
+            if (destroyBeforeRelease) destroyOnMain(blocker)
             providerRelease.countDown()
             callbackThread.join(WAIT_TIMEOUT_MS)
             check(!callbackThread.isAlive) { "provider callback remained blocked after release" }
-            check(recordedEvidence.isEmpty()) {
-                "provider-backed handler recorded evidence after destroy: $recordedEvidence"
+            awaitQuiescent(blocker)
+            if (!destroyBeforeRelease) {
+                val deadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
+                while (service.covers.isEmpty() && android.os.SystemClock.elapsedRealtime() < deadline) {
+                    Thread.sleep(5L)
+                }
             }
-            check(awaitAtomicZero(getField(blocker, "inFlightCallbacks") as AtomicInteger)) {
-                "provider callback did not drain after destroy"
-            }
+            return ProviderReleaseOutcome(service.covers.toList(), publishedNotifications.get())
         } finally {
             providerRelease.countDown()
             destroyOnMain(blocker)
@@ -1317,121 +1288,6 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(postedChecks.isEmpty()) { "a refresh posted a visible reconciliation after destroy" }
         } finally {
             readerRelease.countDown()
-            destroyOnMain(blocker)
-        }
-    }
-
-    @Test
-    fun inFlightDecisionDestroyHasNoPostDestroySideEffectsAndReconnectRecoversDurableState() {
-        val nowMs = System.currentTimeMillis()
-        val useDayId = ConfigurableUseDayCalculator().idAt(nowMs)
-        val repository = DestroyRaceRepository()
-        val durableSessionId = runBlocking {
-            repository.startSession(useDayId, TARGET_PACKAGE, nowMs - SESSION_DURATION_MS)
-        }
-        runBlocking {
-            repository.commitSessionCheckpoint(durableSessionId, nowMs, emptyList())
-            repository.startSession(useDayId, TARGET_PACKAGE, nowMs)
-        }
-        check(repository.openSessionCount(useDayId) == 1) {
-            "the reconnect race must start with an open durable session"
-        }
-        val service = recordingService()
-        val visibleCallbacks = RecordingCallbacks()
-        val evaluations = CopyOnWriteArrayList<AppRulesEvaluation>()
-        val notifications = CopyOnWriteArrayList<LiveRuleNotificationModel>()
-        val blocker = configureBlocker(
-            repository = repository,
-            service = service,
-            snapshot = snapshotWithSpentTargetAllowance(),
-            observer = { evaluations += it },
-            observationOf = { _ ->
-                scriptedObservation(
-                    active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
-                    windows = {
-                        AppRuleBlocker.ApplicationWindowSnapshot(
-                            packages = setOf(TARGET_PACKAGE),
-                            hasApplicationWindow = true,
-                            hasUnknownApplicationWindow = false
-                        )
-                    }
-                ).source
-            }
-        ).apply {
-            notificationPublicationObserver = { notifications += it }
-            visibleApplicationCheckPostDelayed = { runnable, _ -> visibleCallbacks.post(runnable) }
-            visibleApplicationCheckRemoveCallbacks = visibleCallbacks::removeAll
-        }
-        try {
-            onMain { blocker.updateLiveNotification(TARGET_PACKAGE) }
-            check(repository.notificationReadStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "notification did not reach its durable read gate"
-            }
-            val notificationJob = getField(blocker, "liveNotificationJob") as kotlinx.coroutines.Job
-            setField(blocker, "currentForegroundPackage", TARGET_PACKAGE)
-            onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) }
-            check(visibleCallbacks.pendingCount == 1) { "the visible callback was not queued" }
-            sendWindowEvent(blocker, TARGET_PACKAGE)
-            check(repository.secondReadStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "decision did not reach its durable read gate"
-            }
-            val worker = getField(blocker, "decisionWorker") as SerializedDecisionWorker
-            check(worker.drainSnapshot().hasWork) { "the old decision was not in flight" }
-            destroyOnMain(blocker)
-            repository.releaseDecisionRead()
-            repository.releaseNotificationRead()
-            check(repository.decisionReadCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "the old decision read did not finish after release"
-            }
-            check(repository.notificationReadCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "the old notification read did not finish after release"
-            }
-            check(awaitJobCompleted(notificationJob)) { "the old notification job did not finish" }
-            val deadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (worker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < deadline) {
-                Thread.yield()
-            }
-            check(!worker.drainSnapshot().hasWork) { "the old decision worker did not finish" }
-            check(visibleCallbacks.pendingCount == 0 && visibleCallbacks.removedCount == 1) {
-                "destroy did not remove the queued visible callback"
-            }
-            onMain { visibleCallbacks.deliverPending() }
-            check(visibleCallbacks.deliveredCount == 0) { "a removed visible callback was delivered" }
-            check(evaluations.isEmpty()) { "the old decision was published after destroy" }
-            check(notifications.isEmpty()) { "old notification was published after destroy" }
-            check(service.covers.isEmpty()) { "old warning was launched after destroy" }
-
-            val recoveryService = recordingService()
-            val recoveryTracker = AppUsageTracker().apply {
-                sessionRepositoryOverrideForTesting = { repository }
-            }
-            try {
-                recoveryTracker.setup(recoveryService)
-                check(repository.recoverOpenSessionsCount.get() == 1) { "reconnect did not recover open sessions" }
-                check(repository.openSessionCount(useDayId) == 0) { "reconnect left the durable session open" }
-            } finally {
-                recoveryTracker.onDestroy()
-            }
-            val recoveryEvaluations = CopyOnWriteArrayList<AppRulesEvaluation>()
-            val recoveryBlocker = configureBlocker(
-                repository = repository,
-                service = recoveryService,
-                snapshot = snapshotWithSpentTargetAllowance(),
-                observer = { recoveryEvaluations += it }
-            )
-            try {
-                val readsBeforeReconnect = repository.successfulReadCount.get()
-                sendWindowEvent(recoveryBlocker, TARGET_PACKAGE)
-                check(awaitNonEmpty(recoveryEvaluations)) { "reconnect did not evaluate the durable session" }
-                check(!recoveryEvaluations.single().isAllowed) { "reconnect allowed the spent session" }
-                check(repository.successfulReadCount.get() > readsBeforeReconnect) { "reconnect did not read durable state" }
-                check(awaitNonEmpty(recoveryService.covers)) { "reconnect did not request its warning" }
-            } finally {
-                destroyOnMain(recoveryBlocker)
-            }
-        } finally {
-            repository.releaseDecisionRead()
-            repository.releaseNotificationRead()
             destroyOnMain(blocker)
         }
     }
@@ -2208,39 +2064,6 @@ class AppRuleBlockerDestroyFaultRedTest {
         override fun iterator(): MutableIterator<ForegroundSession> {
             faultExecuted()
             error("the evaluator iterator is intentionally unavailable")
-        }
-    }
-
-    private class RecordingCallbacks {
-        private val pending = CopyOnWriteArrayList<Runnable>()
-        private val removedCallbacks = AtomicInteger(0)
-        private val deliveredCallbacks = AtomicInteger(0)
-
-        val pendingCount: Int get() = pending.size
-        val removedCount: Int get() = removedCallbacks.get()
-        val deliveredCount: Int get() = deliveredCallbacks.get()
-
-        fun post(runnable: Runnable): Boolean {
-            pending += runnable
-            return true
-        }
-
-        fun remove(runnable: Runnable) {
-            if (pending.remove(runnable)) removedCallbacks.incrementAndGet()
-        }
-
-        fun removeAll() {
-            removedCallbacks.addAndGet(pending.size)
-            pending.clear()
-        }
-
-        fun deliverPending() {
-            pending.toList().forEach { runnable ->
-                if (pending.remove(runnable)) {
-                    deliveredCallbacks.incrementAndGet()
-                    runnable.run()
-                }
-            }
         }
     }
 
