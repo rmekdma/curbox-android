@@ -1,0 +1,26 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 69 and seed -2922571280251755810 with 1 worker on 4 cores with 455MB heap and 64MB offheap memory [pid: 11492] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\worktrees\fo-repro\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
+Parsing file C:\Users\DELL\AppData\Local\Temp\formal-app-rule-ready-tlc\SettingsOwnerInitRead-init-design-converge\tmp\Naturals.tla
+Parsing file C:\Users\DELL\AppData\Local\Temp\formal-app-rule-ready-tlc\SettingsOwnerInitRead-init-design-converge\tmp\Sequences.tla
+Parsing file C:\Users\DELL\AppData\Local\Temp\formal-app-rule-ready-tlc\SettingsOwnerInitRead-init-design-converge\tmp\FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module SettingsOwnerInitRead
+Starting... (2026-12-16 13:45:54)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-16 13:45:56.
+Progress(12) at 2026-12-16 13:45:59: 14,960 states generated (14,960 s/min), 6,771 distinct states found (6,771 ds/min), 3,469 states left on queue.
+Progress(23) at 2026-12-16 13:46:59: 2,799,469 states generated (2,784,509 s/min), 811,871 distinct states found (805,100 ds/min), 181,281 states left on queue.
+Progress(26) at 2026-12-16 13:47:59: 5,708,089 states generated (2,908,620 s/min), 1,485,721 distinct states found (673,850 ds/min), 221,805 states left on queue.
+Progress(28) at 2026-12-16 13:48:59: 8,483,423 states generated (2,775,334 s/min), 2,034,381 distinct states found (548,660 ds/min), 174,559 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.1E-6
+  based on the actual fingerprints:  val = 6.2E-8
+10691485 states generated, 2358796 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 35.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 6 and the 95th percentile is 3).
+Finished in 03min 55s at (2026-12-16 13:49:47)

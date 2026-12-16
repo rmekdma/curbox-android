@@ -1,0 +1,26 @@
+spec	label	constants	check	expect	result	match	distinct_states	depth
+SettingsOwner	design-lostupdate	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT NoLostUpdate	holds	holds	PASS	113532	30
+SettingsOwner	design-regress	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT NoRegress	holds	holds	PASS	113532	30
+SettingsOwner	design-converge	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT SettingsConverge	holds	holds	PASS	113532	30
+SettingsOwner	design-refusal	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT NoRuntimeRefusalFail	holds	holds	PASS	113532	30
+SettingsOwner	design-allowedfailed	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT NoAllowedThenFailed	holds	holds	PASS	113532	30
+SettingsOwner	design-allowedfresh	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT AllowedFresh	holds	holds	PASS	113532	30
+SettingsOwner	design-nostuck	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT NoStuckCheck	holds	holds	PASS	113532	30
+SettingsOwner	design-allowedfresh-atsend	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT AllowedFreshAtSend	violated	violated	PASS	540	10
+SettingsOwner	vacuity-nogate-allowedfresh	MaxVer=3;Bs={1};Gs={1,2};DropGuard="noGate"	INVARIANT AllowedFresh	violated	violated	PASS	469	10
+SettingsOwner	vacuity-gatefail-refusal	MaxVer=3;Bs={1};Gs={1,2};DropGuard="gateFail"	INVARIANT NoRuntimeRefusalFail	violated	violated	PASS	469	10
+SettingsOwner	vacuity-gatefail-allowedfailed	MaxVer=3;Bs={1};Gs={1,2};DropGuard="gateFail"	INVARIANT NoAllowedThenFailed	violated	violated	PASS	7042	15
+SettingsOwner	vacuity-guardvalue-converge	MaxVer=3;Bs={1};Gs={1,2};DropGuard="guardPostsValue"	INVARIANT SettingsConverge	violated	violated	PASS	5036	13
+SettingsOwner	vacuity-guardvalue-regress	MaxVer=3;Bs={1};Gs={1,2};DropGuard="guardPostsValue"	INVARIANT NoRegress	violated	violated	PASS	5036	13
+SettingsOwner	vacuity-guardvalue-lostupdate	MaxVer=3;Bs={1};Gs={1,2};DropGuard="guardPostsValue"	INVARIANT NoLostUpdate	violated	violated	PASS	5036	13
+SettingsOwner	vacuity-reorder-regress	MaxVer=3;Bs={1};Gs={1,2};DropGuard="collReorder"	INVARIANT NoRegress	violated	violated	PASS	161	8
+SettingsOwner	vacuity-reorder-lostupdate	MaxVer=3;Bs={1};Gs={1,2};DropGuard="collReorder"	INVARIANT NoLostUpdate	violated	violated	PASS	161	8
+SettingsOwner	vacuity-noeval-nostuck	MaxVer=3;Bs={1};Gs={1,2};DropGuard="noEvalOnApply"	INVARIANT NoStuckCheck	violated	violated	PASS	3659	14
+SettingsOwner	witness-allowed	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessAllowed	violated	violated	PASS	278	9
+SettingsOwner	witness-mismatch	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessMismatch	violated	violated	PASS	469	10
+SettingsOwner	witness-allowed-after-mismatch	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessAllowedAfterMismatch	violated	violated	PASS	6575	15
+SettingsOwner	witness-timeout	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessTimeout	violated	violated	PASS	36	6
+SettingsOwner	witness-timeout-after-mismatch	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessTimeoutAfterMismatch	violated	violated	PASS	897	11
+SettingsOwner	witness-converged	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessConverged	violated	violated	PASS	27	6
+SettingsOwner	design-currentrev	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT AllowedCurrentRevision	holds	holds	PASS	113532	30
+SettingsOwner	vacuity-norevgate-currentrev	MaxVer=3;Bs={1};Gs={1,2};DropGuard="noRevGate"	INVARIANT AllowedCurrentRevision	violated	violated	PASS	1713	12
