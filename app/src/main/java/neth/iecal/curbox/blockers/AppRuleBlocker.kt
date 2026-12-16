@@ -659,7 +659,7 @@ class AppRuleBlocker(
     internal var recheckPlanDeliveryObserver: ((RecheckPlanUpdate) -> Unit)? = null
     /** Passive seam immediately at DecisionOutcomeSink.publish entry before external effects. */
     internal var decisionOutcomeSinkObserver: ((DecisionOutcome) -> Unit)? = null
-    /** DEBUG-only signal after the guardian timeout delay and before its runtimeLock transition. */
+    /** DEBUG-only signal on IO after the guardian timeout delay and before its owner post. A test may wait inside it. */
     @VisibleForTesting
     @Volatile
     internal var guardianTimeoutPostDelayObserverForTest:
@@ -2858,17 +2858,11 @@ class AppRuleBlocker(
                     runGuardianApprovalInstrumentationObserver {
                         guardianTimeoutPostDelayObserverForTest?.invoke(checkIdentity)
                     }
-                    val timedOut = synchronized(runtimeLock) guardianTimeoutLock@ {
-                        if (!isReadyForChecks(connectionGeneration)) return@guardianTimeoutLock false
-                        guardianApprovalCoordinator.timeOutConfirmation(checkIdentity)
-                    }
-                    if (timedOut) {
-                        sendGuardianConfirmationResult(
-                            screenRequestId,
-                            operationId,
-                            checkId,
-                            GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT
-                        )
+                    // The delay and the observer stay on IO: a test waits inside the observer.
+                    // The post can land after a retry, a recovery, or destroy, so the task
+                    // decides on its own whether this timeout is still current.
+                    postToOwner("guardian timeout") {
+                        timeOutGuardianConfirmationIfCurrent(checkIdentity)
                     }
                 } catch (error: CancellationException) {
                     throw error
@@ -3577,6 +3571,27 @@ class AppRuleBlocker(
                 identity.checkId,
                 GuardianApprovalActivity.CONFIRMATION_STATUS_FAILED,
                 confirmationState = confirmationState
+            )
+        }
+    }
+
+    /**
+     * Owner task of the confirmation timeout. The transition and the result broadcast are one
+     * task, so no retry or destroy runs between them. A timeout whose check was replaced, whose
+     * screen closed, or whose connection ended changes nothing and sends nothing.
+     */
+    private fun timeOutGuardianConfirmationIfCurrent(identity: GuardianApprovalCoordinator.CheckIdentity) {
+        checkOwner("timeOutGuardianConfirmationIfCurrent")
+        val timedOut = synchronized(runtimeLock) {
+            isReadyForChecks(identity.lifecycleGeneration.value) &&
+                guardianApprovalCoordinator.timeOutConfirmation(identity)
+        }
+        if (timedOut) {
+            sendGuardianConfirmationResult(
+                identity.screenRequestId,
+                identity.operationId,
+                identity.checkId,
+                GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT
             )
         }
     }
