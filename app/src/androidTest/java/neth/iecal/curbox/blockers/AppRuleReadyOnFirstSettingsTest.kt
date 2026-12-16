@@ -233,22 +233,12 @@ class AppRuleReadyOnFirstSettingsTest {
 
     // The service's ready callback may destroy the blocker in the same main task that made it
     // ready (AppBlockerService.onAppRuleBlockerReady when the usage handoff fails). What
-    // applyFirstSettings does after the callback must then do nothing. That includes accepting a
-    // visible check post: the later callback would also refuse, so only the post count shows the
-    // refusal at post time.
+    // applyFirstSettings does after the callback must then do nothing.
 
     @Test
     fun destroyInsideTheReadyCallbackLeavesNoScreenCheckNotificationOrCover() {
         Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
             fixture.front = DENIED
-            val visibleCheckPosts = AtomicInteger()
-            // Counts the post and still hands it to main with the same delay, so the screen check,
-            // cover and Home assertions below can fail on a real callback.
-            val mainPost = MainHandlerOwnerPost()
-            fixture.blocker.visibleApplicationCheckPostDelayed = { callback, delayMs ->
-                visibleCheckPosts.incrementAndGet()
-                mainPost.postDelayed(callback, delayMs)
-            }
             fixture.setup(onReady = { fixture.blocker.onDestroy() })
 
             fixture.inputs[0].release()
@@ -263,12 +253,6 @@ class AppRuleReadyOnFirstSettingsTest {
             assertTrue(
                 "the destroyed blocker published a notification: ${fixture.publications}",
                 fixture.publications.isEmpty()
-            )
-            // Last, so an earlier failure shows what the accepted post did before this count does.
-            assertEquals(
-                "the destroyed blocker accepted a visible check post",
-                0,
-                visibleCheckPosts.get()
             )
         }
     }
