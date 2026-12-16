@@ -3057,8 +3057,11 @@ class AppRuleBlocker(
      * was built from. A dismissal is sent only if the settings store still matches what the
      * runtime applied, the same rule the ALLOWED confirmation uses ([settingsMatchRuntimeLocked]).
      * The store read suspends, so the first pass only rules out a dismissal and keeps the wake
-     * armed, and the second pass decides again after the read. A dropped dismissal is safe: the
-     * settings collector applies the newer settings and queues its own dismissal check.
+     * armed, and the second pass decides again after the read. Only the read and the snapshot
+     * normalization run on IO. The second pass and the broadcast are one owner task, so the
+     * decision cannot go stale before the send, and a destroy that runs first drops the send.
+     * A dropped dismissal is safe: the settings collector applies the newer settings and queues
+     * its own dismissal check.
      */
     private fun publishGuardianDismissal(
         outcome: DecisionOutcome.GuardianDismissalReady,
@@ -3068,13 +3071,17 @@ class AppRuleBlocker(
         scope.launch {
             try {
                 val latestSettings = settingsInput.readCurrent()
-                val dismissal = guardianDismissalIntent(
-                    outcome,
-                    workerInstanceToken,
-                    latestSettings,
-                    normalizedGuardianSnapshot(latestSettings)
-                ) ?: return@launch
-                service.sendBroadcast(dismissal)
+                val normalizedLatest = normalizedGuardianSnapshot(latestSettings)
+                // A failure in this task is logged by postToOwner, so it has no handler of its own.
+                postToOwner("guardian dismissal") {
+                    val dismissal = guardianDismissalIntent(
+                        outcome,
+                        workerInstanceToken,
+                        latestSettings,
+                        normalizedLatest
+                    ) ?: return@postToOwner
+                    service.sendBroadcast(dismissal)
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
@@ -3084,7 +3091,7 @@ class AppRuleBlocker(
     }
 
     /**
-     * The dismissal to send, or null. One [runtimeLock] block serves both passes.
+     * The dismissal to send, or null. Main thread only. One [runtimeLock] block serves both passes.
      * [latestSettings] null is the first pass: it arms the wake for the next boundary and does not
      * compare the store. A value is the second pass, after the store read: it compares the store
      * and arms nothing, because the first pass did.
@@ -3095,6 +3102,7 @@ class AppRuleBlocker(
         latestSettings: Settings?,
         normalizedLatest: AppRuleSnapshot?
     ): Intent? = synchronized(runtimeLock) {
+        checkOwner("guardianDismissalIntent")
         val request = outcome.request
         val owner = guardianApprovalCoordinator.currentOwner()
         if (!isReadyForChecks() || !workerInstanceMatchesLocked(workerInstanceToken) ||

@@ -808,14 +808,20 @@ internal fun setField(target: Any, name: String, value: Any?) {
  * that changes [settings] changes what the blocker's checks see as stored. [updates] delivers
  * the settings once, so a real setup becomes ready. [reads] counts the
  * reads, so a test can wait for a check to look at the store before it asserts that nothing was
- * sent.
+ * sent. [afterRead] runs on the reading thread right after each read returns, before the caller
+ * continues, so a test can arm a hold for that thread's next post.
  */
 internal class StoredSettingsInput(settings: Settings) : AppRuleSettingsInput {
     @Volatile var settings: Settings = settings
+    @Volatile var afterRead: (() -> Unit)? = null
     private val readCount = java.util.concurrent.atomic.AtomicInteger()
     val reads: Int get() = readCount.get()
 
-    override suspend fun readCurrent(): Settings = settings.also { readCount.incrementAndGet() }
+    override suspend fun readCurrent(): Settings =
+        settings.also {
+            readCount.incrementAndGet()
+            afterRead?.invoke()
+        }
 
     // The first value makes a blocker with a real setup ready. Nothing changes after it.
     override val updates: kotlinx.coroutines.flow.Flow<Settings> =
