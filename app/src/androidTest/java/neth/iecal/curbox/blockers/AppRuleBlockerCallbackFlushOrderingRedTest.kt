@@ -271,6 +271,17 @@ class AppRuleBlockerCallbackFlushOrderingRedTest {
                 commitCompletedWhenCallbackReturned += repository.commitCompleted.get()
             }
 
+            // While the flush commit is blocked no evaluation may run. The evaluations that arrive
+            // after the release below are the pair for this check.
+            val blockedUntil = SystemClock.uptimeMillis() + BLOCKED_COMMIT_OBSERVATION_MS
+            while (SystemClock.uptimeMillis() < blockedUntil) {
+                assertTrue(
+                    "no evaluation may run while the flush commit is blocked: $observations",
+                    observations.isEmpty()
+                )
+                SystemClock.sleep(20L)
+            }
+
             repository.releaseCommit()
             assertTrue(
                 "both queued evaluations must complete after the commit",
@@ -589,6 +600,7 @@ class AppRuleBlockerCallbackFlushOrderingRedTest {
         const val TARGET_GROUP_ID = "target-group"
         const val TARGET_RULE_ID = "target-rule"
         const val WAIT_TIMEOUT_MS = 2_000L
+        const val BLOCKED_COMMIT_OBSERVATION_MS = 500L
         const val SESSION_DURATION_MS = 2 * 60_000L
     }
 }

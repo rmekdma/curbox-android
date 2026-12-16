@@ -469,60 +469,96 @@ class AppRuleBlockerRecheckTest {
 
     @Test
     fun positiveGuardianRemainderSchedulesARecheckWithoutAnotherWindowEvent() {
-        val service = RecordingService().also { it.attach(InstrumentationContext.context) }
-        service.lastBackPressTimeStamp = 0L
-        val blocker = AppRuleBlocker()
-        // The service shows no windows, as in the legacy read. The adapter counts how often the
-        // blocker looks at the windows.
-        val windowReads = java.util.concurrent.atomic.AtomicInteger()
-        installObservation(
-            blocker,
+        assertGuardianRemainderRechecksTheApp(
             scriptedObservation(
-                active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = null) },
+                active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE) },
                 windows = {
-                    windowReads.incrementAndGet()
                     AppRuleBlocker.ApplicationWindowSnapshot(
-                        packages = emptySet(),
-                        hasApplicationWindow = false,
-                        hasUnknownApplicationWindow = true
+                        packages = setOf(PACKAGE),
+                        hasApplicationWindow = true,
+                        hasUnknownApplicationWindow = false
                     )
-                },
-                interactive = ::deviceInteractive,
-                keyguardLocked = ::deviceKeyguardLocked
+                }
             )
         )
-        val repository = EmptySessionRepository()
+    }
+
+    /**
+     * No active root and an empty, unknown window list: what this test saw before the observation
+     * adapter existed. Recent real event evidence alone must carry the wake to a cover.
+     */
+    @Test
+    fun positiveGuardianRemainderRechecksTheAppWhenTheWindowListIsEmptyAndUnknown() {
+        assertGuardianRemainderRechecksTheApp(emptyWindowObservation({ true }, { false }))
+    }
+
+    private fun assertGuardianRemainderRechecksTheApp(observation: SnapshotForegroundObservation) {
+        val service = RecordingService().also { it.attach(InstrumentationContext.context) }
+        service.lastBackPressTimeStamp = 0L
         val now = System.currentTimeMillis()
+        val grantedMillis = 3_000L
+        val scheduler = FakeWakeScheduler(
+            initialWallClockMs = now,
+            initialElapsedRealtimeMs = SystemClock.elapsedRealtime()
+        )
+        val blocker = AppRuleBlocker(wakeScheduler = scheduler).apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+            wallClockMsProvider = { scheduler.currentWallClockMs }
+            elapsedRealtimeMsProvider = { scheduler.currentElapsedRealtimeMs }
+        }
+        scheduler.deliverWakesOnMain(blocker)
+        installObservation(blocker, observation)
         val useDayId = ConfigurableUseDayCalculator().idAt(now)
+        // The app stays in front from `now` until the virtual clock's current time, so the
+        // guardian time is spent as the clock moves.
+        val repository = ForegroundSinceRepository(
+            useDayId = useDayId,
+            packageName = PACKAGE,
+            startedAtMs = now,
+            nowMs = { scheduler.currentWallClockMs }
+        )
         val overrideState = AppRuleGuardianOverrides.grant(
             AppRuleOverrideState(useDayId),
             "target",
             useDayId,
-            grantedMillis = 3_000L,
+            grantedMillis = grantedMillis,
             grantedAtMs = now
         )
         setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
+        val overlay = installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
         setField(blocker, "launchablePackages", setOf(PACKAGE))
         setField(blocker, "overrideState", overrideState)
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
+        // The target rule allows nothing by itself, so only the guardian remainder keeps it open.
         coordinator.accept(snapshotWithTargetAllowance())
 
         sendWindowEventOnMain(blocker)
-        // The event itself reads the windows, so count only the reads after it settles.
+        assertTrue(
+            "the guardian remainder must schedule a recheck (scheduled=${scheduler.scheduledKeys()})",
+            awaitCondition { scheduler.hasScheduled(PACKAGE) }
+        )
+        assertEquals(
+            "the recheck must land where the guardian time ends",
+            now + grantedMillis,
+            scheduler.getScheduled(PACKAGE)?.dueAtWallClockMs
+        )
+        // No event arrives from here on. Only the scheduled recheck can show the cover.
         awaitQuiescent(blocker)
-        val readsAfterEvent = windowReads.get()
-        coordinator.accept(snapshotWithGlobalDeny())
-        // The production scheduler keeps a one second minimum delay, so allow the scheduled
-        // callback and its bounded visibility retries to run before asserting the read.
-        SystemClock.sleep(4_000L)
+        assertTrue(
+            "the app must stay open while guardian time remains (covers=${overlay.shown.size})",
+            overlay.shown.isEmpty()
+        )
+
+        scheduler.advanceWhenQuiescent(blocker, grantedMillis)
 
         assertTrue(
-            "a positive guardian remainder must schedule a foreground recheck",
-            windowReads.get() > readsAfterEvent
+            "the recheck at the end of the guardian time must cover the app " +
+                "(covers=${overlay.shown.size}, scheduled=${scheduler.scheduledKeys()})",
+            awaitCondition { overlay.isCovered(PACKAGE) }
         )
         destroyOnMain(blocker)
     }
@@ -761,8 +797,19 @@ class AppRuleBlockerRecheckTest {
     fun scheduledRecheckDoesNotLockAfterARealForegroundSwitch() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
-        val blocker = AppRuleBlocker()
         val now = System.currentTimeMillis()
+        val grantedMillis = 2_000L
+        val scheduler = FakeWakeScheduler(
+            initialWallClockMs = now,
+            initialElapsedRealtimeMs = SystemClock.elapsedRealtime()
+        )
+        val blocker = AppRuleBlocker(wakeScheduler = scheduler).apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+            wallClockMsProvider = { scheduler.currentWallClockMs }
+            elapsedRealtimeMsProvider = { scheduler.currentElapsedRealtimeMs }
+        }
+        scheduler.deliverWakesOnMain(blocker)
         val useDayId = ConfigurableUseDayCalculator().idAt(now)
         val repository = EmptySessionRepository(
             sessions = listOf(
@@ -778,7 +825,7 @@ class AppRuleBlockerRecheckTest {
             AppRuleOverrideState(useDayId),
             "target",
             useDayId,
-            grantedMillis = 2_000L,
+            grantedMillis = grantedMillis,
             grantedAtMs = now
         )
         setField(blocker, "service", service)
@@ -788,25 +835,19 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "setupReady", true)
         setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         setField(blocker, "overrideState", overrideState)
-        // This test sets no screen providers, so the blocker reads the device's real display state.
-        // The adapter reads the same device state.
-        val powerManager = service.getSystemService(android.content.Context.POWER_SERVICE)
-            as android.os.PowerManager
-        val keyguardManager = service.getSystemService(android.content.Context.KEYGUARD_SERVICE)
-            as android.app.KeyguardManager
+        // The screen sees one app at a time, so the test moves the screen from A to B between events.
+        val onScreen = java.util.concurrent.atomic.AtomicReference(PACKAGE)
         installObservation(
             blocker,
             scriptedObservation(
-                active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = OTHER_PACKAGE) },
+                active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = onScreen.get()) },
                 windows = {
                     AppRuleBlocker.ApplicationWindowSnapshot(
-                        packages = setOf(OTHER_PACKAGE),
+                        packages = setOf(onScreen.get()),
                         hasApplicationWindow = true,
                         hasUnknownApplicationWindow = false
                     )
-                },
-                interactive = { powerManager.isInteractive },
-                keyguardLocked = { keyguardManager.isKeyguardLocked }
+                }
             )
         )
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
@@ -814,13 +855,21 @@ class AppRuleBlockerRecheckTest {
 
         // A remains allowed only by the short guardian remainder, so its boundary is scheduled.
         sendWindowEventOnMain(blocker, PACKAGE)
-        // The real event for B is stronger than the last A event, even if the window provider is
-        // empty during the transition. The old A callback must not show a stale lock screen.
+        assertTrue(
+            "A must have a scheduled recheck before the switch, or the rest proves nothing " +
+                "(scheduled=${scheduler.scheduledKeys()})",
+            awaitCondition { scheduler.hasScheduled(PACKAGE) }
+        )
+        // The real event for B makes A not visible. The worker then cancels A's registration
+        // (ForegroundEvidenceModule DIFFERENT_ACTIVE_ROOT, then applyRecheckPlan with no plan).
+        onScreen.set(OTHER_PACKAGE)
         sendWindowEventOnMain(blocker, OTHER_PACKAGE)
-        // The old callback is due after the production scheduler's real minimum delay, so wall
-        // time has to pass. Quiescence then drains what that callback handed back to the worker.
-        SystemClock.sleep(4_000L)
-        awaitQuiescent(blocker)
+        assertTrue(
+            "switching to B must drop A's scheduled recheck (scheduled=${scheduler.scheduledKeys()})",
+            awaitCondition { !scheduler.hasScheduled(PACKAGE) }
+        )
+        // Even if the old boundary time passes, nothing for A is left to lock the screen.
+        scheduler.advanceWhenQuiescent(blocker, grantedMillis)
 
         assertTrue(
             "a scheduled callback for an old foreground app must not lock after switching apps",
@@ -833,10 +882,17 @@ class AppRuleBlockerRecheckTest {
     fun essentialOverlayClearsForegroundEvidenceAndDoesNotReevaluateTheTarget() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
-        val blocker = AppRuleBlocker().apply {
+        val scheduler = FakeWakeScheduler(
+            initialWallClockMs = System.currentTimeMillis(),
+            initialElapsedRealtimeMs = SystemClock.elapsedRealtime()
+        )
+        val blocker = AppRuleBlocker(wakeScheduler = scheduler).apply {
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
+            wallClockMsProvider = { scheduler.currentWallClockMs }
+            elapsedRealtimeMsProvider = { scheduler.currentElapsedRealtimeMs }
         }
+        scheduler.deliverWakesOnMain(blocker)
         installObservation(blocker, emptyWindowObservation({ true }, { false }))
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
@@ -857,15 +913,33 @@ class AppRuleBlockerRecheckTest {
         awaitQuiescent(blocker)
         val evaluationsBeforeEssential = evaluations.get()
         sendWindowEventOnMain(blocker, service.packageName)
+        awaitQuiescent(blocker)
+        assertEquals(
+            "an essential overlay event must not re-evaluate the target from stale evidence",
+            evaluationsBeforeEssential,
+            evaluations.get()
+        )
 
         onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
-        // The recheck is due after the production scheduler's real minimum delay, so wall time
-        // has to pass. Quiescence then drains whatever that wake handed back to the worker.
-        SystemClock.sleep(2_000L)
-        awaitQuiescent(blocker)
+        assertTrue(
+            "the recheck must be registered, or the wake below proves nothing",
+            scheduler.hasScheduled(PACKAGE)
+        )
+        // The blocker registers its own recovery wake for the same key after this one, so count
+        // deliveries instead of asking whether the key is still scheduled.
+        val wakesDelivered = java.util.concurrent.atomic.AtomicInteger(0)
+        val deliverToMain = checkNotNull(scheduler.onWake)
+        scheduler.onWake = { key, token ->
+            if (key == PACKAGE) wakesDelivered.incrementAndGet()
+            deliverToMain(key, token)
+        }
+        // The virtual clock reaches the due time, so the wake is delivered to main. Quiescence
+        // then drains whatever that wake handed back to the worker.
+        scheduler.advanceWhenQuiescent(blocker, 1_000L)
+        assertTrue("the wake must have been delivered", wakesDelivered.get() >= 1)
 
         assertEquals(
-            "an essential overlay must not re-evaluate the target from stale evidence",
+            "a wake after an essential overlay must not re-evaluate the target from stale evidence",
             evaluationsBeforeEssential,
             evaluations.get()
         )
@@ -3727,6 +3801,37 @@ class AppRuleBlockerRecheckTest {
         override suspend fun finishSession(id: Long, endedAtMs: Long) = Unit
         override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) = Unit
         override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> = sessions
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = sessionsForUseDay(useDayId).sinceGeneration(generationStartedAtMs)
+        override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
+    }
+
+    /**
+     * Reports one session of [packageName] that began at [startedAtMs] and ends at [nowMs], so
+     * usage grows as a virtual clock moves. Sessions the blocker starts are ignored, which keeps
+     * the usage from being counted twice.
+     */
+    private class ForegroundSinceRepository(
+        private val useDayId: String,
+        private val packageName: String,
+        private val startedAtMs: Long,
+        private val nowMs: () -> Long
+    ) : CurrentUseDaySessionRepository {
+        override suspend fun startSession(useDayId: String, packageName: String, startedAtMs: Long) = 1L
+        override suspend fun finishSession(id: Long, endedAtMs: Long) = Unit
+        override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) = Unit
+        override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> =
+            listOf(
+                ForegroundSession(
+                    useDayId = this.useDayId,
+                    packageName = packageName,
+                    startedAtMs = startedAtMs,
+                    endedAtMs = nowMs()
+                )
+            )
 
         override suspend fun sessionsForUseDay(
             useDayId: String,
