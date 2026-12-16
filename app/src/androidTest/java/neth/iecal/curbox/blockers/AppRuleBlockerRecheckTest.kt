@@ -471,58 +471,74 @@ class AppRuleBlockerRecheckTest {
     fun positiveGuardianRemainderSchedulesARecheckWithoutAnotherWindowEvent() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
-        val blocker = AppRuleBlocker()
-        // The service shows no windows, as in the legacy read. The adapter counts how often the
-        // blocker looks at the windows.
-        val windowReads = java.util.concurrent.atomic.AtomicInteger()
+        val now = System.currentTimeMillis()
+        val grantedMillis = 3_000L
+        val scheduler = FakeWakeScheduler(
+            initialWallClockMs = now,
+            initialElapsedRealtimeMs = SystemClock.elapsedRealtime()
+        )
+        val blocker = AppRuleBlocker(wakeScheduler = scheduler).apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+            wallClockMsProvider = { scheduler.currentWallClockMs }
+            elapsedRealtimeMsProvider = { scheduler.currentElapsedRealtimeMs }
+        }
+        scheduler.deliverWakesOnMain(blocker)
         installObservation(
             blocker,
             scriptedObservation(
-                active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = null) },
+                active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE) },
                 windows = {
-                    windowReads.incrementAndGet()
                     AppRuleBlocker.ApplicationWindowSnapshot(
-                        packages = emptySet(),
-                        hasApplicationWindow = false,
-                        hasUnknownApplicationWindow = true
+                        packages = setOf(PACKAGE),
+                        hasApplicationWindow = true,
+                        hasUnknownApplicationWindow = false
                     )
-                },
-                interactive = ::deviceInteractive,
-                keyguardLocked = ::deviceKeyguardLocked
+                }
             )
         )
         val repository = EmptySessionRepository()
-        val now = System.currentTimeMillis()
         val useDayId = ConfigurableUseDayCalculator().idAt(now)
         val overrideState = AppRuleGuardianOverrides.grant(
             AppRuleOverrideState(useDayId),
             "target",
             useDayId,
-            grantedMillis = 3_000L,
+            grantedMillis = grantedMillis,
             grantedAtMs = now
         )
         setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
+        val overlay = installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
         setField(blocker, "launchablePackages", setOf(PACKAGE))
         setField(blocker, "overrideState", overrideState)
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
+        // The target rule allows nothing by itself, so only the guardian remainder keeps it open.
         coordinator.accept(snapshotWithTargetAllowance())
 
         sendWindowEventOnMain(blocker)
-        // The event itself reads the windows, so count only the reads after it settles.
-        awaitQuiescent(blocker)
-        val readsAfterEvent = windowReads.get()
+        assertTrue(
+            "the guardian remainder must schedule a recheck (scheduled=${scheduler.scheduledKeys()})",
+            awaitCondition { scheduler.hasScheduled(PACKAGE) }
+        )
+        assertEquals(
+            "the recheck must land where the guardian time ends",
+            now + grantedMillis,
+            scheduler.getScheduled(PACKAGE)?.dueAtWallClockMs
+        )
+        // A new rule denies everything, but no event tells the blocker about it. Only the
+        // scheduled recheck can show the cover.
         coordinator.accept(snapshotWithGlobalDeny())
-        // The production scheduler keeps a one second minimum delay, so allow the scheduled
-        // callback and its bounded visibility retries to run before asserting the read.
-        SystemClock.sleep(4_000L)
+        awaitQuiescent(blocker)
+        assertTrue("the denial must not show before the recheck is due", overlay.shown.isEmpty())
+
+        scheduler.advanceWhenQuiescent(blocker, grantedMillis)
 
         assertTrue(
-            "a positive guardian remainder must schedule a foreground recheck",
-            windowReads.get() > readsAfterEvent
+            "the recheck at the end of the guardian time must cover the app " +
+                "(covers=${overlay.shown.size}, scheduled=${scheduler.scheduledKeys()})",
+            awaitCondition { overlay.isCovered(PACKAGE) }
         )
         destroyOnMain(blocker)
     }
@@ -833,10 +849,17 @@ class AppRuleBlockerRecheckTest {
     fun essentialOverlayClearsForegroundEvidenceAndDoesNotReevaluateTheTarget() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
-        val blocker = AppRuleBlocker().apply {
+        val scheduler = FakeWakeScheduler(
+            initialWallClockMs = System.currentTimeMillis(),
+            initialElapsedRealtimeMs = SystemClock.elapsedRealtime()
+        )
+        val blocker = AppRuleBlocker(wakeScheduler = scheduler).apply {
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
+            wallClockMsProvider = { scheduler.currentWallClockMs }
+            elapsedRealtimeMsProvider = { scheduler.currentElapsedRealtimeMs }
         }
+        scheduler.deliverWakesOnMain(blocker)
         installObservation(blocker, emptyWindowObservation({ true }, { false }))
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
@@ -859,10 +882,14 @@ class AppRuleBlockerRecheckTest {
         sendWindowEventOnMain(blocker, service.packageName)
 
         onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
-        // The recheck is due after the production scheduler's real minimum delay, so wall time
-        // has to pass. Quiescence then drains whatever that wake handed back to the worker.
-        SystemClock.sleep(2_000L)
-        awaitQuiescent(blocker)
+        assertTrue(
+            "the recheck must be registered, or the wake below proves nothing",
+            scheduler.hasScheduled(PACKAGE)
+        )
+        // The virtual clock reaches the due time, so the wake is delivered to main. Quiescence
+        // then drains whatever that wake handed back to the worker.
+        scheduler.advanceWhenQuiescent(blocker, 1_000L)
+        assertFalse("the wake must have been delivered", scheduler.hasScheduled(PACKAGE))
 
         assertEquals(
             "an essential overlay must not re-evaluate the target from stale evidence",
