@@ -628,7 +628,7 @@ class AppRuleBlocker(
     internal var foregroundEvidenceRecordObserver: ((String) -> Unit)? = null
     /** Deterministic seam after an accessibility event read and before evidence mutation. */
     internal var foregroundEvidenceBeforeRecordObserver: (() -> Unit)? = null
-    /** Temporary seam for observing host publication before it reaches the worker handoff lock. */
+    /** Temporary seam for observing host publication before it reaches the worker handoff. */
     internal var runtimePublicationBeforeWorkerHandoff: ((RuntimeRevision) -> Unit)? = null
     /** Temporary seam for observing the external notification publication boundary. */
     internal var notificationPostObserver: ((LiveRuleNotificationModel) -> Unit)? = null
