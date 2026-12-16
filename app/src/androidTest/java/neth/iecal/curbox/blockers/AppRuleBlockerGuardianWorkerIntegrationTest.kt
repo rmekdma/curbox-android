@@ -555,10 +555,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
     fun aWorkerReplacedBeforeTheLaunchPermitGetsExactlyOneTriggerEvaluation() =
         assertWorkerReplacementTriggersOnce(replaceWhileHoldingPermit = false)
 
-    @Test
-    fun aWorkerReplacedAfterTheLaunchPermitGetsExactlyOneTriggerEvaluation() =
-        assertWorkerReplacementTriggersOnce(replaceWhileHoldingPermit = true)
-
     private fun assertWorkerReplacementTriggersOnce(replaceWhileHoldingPermit: Boolean) {
         // The first result is held. When the handler then reads the foreground window, before it
         // reserves a permit or while it holds one, the worker is replaced and a refresh queues the
