@@ -729,19 +729,27 @@ internal class ConfirmationHostFixture(
         it.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT
     }
 
-    fun externalEffectSnapshot(): ExternalEffectSnapshot = synchronized(
-        getField(blocker, "runtimeLock") as Any
-    ) {
-        ExternalEffectSnapshot(
-            pendingPermits = (getField(blocker, "pendingExternalEffects") as Set<*>)
-                .filterNotNull()
-                .toSet(),
-            inFlightCallbackCount =
-                (getField(blocker, "inFlightCallbacks") as java.util.concurrent.atomic.AtomicInteger)
-                    .get(),
-            owner = (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-                .currentOwner()
-        )
+    fun externalEffectSnapshot(): ExternalEffectSnapshot {
+        // The coordinator is main thread only. A broadcast observer already runs on main, and
+        // runOnMainSync from main would wait on itself. Read it before taking the lock so the
+        // test thread never holds the lock while it waits for main.
+        val coordinator = getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator
+        val owner = if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            coordinator.currentOwner()
+        } else {
+            onMain { coordinator.currentOwner() }
+        }
+        return synchronized(getField(blocker, "runtimeLock") as Any) {
+            ExternalEffectSnapshot(
+                pendingPermits = (getField(blocker, "pendingExternalEffects") as Set<*>)
+                    .filterNotNull()
+                    .toSet(),
+                inFlightCallbackCount =
+                    (getField(blocker, "inFlightCallbacks") as java.util.concurrent.atomic.AtomicInteger)
+                        .get(),
+                owner = owner
+            )
+        }
     }
 
     fun releaseOutcomeGate(

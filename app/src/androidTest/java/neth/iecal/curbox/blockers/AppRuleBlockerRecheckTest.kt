@@ -1248,7 +1248,7 @@ class AppRuleBlockerRecheckTest {
         assertEquals(
             currentRequestId,
             (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-                .currentOwner()?.screenRequestId
+                .currentOwnerOnMain()?.screenRequestId
         )
 
         onMain {
@@ -1280,7 +1280,7 @@ class AppRuleBlockerRecheckTest {
         assertEquals(
             replacementRequestId,
             (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-                .currentOwner()?.screenRequestId
+                .currentOwnerOnMain()?.screenRequestId
         )
 
         onMain {
@@ -1297,7 +1297,7 @@ class AppRuleBlockerRecheckTest {
         assertEquals(
             replacementRequestId,
             (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-                .currentOwner()?.screenRequestId
+                .currentOwnerOnMain()?.screenRequestId
         )
 
         onMain {
@@ -1315,7 +1315,7 @@ class AppRuleBlockerRecheckTest {
         assertEquals(
             null,
             (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-                .currentOwner()
+                .currentOwnerOnMain()
         )
         destroyOnMain(blocker)
     }
@@ -1387,7 +1387,7 @@ class AppRuleBlockerRecheckTest {
         assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
         assertEquals(
             LifecycleGeneration(2L),
-            coordinator.currentOwner()?.lifecycleGeneration
+            coordinator.currentOwnerOnMain()?.lifecycleGeneration
         )
 
         onMain {
@@ -1410,7 +1410,7 @@ class AppRuleBlockerRecheckTest {
                 receipt = receipt,
                 phase = GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
             ),
-            coordinator.currentOwner()?.confirmation
+            coordinator.currentOwnerOnMain()?.confirmation
         )
 
         onMain {
@@ -1445,7 +1445,7 @@ class AppRuleBlockerRecheckTest {
                 receipt = receipt,
                 phase = GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
             ),
-            coordinator.currentOwner()?.confirmation
+            coordinator.currentOwnerOnMain()?.confirmation
         )
         destroyOnMain(blocker)
     }
@@ -1470,7 +1470,7 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "serviceConnectionId", TEST_GUARDIAN_CONNECTION_ID)
         val coordinator = getField(blocker, "guardianApprovalCoordinator")
             as GuardianApprovalCoordinator
-        assertTrue(coordinator.openScreen(screenRequestId, PACKAGE, generation))
+        assertTrue(onMain { coordinator.openScreen(screenRequestId, PACKAGE, generation) })
         val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
 
         onMain {
@@ -1494,17 +1494,19 @@ class AppRuleBlockerRecheckTest {
                 receipt = receipt,
                 phase = GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
             ),
-            coordinator.currentOwner()?.confirmation
+            coordinator.currentOwnerOnMain()?.confirmation
         )
         assertTrue(
-            coordinator.timeOutConfirmation(
-                GuardianApprovalCoordinator.CheckIdentity(
-                    screenRequestId = screenRequestId,
-                    operationId = operationId,
-                    checkId = firstCheckId,
-                    lifecycleGeneration = generation
+            onMain {
+                coordinator.timeOutConfirmation(
+                    GuardianApprovalCoordinator.CheckIdentity(
+                        screenRequestId = screenRequestId,
+                        operationId = operationId,
+                        checkId = firstCheckId,
+                        lifecycleGeneration = generation
+                    )
                 )
-            )
+            }
         )
 
         onMain {
@@ -1527,7 +1529,7 @@ class AppRuleBlockerRecheckTest {
                 receipt = receipt,
                 phase = GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
             ),
-            coordinator.currentOwner()?.confirmation
+            coordinator.currentOwnerOnMain()?.confirmation
         )
 
         onMain {
@@ -1546,7 +1548,7 @@ class AppRuleBlockerRecheckTest {
         assertEquals(
             "a duplicate retry must not replace or complete the current request",
             retryCheckId,
-            coordinator.currentOwner()?.confirmation?.checkId
+            coordinator.currentOwnerOnMain()?.confirmation?.checkId
         )
         destroyOnMain(blocker)
     }
@@ -1563,17 +1565,22 @@ class AppRuleBlockerRecheckTest {
         val coordinator = getField(blocker, "guardianApprovalCoordinator")
             as GuardianApprovalCoordinator
         assertTrue(
-            coordinator.openScreen(
-                screenRequestId,
-                packageName,
-                LifecycleGeneration(generation)
-            )
+            onMain {
+                coordinator.openScreen(
+                    screenRequestId,
+                    packageName,
+                    LifecycleGeneration(generation)
+                )
+            }
         )
     }
 
+    /** The coordinator is main thread only, so a test reads it the way the service does. */
+    private fun GuardianApprovalCoordinator.currentOwnerOnMain() = onMain { currentOwner() }
+
     private fun activeGuardianPackageForTest(blocker: AppRuleBlocker): String? =
         (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-            .currentOwner()?.packageName
+            .currentOwnerOnMain()?.packageName
 
     private class QueuedDispatcher : CoroutineDispatcher() {
         private val queued = ArrayDeque<Runnable>()
@@ -1763,23 +1770,27 @@ class AppRuleBlockerRecheckTest {
             val operationId = "direct-grant-$screenRequestId"
             val checkId = "direct-check-$screenRequestId"
             assertTrue(
-                coordinator.beginConfirmation(
-                    screenRequestId,
-                    operationId,
-                    checkId,
-                    workReceipt
-                )
-            )
-            val owner = coordinator.currentOwner() ?: error("The approval screen should own the request.")
-            assertTrue(
-                coordinator.completeConfirmation(
-                    GuardianApprovalCoordinator.CheckIdentity(
+                onMain {
+                    coordinator.beginConfirmation(
                         screenRequestId,
                         operationId,
                         checkId,
-                        owner.lifecycleGeneration
+                        workReceipt
                     )
-                )
+                }
+            )
+            val owner = coordinator.currentOwnerOnMain() ?: error("The approval screen should own the request.")
+            assertTrue(
+                onMain {
+                    coordinator.completeConfirmation(
+                        GuardianApprovalCoordinator.CheckIdentity(
+                            screenRequestId,
+                            operationId,
+                            checkId,
+                            owner.lifecycleGeneration
+                        )
+                    )
+                }
             )
             checkPackage()
 
@@ -1803,7 +1814,7 @@ class AppRuleBlockerRecheckTest {
                 guardianActivities.size
             )
             assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
-            assertEquals(screenRequestId, coordinator.currentOwner()?.screenRequestId)
+            assertEquals(screenRequestId, coordinator.currentOwnerOnMain()?.screenRequestId)
         } finally {
             destroyOnMain(blocker)
         }
