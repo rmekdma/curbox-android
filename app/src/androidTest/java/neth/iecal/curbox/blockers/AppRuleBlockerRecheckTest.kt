@@ -400,10 +400,11 @@ class AppRuleBlockerRecheckTest {
             awaitCondition { callbackFinished.get() }
         )
         SystemClock.sleep(250L)
-        assertEquals(
-            "screen-off invalidation must discard an in-flight boundary plan",
-            0,
-            fakeScheduler.scheduledCount()
+        // The settlement wake is registered on every screen off, so only the target key counts.
+        assertFalse(
+            "screen-off invalidation must discard an in-flight boundary plan; scheduled=" +
+                fakeScheduler.scheduledKeys(),
+            fakeScheduler.hasScheduled(PACKAGE)
         )
         blocker.onDestroy()
     }
