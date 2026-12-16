@@ -913,7 +913,7 @@ class AppRuleBlocker(
         val initialRevision = RuntimeRevision(0L)
         latestRuntimeRevision = initialRevision
         val acceptedRuntime = AcceptedRuleRuntimeSnapshot(
-            runtime = ruleRuntimeSnapshotLocked(),
+            runtime = ruleRuntimeSnapshot(),
             runtimeRevision = initialRevision
         )
         return checkNotNull(installDecisionWorker(connectionGeneration, acceptedRuntime))
@@ -974,7 +974,7 @@ class AppRuleBlocker(
                             )
                         }
                         is DecisionOutcome.RestBoundaryReady -> {
-                            if (isReadyForChecks() && workerInstanceMatchesLocked(workerInstanceToken) &&
+                            if (isReadyForChecks() && workerInstanceMatches(workerInstanceToken) &&
                                 outcome.lifecycleGeneration == currentLifecycleGeneration() &&
                                 outcome.runtimeRevision == latestRuntimeRevision
                             ) {
@@ -1036,7 +1036,7 @@ class AppRuleBlocker(
         }
         check(::sessionRepository.isInitialized) { "app-rule session repository is not ready" }
         val acceptedRuntime = AcceptedRuleRuntimeSnapshot(
-            runtime = ruleRuntimeSnapshotLocked(),
+            runtime = ruleRuntimeSnapshot(),
             runtimeRevision = latestRuntimeRevision
         )
         return installDecisionWorker(
@@ -1047,9 +1047,6 @@ class AppRuleBlocker(
     }
 
     private fun ruleRuntimeSnapshot(): RuleRuntimeSnapshot =
-        ruleRuntimeSnapshotLocked()
-
-    private fun ruleRuntimeSnapshotLocked(): RuleRuntimeSnapshot =
         RuleRuntimeSnapshot(
             snapshot = snapshot.snapshot(),
             resetTime = resetTime,
@@ -1271,7 +1268,7 @@ class AppRuleBlocker(
     ): Boolean =
         isReadyForChecks() &&
             outcome.lifecycleGeneration == currentLifecycleGeneration() &&
-            workerInstanceMatchesLocked(workerInstanceToken) &&
+            workerInstanceMatches(workerInstanceToken) &&
             outcome.acceptedRuntimeRevision == latestRuntimeRevision &&
             (outcome.publicationStatus == PublicationStatus.PUBLISHED ||
                 outcome.publicationStatus == PublicationStatus.DEFERRED)
@@ -1287,7 +1284,7 @@ class AppRuleBlocker(
         val evidenceAtElapsedMs = observationElapsedRealtimeMs()
         // This check is the one before the observer: recording evidence below calls nothing, so
         // the observer runs in the same main task with nothing between.
-        if (!isCurrentWorkerRequestLocked(workerInstanceToken, request, accepted) ||
+        if (!isCurrentWorkerRequest(workerInstanceToken, request, accepted) ||
             foregroundEvidenceSuspended
         ) return
         if (request.reason != ObservationKind.SYNTHETIC_RECHECK) {
@@ -1311,16 +1308,9 @@ class AppRuleBlocker(
         request: DecisionRequest,
         accepted: AcceptedRuleRuntimeSnapshot
     ): Boolean =
-        isCurrentWorkerRequestLocked(workerInstanceToken, request, accepted)
-
-    private fun isCurrentWorkerRequestLocked(
-        workerInstanceToken: AppRuleWorkerInstanceToken,
-        request: DecisionRequest,
-        accepted: AcceptedRuleRuntimeSnapshot
-    ): Boolean =
         isReadyForChecks() &&
             request.lifecycleGeneration == currentLifecycleGeneration() &&
-            workerInstanceMatchesLocked(workerInstanceToken) &&
+            workerInstanceMatches(workerInstanceToken) &&
             accepted.runtimeRevision == latestRuntimeRevision
 
     /** Private compatibility seam for the direct scheduler tests; production supplies the token. */
@@ -1332,7 +1322,7 @@ class AppRuleBlocker(
         workerInstanceToken: AppRuleWorkerInstanceToken?,
         update: RecheckPlanUpdate
     ) {
-        if (!isCurrentWorkerRecheckBaseLocked(workerInstanceToken, update)) {
+        if (!isCurrentWorkerRecheckBase(workerInstanceToken, update)) {
             return
         }
         val latestSourceOrder = latestRecheckPlanSourceOrderByPackage[update.packageName]
@@ -1371,24 +1361,18 @@ class AppRuleBlocker(
         workerInstanceToken: AppRuleWorkerInstanceToken?,
         update: RecheckPlanUpdate
     ): Boolean =
-        isCurrentWorkerRecheckLocked(workerInstanceToken, update)
-
-    private fun isCurrentWorkerRecheckLocked(
-        workerInstanceToken: AppRuleWorkerInstanceToken?,
-        update: RecheckPlanUpdate
-    ): Boolean =
-        isCurrentWorkerRecheckBaseLocked(workerInstanceToken, update) &&
+        isCurrentWorkerRecheckBase(workerInstanceToken, update) &&
             latestRecheckPlanSourceOrderByPackage[update.packageName] ==
                 update.sourceOrderIdentity
 
-    private fun isCurrentWorkerRecheckBaseLocked(
+    private fun isCurrentWorkerRecheckBase(
         workerInstanceToken: AppRuleWorkerInstanceToken?,
         update: RecheckPlanUpdate
     ): Boolean =
         isReadyForChecks() &&
             !foregroundEvidenceSuspended &&
             update.lifecycleGeneration == currentLifecycleGeneration() &&
-            (workerInstanceToken == null || workerInstanceMatchesLocked(workerInstanceToken)) &&
+            (workerInstanceToken == null || workerInstanceMatches(workerInstanceToken)) &&
             latestRuntimeRevision == update.acceptedRuntimeRevision
 
     fun doAppRuleCheck(event: AccessibilityEvent?) {
@@ -1480,7 +1464,7 @@ class AppRuleBlocker(
         succeeded: Boolean
     ) {
         fun isCurrent(): Boolean =
-            isReadyForChecks() && workerInstanceMatchesLocked(workerInstanceToken)
+            isReadyForChecks() && workerInstanceMatches(workerInstanceToken)
         if (!isCurrent()) return
         try {
             fun publishBroadcast(intent: Intent): Boolean {
@@ -1771,7 +1755,7 @@ class AppRuleBlocker(
         }
     }
 
-    private fun isNotificationPublicationCurrentLocked(
+    private fun isNotificationPublicationCurrent(
         candidate: PendingNotificationPublication,
         connectionGeneration: Long,
         generation: Long
@@ -1787,7 +1771,7 @@ class AppRuleBlocker(
         connectionGeneration: Long,
         generation: Long
     ) {
-        if (isNotificationPublicationCurrentLocked(candidate, connectionGeneration, generation)) {
+        if (isNotificationPublicationCurrent(candidate, connectionGeneration, generation)) {
             lastPostedNotificationModel = model
             pendingNotificationPublication = null
         }
@@ -1802,7 +1786,7 @@ class AppRuleBlocker(
     private fun currentLifecycleGeneration(): LifecycleGeneration =
         LifecycleGeneration(lifecycleGeneration.get().coerceAtLeast(1L))
 
-    private fun workerInstanceMatchesLocked(token: AppRuleWorkerInstanceToken): Boolean {
+    private fun workerInstanceMatches(token: AppRuleWorkerInstanceToken): Boolean {
         return currentWorkerInstanceToken?.value == token.value
     }
 
@@ -2157,7 +2141,7 @@ class AppRuleBlocker(
         workerInstanceToken: AppRuleWorkerInstanceToken,
         @Suppress("UNUSED_PARAMETER") outcome: DecisionOutcome.SettlementFinished
     ) {
-        if (!isReadyForChecks() || !workerInstanceMatchesLocked(workerInstanceToken)) {
+        if (!isReadyForChecks() || !workerInstanceMatches(workerInstanceToken)) {
             return
         }
         if (outcome.succeeded && outcome.result?.committed == true) startPluginSettlement()
@@ -2778,7 +2762,7 @@ class AppRuleBlocker(
      *
      * The outcome carries the evaluation's revision and its allowed verdict, not the settings it
      * was built from. A dismissal is sent only if the settings store still matches what the
-     * runtime applied, the same rule the ALLOWED confirmation uses ([settingsMatchRuntimeLocked]).
+     * runtime applied, the same rule the ALLOWED confirmation uses ([settingsMatchRuntime]).
      * The store read suspends, so the first pass only rules out a dismissal and keeps the wake
      * armed, and the second pass decides again after the read. Only the read and the snapshot
      * normalization run on IO. The second pass and the broadcast are one owner task, so the
@@ -2828,7 +2812,7 @@ class AppRuleBlocker(
         checkOwner("guardianDismissalIntent")
         val request = outcome.request
         val owner = guardianApprovalCoordinator.currentOwner()
-        if (!isReadyForChecks() || !workerInstanceMatchesLocked(workerInstanceToken) ||
+        if (!isReadyForChecks() || !workerInstanceMatches(workerInstanceToken) ||
             outcome.runtimeRevision != latestRuntimeRevision ||
             request.lifecycleGeneration != currentLifecycleGeneration() ||
             owner?.screenRequestId != request.screenRequestId ||
@@ -2862,7 +2846,7 @@ class AppRuleBlocker(
             owner.confirmation?.phase == GuardianApprovalCoordinator.ConfirmationPhase.CHECKING ||
             owner.confirmation?.phase == GuardianApprovalCoordinator.ConfirmationPhase.OFFERED
         ) return null
-        if (latestSettings != null && !settingsMatchRuntimeLocked(latestSettings, normalizedLatest)) {
+        if (latestSettings != null && !settingsMatchRuntime(latestSettings, normalizedLatest)) {
             return null
         }
         return Intent(GuardianApprovalActivity.INTENT_ACTION_AUTO_DISMISS)
@@ -3102,7 +3086,7 @@ class AppRuleBlocker(
         // Each gate below stores why it refused, so the end of this function can tell a result
         // that was replaced from one that failed after it matched.
         var gate = GuardianOutcomeGate.MATCH
-        if (!isCurrentGuardianApprovalOutcomeLocked(outcome, workerInstanceToken)) {
+        if (!isCurrentGuardianApprovalOutcome(outcome, workerInstanceToken)) {
             return
         }
         val deadlineElapsedRealtimeMs = guardianConfirmationDeadlineElapsedRealtimeMs
@@ -3119,7 +3103,7 @@ class AppRuleBlocker(
         }
         // One gate before the calls below. Nothing runs between it and the offer except those
         // reads, so the offer repeats the gate after them.
-        gate = classifyGuardianOutcomeLocked(
+        gate = classifyGuardianOutcome(
             outcome,
             workerInstanceToken,
             latestSettings,
@@ -3145,7 +3129,7 @@ class AppRuleBlocker(
                 waitingForConfirmationTimeout = true
                 return
             }
-            gate = classifyGuardianOutcomeLocked(
+            gate = classifyGuardianOutcome(
                 outcome,
                 workerInstanceToken,
                 latestSettings,
@@ -3282,11 +3266,6 @@ class AppRuleBlocker(
 
     private fun isCurrentGuardianApprovalCheck(
         request: GuardianApprovalEvaluationRequest
-    ): Boolean =
-        isCurrentGuardianApprovalCheckLocked(request)
-
-    private fun isCurrentGuardianApprovalCheckLocked(
-        request: GuardianApprovalEvaluationRequest
     ): Boolean {
         if (!isReadyForChecks() ||
             request.lifecycleGeneration != currentLifecycleGeneration() ||
@@ -3306,17 +3285,11 @@ class AppRuleBlocker(
     private fun isCurrentGuardianApprovalOutcome(
         outcome: DecisionOutcome.GuardianApprovalEvaluationReady,
         workerInstanceToken: AppRuleWorkerInstanceToken
-    ): Boolean =
-        isCurrentGuardianApprovalOutcomeLocked(outcome, workerInstanceToken)
-
-    private fun isCurrentGuardianApprovalOutcomeLocked(
-        outcome: DecisionOutcome.GuardianApprovalEvaluationReady,
-        workerInstanceToken: AppRuleWorkerInstanceToken
     ): Boolean = isReadyForChecks() &&
         outcome.request.lifecycleGeneration == currentLifecycleGeneration() &&
-        workerInstanceMatchesLocked(workerInstanceToken) &&
+        workerInstanceMatches(workerInstanceToken) &&
         outcome.acceptedRuntimeRevision == latestRuntimeRevision &&
-        isCurrentGuardianApprovalCheckLocked(outcome.request)
+        isCurrentGuardianApprovalCheck(outcome.request)
 
     /**
      * Why a guardian evaluation outcome cannot be used, checked in this order. The answer comes
@@ -3348,35 +3321,35 @@ class AppRuleBlocker(
         settings: Settings
     ): GuardianOutcomeGate {
         val normalizedSnapshot = normalizedGuardianSnapshot(settings)
-        return classifyGuardianOutcomeLocked(outcome, workerInstanceToken, settings, normalizedSnapshot)
+        return classifyGuardianOutcome(outcome, workerInstanceToken, settings, normalizedSnapshot)
     }
 
     private fun normalizedGuardianSnapshot(settings: Settings): AppRuleSnapshot? =
         runCatching { settings.appRuleSnapshot.normalized().takeIf { it.isValid } }.getOrNull()
 
-    private fun classifyGuardianOutcomeLocked(
+    private fun classifyGuardianOutcome(
         outcome: DecisionOutcome.GuardianApprovalEvaluationReady,
         workerInstanceToken: AppRuleWorkerInstanceToken,
         settings: Settings,
         normalizedSnapshot: AppRuleSnapshot?
     ): GuardianOutcomeGate = when {
-        !isCurrentGuardianApprovalCheckLocked(outcome.request) ->
+        !isCurrentGuardianApprovalCheck(outcome.request) ->
             GuardianOutcomeGate.CHECK_NOT_CURRENT
         // Before the revision: a replaced worker can also be a stale revision, and only the
         // replacement needs a trigger.
-        !workerInstanceMatchesLocked(workerInstanceToken) -> GuardianOutcomeGate.WORKER_REPLACED
+        !workerInstanceMatches(workerInstanceToken) -> GuardianOutcomeGate.WORKER_REPLACED
         outcome.acceptedRuntimeRevision != latestRuntimeRevision -> GuardianOutcomeGate.SUPERSEDED
-        !settingsMatchRuntimeLocked(settings, normalizedSnapshot) ->
+        !settingsMatchRuntime(settings, normalizedSnapshot) ->
             GuardianOutcomeGate.SETTINGS_DIFFER
         else -> GuardianOutcomeGate.MATCH
     }
 
-    private fun settingsMatchRuntimeLocked(
+    private fun settingsMatchRuntime(
         settings: Settings,
         normalizedSnapshot: AppRuleSnapshot?
     ): Boolean {
         if (normalizedSnapshot == null) return false
-        val runtime = ruleRuntimeSnapshotLocked()
+        val runtime = ruleRuntimeSnapshot()
         return normalizedSnapshot == runtime.snapshot &&
             safeResetTime(settings.useDayResetHour, settings.useDayResetMinute) == runtime.resetTime &&
             settings.useDayGenerationStartedAtMs == runtime.useDayGenerationStartedAtMs &&
