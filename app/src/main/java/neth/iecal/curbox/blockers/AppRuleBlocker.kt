@@ -1377,6 +1377,7 @@ class AppRuleBlocker(
 
     fun doAppRuleCheck(event: AccessibilityEvent?) {
         if (event == null) return
+        checkOwner("doAppRuleCheck")
         val capturedBoundary = captureLifecycleBoundary() ?: return
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val eventPackageName = event.packageName?.toString()?.trim().orEmpty()
@@ -2195,6 +2196,7 @@ class AppRuleBlocker(
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (!isReadyForChecks()) return
+            checkOwner("screenReceiver")
             val connectionGeneration = lifecycleGeneration.get()
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> handleScreenOff()
@@ -4036,6 +4038,7 @@ class AppRuleBlocker(
         observationAttempt: Int,
         postAttempt: Int
     ) {
+        checkOwner("runVisibleApplicationCheck")
         if (!isReadyForChecks(connectionGeneration) ||
             recheckGeneration.get() != observationGeneration
         ) return
