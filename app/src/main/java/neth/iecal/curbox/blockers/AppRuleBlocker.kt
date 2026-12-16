@@ -841,17 +841,11 @@ class AppRuleBlocker(
                             if (applyFirstSettings(connectionGeneration, settings, onReady)) {
                                 return@postToOwner
                             }
-                            val accepted = applyAndSubmitRuntimePublication(
+                            applyAndSubmitRuntimePublication(
                                 connectionGeneration = connectionGeneration,
                                 settings = settings
                             )
                             if (!isReadyForChecks(connectionGeneration)) return@postToOwner
-                            if (accepted) {
-                                postVisibleApplicationCheck(
-                                    connectionGeneration = connectionGeneration,
-                                    observationKind = ObservationKind.REFRESH
-                                )
-                            }
                             updateLiveNotification()
                         }
                     }
@@ -1232,6 +1226,10 @@ class AppRuleBlocker(
      * Main thread. The one place a runtime publication gets its source order identity and
      * revision, in the same task that applies [settings], so both follow apply order. False when
      * the connection is not ready or ended, and then nothing is published.
+     *
+     * A new revision makes main drop every result still being evaluated, and the publication
+     * request carries no root or windows to judge again. So each publication also looks at what
+     * is on screen now, or a denied app could stay open until the next event or minute tick.
      */
     private fun applyAndSubmitRuntimePublication(
         connectionGeneration: Long,
@@ -1258,6 +1256,10 @@ class AppRuleBlocker(
             enqueueCurrentGuardianApprovalEvaluation(connectionGeneration)
             enqueueGuardianDismissalCheck()
             scheduleNextSettlementAlarm()
+            postVisibleApplicationCheck(
+                connectionGeneration = connectionGeneration,
+                observationKind = ObservationKind.REFRESH
+            )
         }
         return accepted
     }
@@ -1271,19 +1273,12 @@ class AppRuleBlocker(
         checkOwner("publishRefreshTrigger")
         publishTriggerPublication(connectionGeneration)
         if (!isReadyForChecks(connectionGeneration)) return
-        // A refresh is also useful when the package reader returned the same set: the
-        // window/root provider may have recovered since the last event.
-        postVisibleApplicationCheck(
-            connectionGeneration = connectionGeneration,
-            observationKind = ObservationKind.REFRESH
-        )
         updateLiveNotification()
     }
 
     /**
-     * Main thread. The publication steps of a trigger without the visible application check.
-     * False when nothing was published: not ready, no settings applied yet, or the connection
-     * ended.
+     * Main thread. The publication steps of a trigger. False when nothing was published: not
+     * ready, no settings applied yet, or the connection ended.
      */
     private fun publishTriggerPublication(connectionGeneration: Long): Boolean {
         checkOwner("publishTriggerPublication")

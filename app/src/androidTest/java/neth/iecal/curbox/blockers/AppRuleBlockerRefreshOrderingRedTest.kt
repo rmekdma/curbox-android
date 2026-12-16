@@ -112,6 +112,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
         blocker.screenInteractiveProvider = { true }
         blocker.keyguardLockedProvider = { false }
         blocker.evaluationResultObserver = { evaluation -> visibleChecks += evaluation }
+        val postedChecks = HeldVisibleChecks(blocker)
         snapshotCoordinator.accept(initialSnapshot)
         invokePrivate(blocker, "createDecisionWorker", 1L)
         val releaseOldEvaluation = CompletableDeferred<Unit>()
@@ -152,10 +153,10 @@ class AppRuleBlockerRefreshOrderingRedTest {
             val finalGeneration = generationAfterLatestRefresh
             timeline += "latest value applied generation=$finalGeneration"
 
-            // The production receiver and settings collector both post this same reconciliation
-            // after their shared publication critical section. Invoke the real reconciliation
-            // method synchronously so the result is deterministic and observable here.
-            invokePrivate(blocker, "checkCurrentlyVisibleApplications")
+            // Each publication posted its own visible check. The stale value's check belongs to an
+            // older generation and does nothing, so one evaluation follows.
+            assertEquals(2, postedChecks.size)
+            postedChecks.runAll()
             assertTrue(
                 "visible reconciliation did not reach the worker outcome",
                 awaitCondition { visibleChecks.size == 1 }
@@ -205,11 +206,6 @@ class AppRuleBlockerRefreshOrderingRedTest {
             val oldEvaluationStarted = CompletableDeferred<Unit>()
             val blockFirstEvaluation = AtomicBoolean(true)
             val acceptReplacementEvaluation = AtomicBoolean(false)
-            val visibleReconciliations = CopyOnWriteArrayList<Runnable>()
-            blocker.visibleApplicationCheckPostDelayed = { runnable, _ ->
-                visibleReconciliations += runnable
-                true
-            }
             val oldEvaluationRevision = AtomicReference<RuntimeRevision?>(null)
             val currentEvaluationOutcomes = AtomicInteger(0)
             val observerCalls = AtomicInteger(0)
@@ -261,13 +257,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 latestRevision,
                 oldEvaluationRevision.get()
             )
-            invokePrivate(
-                blocker,
-                "postVisibleApplicationCheck",
-                0L,
-                1L
-            )
-            assertEquals(1, visibleReconciliations.size)
+            assertEquals("the publication must post a visible check", 1, postedChecks.size)
             timeline += "replacement visible reconciliation posted"
             releaseOldEvaluation.complete(Unit)
             timeline += "old visible evaluation released"
@@ -294,7 +284,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 }
             )
             acceptReplacementEvaluation.set(true)
-            visibleReconciliations.single().run()
+            postedChecks.runAll()
 
             assertTrue(
                 "accepted no-op revision lost the visible replacement evaluation: " +
@@ -344,10 +334,9 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 timeline = fixture.timeline
             )
             assertTrue("publication N was not accepted", accepted)
-            // The production refresh receiver posts this reconciliation after publication. Run
-            // the same check synchronously so the worker handoff and visible result are observed
-            // without relying on a Handler timing window.
-            invokePrivate(fixture.blocker, "checkCurrentlyVisibleApplications")
+            // The visible check that the publication posted. Running it here shows the worker
+            // handoff and the visible result without relying on a Handler timing window.
+            fixture.postedChecks.runAll()
             val replacementPublished = awaitCondition { fixture.visibleChecks.size == 1 }
             assertTrue(
                 "replacement did not publish the accepted evaluation: " +
@@ -436,7 +425,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
             // happens after revision 2 is under test.
             val generationAfterRevision2 =
                 (getField(fixture.blocker, "recheckGeneration") as AtomicLong).get()
-            invokePrivate(fixture.blocker, "checkCurrentlyVisibleApplications")
+            fixture.postedChecks.runAll()
             val revision2Published = awaitCondition {
                 acceptedRuntime(fixture.blocker).runtimeRevision == revision2 &&
                     fixture.visibleChecks.size == 1
@@ -640,7 +629,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 assertTrue("newer publication did not finish", newerPublicationCompleted.isCompleted)
 
                 fixture.visibleChecks.clear()
-                invokePrivate(fixture.blocker, "checkCurrentlyVisibleApplications")
+                fixture.postedChecks.runAll()
                 assertTrue(
                     "final replacement did not publish a visible evaluation",
                     awaitCondition { fixture.visibleChecks.isNotEmpty() }
@@ -727,8 +716,28 @@ class AppRuleBlockerRefreshOrderingRedTest {
         val refreshMutex: Mutex,
         val sourceOrderSequencer: AtomicConnectionScopedSourceOrderSequencer,
         val visibleChecks: CopyOnWriteArrayList<AppRulesEvaluation>,
+        val postedChecks: HeldVisibleChecks,
         val timeline: CopyOnWriteArrayList<String>
     )
+
+    /**
+     * Holds the visible application checks that [blocker] posts until [runAll], so a test decides
+     * when they run. Every runtime publication posts one.
+     */
+    private class HeldVisibleChecks(blocker: AppRuleBlocker) {
+        private val held = CopyOnWriteArrayList<Runnable>()
+        val size: Int get() = held.size
+
+        init {
+            blocker.visibleApplicationCheckPostDelayed = { runnable, _ -> held.add(runnable) }
+        }
+
+        fun runAll() = onMain {
+            val due = held.toList()
+            held.removeAll(due)
+            due.forEach { it.run() }
+        }
+    }
 
     private fun createProductionHandoffFixture(
         initialSnapshot: AppRuleSnapshot
@@ -779,6 +788,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
         blocker.screenInteractiveProvider = { true }
         blocker.keyguardLockedProvider = { false }
         blocker.evaluationResultObserver = { evaluation -> visibleChecks += evaluation }
+        val postedChecks = HeldVisibleChecks(blocker)
         snapshotCoordinator.accept(initialSnapshot)
         invokePrivate(blocker, "createDecisionWorker", 1L)
 
@@ -789,6 +799,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
             refreshMutex = refreshMutex,
             sourceOrderSequencer = sourceOrderSequencer,
             visibleChecks = visibleChecks,
+            postedChecks = postedChecks,
             timeline = timeline
         )
     }

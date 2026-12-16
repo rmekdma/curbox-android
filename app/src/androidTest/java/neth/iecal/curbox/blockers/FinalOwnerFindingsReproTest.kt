@@ -36,7 +36,6 @@ import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,8 +53,8 @@ import java.util.concurrent.atomic.AtomicReference
  * [AppRuleBlocker], seen only through its injected ports and the guardian broadcasts.
  *
  * Each finding test asserts the behavior a user would want, so a failure is the finding
- * reproduced. The fo3Gap test is the exception: it records a known gap. Each has a control that
- * differs in one step and must pass, which shows the asserts can see the effects at all.
+ * reproduced. Each has a control that differs in one step and must pass, which shows the asserts
+ * can see the effects at all.
  *
  * Timing seam: [HeldEvaluationRepository] holds one evaluation inside the injected session
  * repository (`AppRuleDeps.sessionRepository`, read by the worker at AppRuleEnforcement.kt:44).
@@ -347,37 +346,39 @@ class FinalOwnerFindingsReproTest {
     }
 
     /**
-     * The gap. The service connects with A in front and no accessibility event names A. Setup's
-     * RECONNECT check finds A through the active root and dispatches a SYNTHETIC_RECHECK request.
-     * Its evaluation is held, a guardian approval check republishes the runtime (ARB:3122-3144),
-     * so A's result carries an older revision and main drops it (ARB:1432-1441).
+     * The service connects with A in front and no accessibility event names A. Setup's RECONNECT
+     * check finds A through the active root and dispatches a SYNTHETIC_RECHECK request. While its
+     * evaluation is held, a guardian approval check republishes the runtime, so A's result carries
+     * an older revision and main drops it.
      *
-     * A runtime publication request has no root and no windows. The worker re-judges A from it
-     * only through the last real signal of its own evidence module, and no REAL_EVENT ever
-     * reached this worker, so nothing names A. The guardian refresh posts no visible check, and a
-     * CONFIRMED guardian close posts none either. The next re-judge is the minute ticker, which
-     * covered A after 59.9 s in both measured device runs.
+     * The publication request itself cannot re-judge A: it has no root and no windows, and no
+     * REAL_EVENT ever reached this worker. Only the visible application check that comes with
+     * every publication can. Without it A stayed uncovered until the minute ticker, 59.9 s in
+     * both measured device runs.
      *
-     * This records today's behavior, it is not the wanted one. The state is the fixture's: on a
-     * device the guardian screen closes its owner in onStop, so with a single window no approval
-     * check runs while A is in front. Once every revision bump also posts a visible check, this
-     * fails: then assert a cover within [FO3_USER_BOUND_MS], as the control does.
+     * The check must not start another publication. Each one posts a check again, so that would
+     * never end. The count is compared after the sequence settled, not to a fixed number, because
+     * setup may still deliver the first settings value a second time.
      *
-     * Wake is not driven here. The worker never receives SCREEN_WAKE, USER_PRESENT or RECONNECT
-     * (only REAL_EVENT, SCREEN_OFF, SYNTHETIC_RECHECK and the REFRESH publication are submitted,
-     * ARB:1307 and 1763), so ForegroundEvidenceModule:23-28 clears only the host's own module,
-     * and a wake after an earlier A event leaves the worker's last real signal on A. The screen
-     * broadcasts are protected, so a test cannot send them. Setup's RECONNECT check is the one
-     * entry that reaches the same worker state without a real event.
+     * The state is the fixture's: on a device the guardian screen closes its owner in onStop, so
+     * with a single window no approval check runs while A is in front.
      */
     @Test
-    fun fo3Gap_deniedFrontAppFromTheReconnectCheckStaysUncoveredAfterGuardianRefreshDropsItsInFlightResult() {
+    fun fo3Gap_deniedFrontAppFromTheReconnectCheckIsCoveredAfterGuardianRefreshDropsItsInFlightResult() {
         Fixture(withGuardianScreen = true, frontAtSetup = DENIED, holdAtReconnect = true).use { fixture ->
             fixture.runFo3GapSequence(Bump.APPROVAL_CHECK)
 
             val coveredAfterMs = fixture.awaitCoverOf(DENIED, FO3_GAP_MEASURE_LIMIT_MS)
             val report = fixture.reportGap("fo3Gap", coveredAfterMs)
-            assertNull("$report\n" + fixture.timelineText(), coveredAfterMs)
+            assertTrue(
+                "$report\n" + fixture.timelineText(),
+                coveredAfterMs != null && coveredAfterMs <= FO3_USER_BOUND_MS
+            )
+            fixture.assertCoversExplainedByCurrentRevision()
+            fixture.settle()
+            val settledPublications = fixture.publicationCount()
+            fixture.settle()
+            assertEquals(fixture.timelineText(), settledPublications, fixture.publicationCount())
         }
     }
 
@@ -941,6 +942,8 @@ class FinalOwnerFindingsReproTest {
             return "$name: $uncovered; $cause. Scheduled wakes are never delivered by the fake " +
                 "scheduler, production would deliver them; the minute ticker is not in this window."
         }
+
+        fun publicationCount(): Int = publications.get()
 
         fun reportGap(name: String, coveredAfterMs: Long?): String =
             describeGap(name, coveredAfterMs).also {
