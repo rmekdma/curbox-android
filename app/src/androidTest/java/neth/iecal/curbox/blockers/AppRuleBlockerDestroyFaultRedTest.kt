@@ -15,7 +15,6 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.RoomUsageResetRepository
 import neth.iecal.curbox.data.models.AppRule
@@ -56,6 +55,7 @@ import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.UsageResetManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -223,6 +223,11 @@ class AppRuleBlockerDestroyFaultRedTest {
             oldEvaluationRelease.countDown()
             oldNotificationRelease.countDown()
             check(awaitJobCompleted(oldNotificationJob)) { "old notification job did not finish" }
+            val workerDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
+            while (oldWorker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < workerDeadline) {
+                Thread.yield()
+            }
+            check(!oldWorker.drainSnapshot().hasWork) { "old decision worker did not finish after destroy" }
             // Before the replacement exists, so nothing else can explain a change. The live
             // notification stays unpublished because destroy cancelled the in-flight work, not
             // because of a connection id.
@@ -279,11 +284,19 @@ class AppRuleBlockerDestroyFaultRedTest {
         }
     }
 
+    /**
+     * What a reconnect recovers from the durable store: the usage session a dead connection left
+     * open is closed, and the new blocker blocks the target by the stored rule and the time that
+     * session spent. What a destroyed blocker leaves behind is held by the pending post tests.
+     */
     @Test
-    fun concurrentPendingWorkStopsAndReconnectRecoversDurableState() {
+    fun reconnectClosesOpenUsageSessionAndNewBlockerBlocksWithStoredRules() {
         val nowMs = System.currentTimeMillis()
         val useDayId = ConfigurableUseDayCalculator().idAt(nowMs)
-        val repository = DestroyRaceRepository()
+        val repository = DestroyRaceRepository().apply {
+            releaseNotificationRead()
+            releaseDecisionRead()
+        }
         runBlocking {
             repository.startSession(
                 useDayId = useDayId,
@@ -306,191 +319,38 @@ class AppRuleBlockerDestroyFaultRedTest {
             )
         }
         check(repository.openSessionCount(useDayId) == 1) {
-            "the bounded destroy race must begin with an open durable session"
+            "the reconnect must begin with an open durable session"
         }
-
         val service = recordingService()
         val evaluations = CopyOnWriteArrayList<AppRulesEvaluation>()
-        val notificationPostings = CopyOnWriteArrayList<LiveRuleNotificationModel>()
-        val notificationUpdateEntered = CountDownLatch(1)
-        val notificationUpdateRelease = CountDownLatch(1)
-        val notificationUpdateCompleted = CountDownLatch(1)
-        val callbackEntered = CountDownLatch(1)
-        val callbackRelease = CountDownLatch(1)
-        val blockWindowProvider = AtomicReference(false)
-        val callbackThread = AtomicReference<Thread?>(null)
-        val decisionThread = AtomicReference<Thread?>(null)
+
+        // Traverse the production tracker setup, which owns the reconnect recovery call. The
+        // local repository seam only supplies a durable fixture with an actually open row.
+        val tracker = AppUsageTracker().apply {
+            sessionRepositoryOverrideForTesting = { repository }
+        }
+        try {
+            tracker.setup(service)
+            assertEquals("reconnect left the durable session unfinished", 0, repository.openSessionCount(useDayId))
+        } finally {
+            tracker.onDestroy()
+        }
+
         val blocker = configureBlocker(
             repository = repository,
             service = service,
             snapshot = snapshotWithSpentTargetAllowance(),
-            observer = { evaluation -> evaluations += evaluation },
-            observationOf = { _ ->
-                scriptedObservation(
-                    active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
-                    windows = {
-                        if (blockWindowProvider.get()) {
-                            callbackEntered.countDown()
-                            callbackRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                        }
-                        AppRuleBlocker.ApplicationWindowSnapshot(
-                            packages = setOf(TARGET_PACKAGE),
-                            hasApplicationWindow = true,
-                            hasUnknownApplicationWindow = false,
-                            applicationWindowCount = 1
-                        )
-                    }
-                ).source
-            }
-        ).apply {
-            notificationBeforeFrameworkCallObserver = { _ ->
-                notificationUpdateEntered.countDown()
-                try {
-                    notificationUpdateRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                } finally {
-                    notificationUpdateCompleted.countDown()
-                }
-            }
-            notificationPublicationObserver = { model -> notificationPostings += model }
-            visibleApplicationCheckPostDelayed = { runnable, _ ->
-                callbackThread.set(Thread(runnable, "ticket15-visible-callback"))
-                true
-            }
-            visibleApplicationCheckRemoveCallbacks = {}
-        }
-        setField(blocker, "sourceOrderSequencer",
-            AtomicConnectionScopedSourceOrderSequencer(initialSourceOrder = 100L))
-        val refreshMutex = getField(blocker, "refreshMutex") as Mutex
-        val scope = getField(blocker, "scope") as CoroutineScope
-        val parentJob = checkNotNull(scope.coroutineContext[Job])
+            observer = { evaluations += it }
+        )
         try {
-            runBlocking { refreshMutex.lock() }
-            val childrenBeforeRefresh = parentJob.children.toSet()
-            val refreshReceiver = getField(blocker, "refreshReceiver") as BroadcastReceiver
-            onMain { refreshReceiver.onReceive(service, Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)) }
-            val refreshDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            var refreshJob: Job? = null
-            while (refreshJob == null && android.os.SystemClock.elapsedRealtime() < refreshDeadline) {
-                refreshJob = (parentJob.children.toSet() - childrenBeforeRefresh).singleOrNull()
-                Thread.yield()
-            }
-            val oldRefreshJob = checkNotNull(refreshJob) { "the old refresh was not submitted" }
-
-            onMain { blocker.updateLiveNotification(TARGET_PACKAGE) }
-            check(repository.notificationReadStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "notification did not reach its deterministic read gate"
-            }
-
-            val notificationJob = getField(blocker, "liveNotificationJob") as Job
-            setField(blocker, "currentForegroundPackage", TARGET_PACKAGE)
-            val decision = Thread {
-                sendWindowEvent(blocker, TARGET_PACKAGE)
-            }
-            decisionThread.set(decision)
-            decision.start()
-            check(repository.secondReadStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "decision did not reach its deterministic read gate"
-            }
-
-            val oldWorker = getField(blocker, "decisionWorker") as SerializedDecisionWorker
-            check(oldWorker.drainSnapshot().hasWork) { "the old decision was not in flight" }
-            blockWindowProvider.set(true)
-            onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) }
-            val callback = checkNotNull(callbackThread.get()) {
-                "visible callback was not captured"
-            }
-            callback.start()
-            check(callbackEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "visible callback did not reach its deterministic provider gate"
-            }
-            repository.releaseNotificationRead()
-            check(notificationUpdateEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "notification did not reach its final publication boundary"
-            }
-
-            val destroy = Thread { onMain { blocker.onDestroy() } }
-            destroy.start()
-            destroy.join(WAIT_TIMEOUT_MS)
-            check(!destroy.isAlive) { "destroy did not return within the test harness timeout" }
-
-            repository.releaseDecisionRead()
-            callbackRelease.countDown()
-            notificationUpdateRelease.countDown()
-            refreshMutex.unlock()
-            decisionThread.get()?.join(WAIT_TIMEOUT_MS)
-            callback.join(WAIT_TIMEOUT_MS)
-            check(!callback.isAlive) { "old provider callback did not finish" }
-            check(repository.notificationReadCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-            check(repository.decisionReadCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-            check(notificationUpdateCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-            check(awaitJobCompleted(notificationJob)) { "old notification job did not finish" }
-            check(awaitJobCompleted(oldRefreshJob)) { "old refresh job did not finish" }
-            val workerDeadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (oldWorker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < workerDeadline) {
-                Thread.yield()
-            }
-            check(!oldWorker.drainSnapshot().hasWork) { "old decision worker did not finish" }
-            // Settle everything the blocker accepted before asserting that nothing happened.
-            awaitQuiescent(blocker)
-
-            check(evaluations.isEmpty()) {
-                "evaluator side effect occurred after destroy: ${evaluations.size}"
-            }
-            check(service.covers.isEmpty()) {
-                "warning activity occurred after destroy"
-            }
-            check(notificationPostings.isEmpty()) {
-                "notification side effect occurred after destroy: ${notificationPostings.size}"
-            }
-
-            val recoveryEvaluated = CountDownLatch(1)
-            val recoveryEvaluations = CopyOnWriteArrayList<AppRulesEvaluation>()
-            val recoveryService = recordingService()
-            // Traverse the production tracker setup, which owns the reconnect recovery call. The
-            // local repository seam only supplies a durable fixture with an actually open row.
-            val recoveryTracker = AppUsageTracker().apply {
-                sessionRepositoryOverrideForTesting = { repository }
-            }
-            try {
-                recoveryTracker.setup(recoveryService)
-                check(repository.openSessionCount(useDayId) == 0) {
-                    "reconnect left the durable session unfinished"
-                }
-            } finally {
-                recoveryTracker.onDestroy()
-            }
-            val recoveryBlocker = configureBlocker(
-                repository = repository,
-                service = recoveryService,
-                snapshot = snapshotWithSpentTargetAllowance(),
-                observer = { evaluation ->
-                    recoveryEvaluations += evaluation
-                    recoveryEvaluated.countDown()
-                }
+            sendWindowEvent(blocker, TARGET_PACKAGE)
+            check(awaitNonEmpty(evaluations)) { "the new blocker did not evaluate the target" }
+            assertFalse(
+                "the stored session time was not counted against the rule: ${evaluations.first()}",
+                evaluations.first().isAllowed
             )
-            try {
-                sendWindowEvent(recoveryBlocker, TARGET_PACKAGE)
-                check(recoveryEvaluated.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                    "reconnect did not publish the new generation evaluation"
-                }
-                check(recoveryEvaluations.single().isAllowed.not()) {
-                    "reconnect did not evaluate the durable session as denied: " +
-                        recoveryEvaluations.single()
-                }
-                check(awaitNonEmpty(recoveryService.covers)) {
-                    "latest reconnect generation did not publish its warning"
-                }
-            } finally {
-                destroyOnMain(recoveryBlocker)
-            }
+            assertTrue("the new blocker did not cover the target", awaitNonEmpty(service.covers))
         } finally {
-            repository.releaseDecisionRead()
-            repository.releaseNotificationRead()
-            callbackRelease.countDown()
-            notificationUpdateRelease.countDown()
-            if (refreshMutex.isLocked) refreshMutex.unlock()
-            callbackThread.get()?.join(WAIT_TIMEOUT_MS)
-            decisionThread.get()?.join(WAIT_TIMEOUT_MS)
             destroyOnMain(blocker)
         }
     }

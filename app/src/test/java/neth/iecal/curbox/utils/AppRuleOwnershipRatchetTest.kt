@@ -112,7 +112,6 @@ class AppRuleOwnershipRatchetTest {
 
     // 지금 tip에 남아 있는 위반. 늘리지 말고, 고치면 같이 줄인다.
     private val reflectedLockBaseline: Map<String, Int> = mapOf(
-        "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerDestroyFaultRedTest.kt" to 1,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerRefreshOrderingRedTest.kt" to 2,
         "src/androidTest/java/neth/iecal/curbox/blockers/GuardianWorkerInstrumentationTestSupport.kt" to 1,
     )
