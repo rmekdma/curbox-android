@@ -452,6 +452,12 @@ class AppRuleBlockerLongBoundaryRedTest {
                         "the ${boundaryFailure.name} boundary denial was not published before recovery"
                     }
                 }
+                if (boundaryFailure == BoundaryFailure.CANCELLATION) {
+                    // The signal fires just before the exception. A wrong denial would be recorded
+                    // after it, and only while the virtual clock is still inside the boundary
+                    // window, so let pending work finish before moving the clock.
+                    awaitQuiescent(blocker)
+                }
                 repository.boundaryFailure = BoundaryFailure.NONE
                 clock.advanceBy(LATER_EVENT_DELAY_MS)
                 sendWindowEvent(blocker, TARGET_PACKAGE)
