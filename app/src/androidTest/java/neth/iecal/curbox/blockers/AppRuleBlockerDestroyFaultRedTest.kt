@@ -516,7 +516,12 @@ class AppRuleBlockerDestroyFaultRedTest {
     private class ProviderReleaseOutcome(val covers: List<String>, val publishedNotifications: Int)
 
     private fun providerReadReleaseOutcome(destroyBeforeRelease: Boolean): ProviderReleaseOutcome {
-        val repository = DestroyRaceRepository()
+        // Both store reads are open from the start. A closed read holds the worker forever, so
+        // the destroy variant could not cover anything and would pass without testing destroy.
+        val repository = DestroyRaceRepository().apply {
+            releaseNotificationRead()
+            releaseDecisionRead()
+        }
         val service = recordingService()
         val providerEntered = CountDownLatch(1)
         val providerRelease = CountDownLatch(1)
