@@ -89,14 +89,17 @@ class GuardianApprovalActivityLifecycleTest {
     private val fakeServiceConnectionId = AtomicReference("test-service-connection-1")
     private lateinit var fakeServiceContext: Context
     private lateinit var fakeServiceReceiver: BroadcastReceiver
+    private val openedBroadcasts = LinkedBlockingQueue<Intent>()
 
     @Before
     fun registerCurrentScreenServiceAdapter() {
         fakeServiceContext = InstrumentationRegistry.getInstrumentation().targetContext
         fakeServiceConnectionId.set("test-service-connection-1")
+        openedBroadcasts.clear()
         fakeServiceReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action != GuardianApprovalActivity.INTENT_ACTION_OPENED) return
+                openedBroadcasts.offer(intent)
                 val connectionId = fakeServiceConnectionId.get()
                 val requestConnectionId = intent.getStringExtra(
                     GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID
@@ -1017,7 +1020,8 @@ class GuardianApprovalActivityLifecycleTest {
                 context.startActivity(
                     approvalIntent(ruleId = "replacement", reason = "Current denial after reuse")
                 )
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                // startActivity reaches onNewIntent through system_server, so wait for the new text.
+                awaitDenialReason(scenario, "Current denial after reuse")
                 scenario.onActivity { activity ->
                     assertSame(originalActivity, activity)
                     assertDenialReason(activity, "Current denial after reuse")
@@ -1051,7 +1055,9 @@ class GuardianApprovalActivityLifecycleTest {
                             java.time.ZoneId.systemDefault().id
                         )
                 )
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                // The denial text is the same whether or not the result was ignored, so first prove
+                // the activity has handled the broadcast.
+                awaitEarlierBroadcastsHandled(context)
                 scenario.onActivity { activity ->
                     assertFalse("the stale ALLOWED result must not finish the reused screen", activity.isFinishing)
                     assertDenialReason(activity, "Current denial after reuse")
@@ -1260,7 +1266,7 @@ class GuardianApprovalActivityLifecycleTest {
                             java.time.ZoneId.systemDefault().id
                         )
                 )
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                awaitEarlierBroadcastsHandled(context)
                 scenario.onActivity { activity -> assertDenialReason(activity, "Accumulated test rule") }
 
                 context.sendBroadcast(
@@ -1320,7 +1326,7 @@ class GuardianApprovalActivityLifecycleTest {
                             java.time.ZoneId.systemDefault().id
                         )
                 )
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                awaitEarlierBroadcastsHandled(context)
                 scenario.onActivity { activity -> assertDenialReason(activity, "Updated test rule") }
                 assertTrue("a superseded receipt must not submit another confirmation check", requests.isEmpty())
                 val afterRetry = runBlocking { dataStore.settings.first() }
@@ -2623,6 +2629,51 @@ class GuardianApprovalActivityLifecycleTest {
         throw AssertionError(
             "Timed out waiting for approval_choices to have $expected children; last childCount=$lastCount"
         )
+    }
+
+    private fun awaitDenialReason(
+        scenario: ActivityScenario<GuardianApprovalActivity>,
+        reason: String,
+        timeoutMs: Long = 5_000L
+    ) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        var lastText = ""
+        do {
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                lastText = (activity.findViewById<RadioGroup>(R.id.approval_choices)
+                    .getChildAt(0) as? RadioButton)?.text?.toString().orEmpty()
+            }
+            if (lastText.contains(reason)) return
+            SystemClock.sleep(50L)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("Timed out waiting for the first denial to contain \"$reason\"; last text=\"$lastText\"")
+    }
+
+    /**
+     * Proves the live activity has already run the receivers of broadcasts sent before this call.
+     * waitForIdleSync cannot do that: system_server delivers the broadcast later. A state request
+     * is answered with an OPENED broadcast, and the activity handles broadcasts in the order sent,
+     * so that answer cannot arrive before the earlier ones were handled. A reused screen also
+     * sends OPENED with the previous request id, so only an answer without it counts.
+     */
+    private fun awaitEarlierBroadcastsHandled(context: Context, timeoutMs: Long = 5_000L) {
+        val connectionId = fakeServiceConnectionId.get()
+        openedBroadcasts.clear()
+        context.sendBroadcast(
+            Intent(GuardianApprovalActivity.INTENT_ACTION_STATE_REQUEST)
+                .setPackage(context.packageName)
+                .putExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID, connectionId)
+        )
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val opened = openedBroadcasts.poll(100, TimeUnit.MILLISECONDS) ?: continue
+            if (opened.getStringExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID) == connectionId &&
+                !opened.hasExtra(GuardianApprovalActivity.EXTRA_PREVIOUS_SCREEN_REQUEST_ID)
+            ) return
+        }
+        throw AssertionError("The activity did not answer the state request, so earlier broadcasts may be undelivered")
     }
 
     private fun awaitDialogViewDismissed(viewId: Int, timeoutMs: Long = 5_000L) {
