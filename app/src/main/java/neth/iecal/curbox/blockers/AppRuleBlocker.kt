@@ -569,8 +569,6 @@ class AppRuleBlocker(
     internal var decisionRequestCancellationObserver: ((CancellationException) -> Unit)? = null
     /** Records the foreground-evidence state mutation after a provider-backed handler read. */
     internal var foregroundEvidenceRecordObserver: ((String) -> Unit)? = null
-    /** Deterministic seam after an accessibility event read and before evidence mutation. */
-    internal var foregroundEvidenceBeforeRecordObserver: (() -> Unit)? = null
     /** Temporary seam for observing host publication before it reaches the worker handoff. */
     internal var runtimePublicationBeforeWorkerHandoff: ((RuntimeRevision) -> Unit)? = null
     /** Temporary seam for observing the external notification publication boundary. */
@@ -582,12 +580,8 @@ class AppRuleBlocker(
         ((LiveRuleNotificationModel) -> Unit)? = null
     /** Test-only recorder immediately after the real notification manager publication returns. */
     internal var notificationPublicationObserver: ((LiveRuleNotificationModel) -> Unit)? = null
-    /** Deterministic seam immediately before usage-reset completion broadcasts. */
-    internal var usageResetCompletionPostObserver: ((UsageResetRequest, Boolean) -> Unit)? = null
     /** Records each actual completion broadcast immediately before Context.sendBroadcast. */
     internal var usageResetBroadcastObserver: ((Intent) -> Unit)? = null
-    /** Deterministic seam after the final completion recheck and before Context.sendBroadcast. */
-    internal var usageResetBeforeFrameworkCallObserver: ((Intent) -> Unit)? = null
     /** Deterministic seam at worker-generated recheck-plan delivery. */
     internal var recheckPlanDeliveryObserver: ((RecheckPlanUpdate) -> Unit)? = null
     /** Passive seam immediately at DecisionOutcomeSink.publish entry before external effects. */
@@ -1431,7 +1425,6 @@ class AppRuleBlocker(
         if (isNonessentialPackage(eventPackageName)) {
             // Keep the last concrete target available for a concurrent SCREEN_OFF callback. The
             // worker still owns the authoritative classification; this is only raw evidence.
-            foregroundEvidenceBeforeRecordObserver?.invoke()
             recordForegroundEvidenceIfCurrent(
                 packageName = eventPackageName,
                 evidenceAtElapsedMs = observationElapsedRealtimeMs(),
@@ -1516,15 +1509,11 @@ class AppRuleBlocker(
         }
         if (!isCurrent()) return
         try {
-            usageResetCompletionPostObserver?.let { observer ->
-                observer(request, succeeded)
-            }
             fun publishBroadcast(intent: Intent): Boolean {
                 // The first check keeps a stale result away from the observers. The second one
                 // follows them, because they may destroy or supersede before the send.
                 if (!isCurrent()) return false
                 usageResetBroadcastObserver?.invoke(intent)
-                usageResetBeforeFrameworkCallObserver?.invoke(intent)
                 if (!isCurrent()) return false
                 service.sendBroadcast(intent)
                 return true
