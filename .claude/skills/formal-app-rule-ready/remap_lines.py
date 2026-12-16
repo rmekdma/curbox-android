@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TARGET_FILES = ["SettingsOwnerInitRead.tla", "GuardianDismissal.tla", "SKILL.md"]
+TARGET_FILES = ["SettingsOwner.tla", "GuardianDismissal.tla", "SKILL.md"]
 # SKILL.md sections whose line numbers belong to the commit they name, not to the sync commit.
 PINNED_HEADINGS = ("## 실행", "## sync commit", "## 폐기한", "## `results", "## 위치", "### GuardianDismissal sync")
 SOURCES = {"ARB": "AppRuleBlocker.kt", "SDW": "SerializedDecisionWorker.kt"}

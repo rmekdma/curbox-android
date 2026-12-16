@@ -3,10 +3,12 @@ package neth.iecal.curbox.blockers
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onSubscription
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleScope
@@ -34,15 +36,17 @@ import org.junit.runner.RunWith
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * The blocker becomes ready when its first settings are applied, not when setup returns. The
- * settings input is injected, so each test decides when the first settings arrive. The first read
- * waits on a plain latch: a suspending fake would be cancelled by the blocker's own cleanup and
- * could not show a read that finishes late.
+ * The blocker becomes ready when the first settings value of its collector is applied, not when
+ * setup returns, and from no other source. The settings input is injected, so each test decides
+ * when that first value arrives. A value that reaches main after destroy is modelled by holding
+ * the owner post, because the collector itself is cancelled by destroy.
  */
 @RunWith(AndroidJUnit4::class)
 class AppRuleReadyOnFirstSettingsTest {
@@ -109,25 +113,30 @@ class AppRuleReadyOnFirstSettingsTest {
 
             // Later settings are ordinary changes. They are not another ready moment.
             check(fixture.inputs[0].changes.tryEmit(deniedSettings())) { "the change was not accepted" }
+            Thread.sleep(LATE_POST_MS) // the collector posts the change to main
             awaitQuiescent(fixture.blocker)
             assertEquals(1, fixture.readyCount.get())
         }
     }
 
     @Test
-    fun changeDuringTheWaitBeatsTheOlderInitialRead() {
-        // The read returns settings without the rule. The change flow delivers the rule while
-        // the read is still waiting. The older read must not overwrite it, or the denied app is
-        // let through until the next change.
-        Fixture(listOf(GatedInput(Settings()))).use { fixture ->
+    fun readinessComesOnlyFromTheFirstEmission() {
+        // readCurrent returns settings without the rule, as a second source would. It must not
+        // make the blocker ready while the collector has not delivered. The wait below gives
+        // such a source time to land, so this half of the test is timing based.
+        val input = GatedInput(deniedSettings(), current = Settings())
+        Fixture(listOf(input)).use { fixture ->
             fixture.front = DENIED
             fixture.setup()
-            fixture.inputs[0].awaitSubscribed()
+            input.awaitSubscribed()
+            Thread.sleep(LATE_POST_MS)
+            awaitQuiescent(fixture.blocker)
+            assertFalse("ready before the first emission", fixture.blocker.isReady)
+            assertEquals(0, fixture.readyCount.get())
 
-            fixture.inputs[0].changes.tryEmit(deniedSettings())
+            input.release()
             awaitReady(fixture.blocker)
             fixture.awaitHome()
-            fixture.inputs[0].release()
             awaitQuiescent(fixture.blocker)
 
             assertEquals(1, fixture.readyCount.get())
@@ -138,16 +147,17 @@ class AppRuleReadyOnFirstSettingsTest {
 
     @Test
     fun collectorRecoversFromAReadFailureAndBecomesReady() {
-        // The initial read fails too, so readiness can only come from the retried collector.
         val input = GatedInput(deniedSettings(), collectFailures = 1)
         Fixture(listOf(input)).use { fixture ->
             fixture.front = DENIED
             fixture.setup()
-            input.awaitCollected(2)
+            input.awaitCollected(2) // the first collection failed and the retry is running
             input.awaitSubscribed()
+            awaitQuiescent(fixture.blocker)
             assertFalse("ready without any settings", fixture.blocker.isReady)
+            assertEquals(0, fixture.readyCount.get())
 
-            input.changes.tryEmit(deniedSettings())
+            input.release()
             awaitReady(fixture.blocker)
             fixture.awaitHome()
             awaitQuiescent(fixture.blocker)
@@ -175,21 +185,87 @@ class AppRuleReadyOnFirstSettingsTest {
 
     @Test
     fun firstSettingsAfterDestroyDoNothing() {
-        Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
+        // Destroy cancels the collector and clears the owner queue. A first value already
+        // taken by the owner can still run later, so hold it until after destroy.
+        val ownerPost = HoldingOwnerPost()
+        Fixture(listOf(GatedInput(deniedSettings())), ownerPost = ownerPost).use { fixture ->
             fixture.front = DENIED
             fixture.setup()
-            fixture.destroy()
-
+            fixture.inputs[0].awaitSubscribed()
+            awaitQuiescent(fixture.blocker)
+            ownerPost.holdNextPost()
             fixture.inputs[0].release()
-            fixture.inputs[0].awaitReturned()
-            awaitQuiescent(fixture.blocker)
-            Thread.sleep(LATE_POST_MS) // the read posts to main right after it returns
+            val firstValue = ownerPost.awaitHeld() // the value really reached the owner
 
+            fixture.destroy()
+            fixture.runOnMain(firstValue)
+            Thread.sleep(LATE_POST_MS)
             awaitQuiescent(fixture.blocker)
+
             assertFalse(fixture.blocker.isReady)
             assertEquals(0, fixture.readyCount.get())
-            assertTrue("a stale read looked at the screen: ${fixture.kinds}", fixture.kinds.isEmpty())
+            assertTrue("a stale value looked at the screen: ${fixture.kinds}", fixture.kinds.isEmpty())
             assertTrue(fixture.windows.shown.isEmpty())
+        }
+    }
+
+    @Test
+    fun aHeldFirstValueMakesTheBlockerReadyWhenItRuns() {
+        // Control for the test above: the same hold, without destroy.
+        val ownerPost = HoldingOwnerPost()
+        Fixture(listOf(GatedInput(deniedSettings())), ownerPost = ownerPost).use { fixture ->
+            fixture.setup()
+            fixture.inputs[0].awaitSubscribed()
+            awaitQuiescent(fixture.blocker)
+            ownerPost.holdNextPost()
+            fixture.inputs[0].release()
+            val firstValue = ownerPost.awaitHeld()
+            assertFalse("ready before the owner ran the value", fixture.blocker.isReady)
+
+            fixture.runOnMain(firstValue)
+
+            assertTrue(fixture.blocker.isReady)
+            assertEquals(1, fixture.readyCount.get())
+        }
+    }
+
+    @Test
+    fun anOldBlockerWithAStuckRefreshDoesNotDelayANewBlockersReadiness() {
+        val stuck = AtomicBoolean(false)
+        val readerEntered = CountDownLatch(1)
+        val readerRelease = CountDownLatch(1)
+        val oldLaunchable = {
+            if (stuck.get()) {
+                readerEntered.countDown()
+                // Longer than every wait below, so the reader cannot free itself first.
+                readerRelease.await(WAIT_MS * 3, TimeUnit.MILLISECONDS)
+            }
+            setOf(DENIED, ALLOWED)
+        }
+        Fixture(listOf(GatedInput(deniedSettings())), launchableReader = oldLaunchable).use { old ->
+            Fixture(listOf(GatedInput(deniedSettings()))).use { new ->
+                try {
+                    old.setup()
+                    old.inputs[0].release()
+                    awaitReady(old.blocker)
+                    old.setupReceivers()
+                    stuck.set(true)
+                    old.sendRefreshBroadcast()
+                    check(readerEntered.await(WAIT_MS, TimeUnit.MILLISECONDS)) {
+                        "the old refresh never started"
+                    }
+
+                    new.front = DENIED
+                    new.setup()
+                    new.inputs[0].release()
+                    awaitReady(new.blocker)
+                    new.awaitHome()
+
+                    assertEquals(listOf(DENIED), new.windows.shown.toList())
+                } finally {
+                    readerRelease.countDown()
+                }
+            }
         }
     }
 
@@ -302,14 +378,16 @@ class AppRuleReadyOnFirstSettingsTest {
         val input = GatedInput(deniedSettings(), failure = IllegalStateException("store unreadable"))
         Fixture(listOf(input)).use { fixture ->
             fixture.setup()
+            input.awaitSubscribed()
 
             input.release()
-            input.awaitReturned()
-            Thread.sleep(LATE_POST_MS)
+            Thread.sleep(SECOND_RETRY_WAIT_MS) // longer than the first backoff delay
             awaitQuiescent(fixture.blocker)
 
             assertFalse(fixture.blocker.isReady)
             assertEquals(0, fixture.readyCount.get())
+            assertEquals("the collection was retried", 1, input.collectCount())
+            assertTrue("the collector is still subscribed", input.awaitUnsubscribed())
         }
     }
 
@@ -366,9 +444,11 @@ class AppRuleReadyOnFirstSettingsTest {
     }
 
     /**
-     * The first read waits for [release]. [changes] is the change flow the test drives. With
-     * [collectFailures] above zero the initial read fails at once, and the first [collectFailures]
-     * collections of [changes] fail with an IOException before they subscribe.
+     * [updates] delivers [settings] as its first value once [release] is called, then every value
+     * the test emits into [changes]. A change emitted before the first value is kept behind it.
+     * The first [collectFailures] collections fail with an IOException before they subscribe. With
+     * [failure] the collection throws it at the gate instead of delivering [settings]. The gate
+     * suspends, so destroy can cancel a collector that waits at it.
      */
     private class GatedInput(
         private val settings: Settings,
@@ -376,35 +456,26 @@ class AppRuleReadyOnFirstSettingsTest {
         private val collectFailures: Int = 0,
         private val current: Settings? = null
     ) : AppRuleSettingsInput {
-        private val released = CountDownLatch(1)
-        private val returned = CountDownLatch(1)
+        private val gate = CompletableDeferred<Unit>()
         private val collects = AtomicInteger()
         val changes = MutableSharedFlow<Settings>(extraBufferCapacity = 8)
 
-        override val updates: Flow<Settings> =
-            if (collectFailures == 0) {
-                changes
-            } else {
-                flow {
-                    if (collects.incrementAndGet() <= collectFailures) throw IOException("store unreadable")
-                    emitAll(changes)
+        override val updates: Flow<Settings> = flow {
+            if (collects.incrementAndGet() <= collectFailures) throw IOException("store unreadable")
+            emitAll(
+                changes.onSubscription {
+                    gate.await()
+                    failure?.let { throw it }
+                    emit(settings)
                 }
-            }
-
-        override suspend fun readInitial(): Settings {
-            if (collectFailures > 0) throw IOException("store unreadable")
-            try {
-                check(released.await(WAIT_MS, TimeUnit.MILLISECONDS)) { "the read was never released" }
-                failure?.let { throw it }
-                return settings
-            } finally {
-                returned.countDown()
-            }
+            )
         }
 
         override suspend fun readCurrent(): Settings = current ?: settings
 
-        fun release() = released.countDown()
+        fun release() {
+            gate.complete(Unit)
+        }
 
         fun collectCount(): Int = collects.get()
 
@@ -415,9 +486,6 @@ class AppRuleReadyOnFirstSettingsTest {
                 Thread.sleep(5L)
             }
         }
-
-        fun awaitReturned() =
-            check(returned.await(WAIT_MS, TimeUnit.MILLISECONDS)) { "the read did not return" }
 
         fun awaitSubscribed() = awaitSubscriberCount { it > 0 }
 
@@ -430,6 +498,30 @@ class AppRuleReadyOnFirstSettingsTest {
                 Thread.sleep(5L)
             }
         }
+    }
+
+    /**
+     * The main looper, except that [holdNextPost] keeps the next post instead of queueing it.
+     * [removeAll] reaches only what main still holds, as in production, so a kept task survives
+     * destroy and runs only when the test says.
+     */
+    private class HoldingOwnerPost : OwnerPost {
+        private val main = MainHandlerOwnerPost()
+        private val holding = AtomicBoolean(false)
+        private val held = LinkedBlockingQueue<Runnable>()
+
+        fun holdNextPost() = holding.set(true)
+
+        fun awaitHeld(): Runnable =
+            checkNotNull(held.poll(WAIT_MS, TimeUnit.MILLISECONDS)) { "no task was posted to the owner" }
+
+        override fun post(task: Runnable) {
+            if (holding.compareAndSet(true, false)) held.add(task) else main.post(task)
+        }
+
+        override fun isOwnerThread(): Boolean = main.isOwnerThread()
+
+        override fun removeAll() = main.removeAll()
     }
 
     private class RecordingEffects : AppRuleEffects {
@@ -471,7 +563,9 @@ class AppRuleReadyOnFirstSettingsTest {
     /** Each call of setup that reaches the deps factory takes the next input. */
     private class Fixture(
         val inputs: List<GatedInput>,
-        private val essential: AtomicReference<Set<String>> = AtomicReference(emptySet())
+        private val essential: AtomicReference<Set<String>> = AtomicReference(emptySet()),
+        private val ownerPost: OwnerPost = MainHandlerOwnerPost(),
+        private val launchableReader: () -> Set<String> = { setOf(DENIED, ALLOWED) }
     ) : AutoCloseable {
         private val instrumentation = InstrumentationRegistry.getInstrumentation()
         private val service = RecordingService().also {
@@ -501,7 +595,7 @@ class AppRuleReadyOnFirstSettingsTest {
                         settingsInput = inputs[setups.getAndIncrement()],
                         sessionRepository = SpentSessions(now),
                         packageScopeReader = AppRulePackageScopeReader(
-                            launchableReader = { setOf(DENIED, ALLOWED) },
+                            launchableReader = launchableReader,
                             essentialReader = { essential.get() }
                         ),
                         foregroundObservationSource = source,
@@ -509,7 +603,8 @@ class AppRuleReadyOnFirstSettingsTest {
                         newWakeScheduler = { FakeWakeScheduler().also { schedulers += it } },
                         newBlockOverlayWindows = { _, _, _ -> windows }
                     )
-                }
+                },
+                ownerPost = ownerPost
             )
         }
 
@@ -519,6 +614,8 @@ class AppRuleReadyOnFirstSettingsTest {
                 blocker.setup(service, onReady = { readyCount.incrementAndGet() })
             }
         }
+
+        fun runOnMain(task: Runnable) = instrumentation.runOnMainSync { task.run() }
 
         fun setupReceivers() = instrumentation.runOnMainSync { blocker.setupReceivers() }
 

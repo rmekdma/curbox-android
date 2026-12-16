@@ -28,22 +28,27 @@ import java.io.IOException
 
 /** Where [AppRuleBlocker] reads settings from. Production reads the multi process DataStore. */
 interface AppRuleSettingsInput {
-    /** The settings [AppRuleBlocker.setup] needs before it can enforce. May suspend on IO. */
-    suspend fun readInitial(): Settings
+    /**
+     * Work that runs once, before [updates] is first collected. A failure is logged and does
+     * not stop the collection. May suspend on IO.
+     */
+    suspend fun prepare() {}
 
     /** The latest settings, for a check that must not act on a stale snapshot. May suspend on IO. */
     suspend fun readCurrent(): Settings
 
-    /** Every later settings change. */
+    /**
+     * The settings now, then every change. The first value makes [AppRuleBlocker] ready. A read
+     * failure ends the collection with an exception.
+     */
     val updates: Flow<Settings>
 }
 
 class DataStoreAppRuleSettingsInput(
     private val dataStoreManager: DataStoreManager
 ) : AppRuleSettingsInput {
-    override suspend fun readInitial(): Settings {
+    override suspend fun prepare() {
         dataStoreManager.compactAppRuleOverrides()
-        return dataStoreManager.settings.first()
     }
 
     override suspend fun readCurrent(): Settings = dataStoreManager.settings.first()
@@ -55,6 +60,10 @@ class DataStoreAppRuleSettingsInput(
  * Collects [AppRuleSettingsInput.updates] until cancelled. A read failure ([IOException], which
  * includes the plugin migration failure) is retried after a backoff that doubles from
  * [baseDelayMs] up to [ceilingDelayMs]. A delivered value resets the backoff.
+ *
+ * [AppRuleSettingsInput.prepare] runs once first, never again on a retry. If it throws,
+ * [onFailure] hears of it and the collection starts anyway, so a failed cleanup cannot keep the
+ * blocker from becoming ready.
  *
  * [onFailure] gets a read failure only when it differs from the previous one, so a store that
  * stays broken is logged once, not on every retry. Cancellation is rethrown. Any other exception
@@ -68,6 +77,13 @@ internal suspend fun collectSettingsWithRetry(
     pause: suspend (Long) -> Unit = { delay(it) },
     onSettings: suspend (Settings) -> Unit
 ) {
+    try {
+        input.prepare()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        onFailure(error)
+    }
     var consecutiveFailures = 0
     var lastLogged: Pair<Class<*>, String?>? = null
     while (true) {

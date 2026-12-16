@@ -50,9 +50,9 @@ internal fun awaitQuiescent(blocker: AppRuleBlocker, timeoutMs: Long = 10_000L) 
 
 /**
  * Waits until [blocker] has applied its first settings. Setup returns before that, because the
- * first settings are read off the main thread. Call it from the test thread right after setup,
- * before anything that needs a ready blocker. It polls the public flag because the read is not
- * tracked by [awaitQuiescent].
+ * first settings come from a collector off the main thread. Call it from the test thread right
+ * after setup, before anything that needs a ready blocker. It polls the public flag because the
+ * collector is not tracked by [awaitQuiescent].
  */
 internal fun awaitReady(blocker: AppRuleBlocker, timeoutMs: Long = 10_000L) {
     check(Looper.myLooper() != Looper.getMainLooper()) { "awaitReady must run off main" }

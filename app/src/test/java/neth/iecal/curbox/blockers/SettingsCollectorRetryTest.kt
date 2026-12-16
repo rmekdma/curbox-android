@@ -128,6 +128,44 @@ class SettingsCollectorRetryTest {
         assertTrue(received.isEmpty())
     }
 
+    @Test
+    fun prepareRunsOnceBeforeTheFirstCollectionAndNotAgainOnRetry() = runBlocking {
+        val input = ScriptedInput(
+            Attempt.Fail(IOException("unreadable")),
+            Attempt.Fail(IOException("unreadable")),
+            Attempt.Emit(SETTINGS)
+        )
+
+        collect(input)
+
+        assertEquals(listOf("prepare", "collect", "collect", "collect"), input.events)
+    }
+
+    @Test
+    fun aFailingPrepareIsReportedAndTheCollectionStartsAnyway() = runBlocking {
+        val failure = IllegalStateException("compaction failed")
+        val input = ScriptedInput(Attempt.Emit(SETTINGS), prepareFailure = failure)
+
+        collect(input)
+
+        assertEquals(listOf<Throwable>(failure), logged)
+        assertEquals(listOf(SETTINGS), received)
+        assertEquals(listOf("prepare", "collect"), input.events)
+    }
+
+    @Test
+    fun aCancellationFromPrepareIsRethrownAndNotLogged() {
+        val input = ScriptedInput(
+            Attempt.Emit(SETTINGS),
+            prepareFailure = CancellationException("cancelled")
+        )
+
+        assertThrows(CancellationException::class.java) { runBlocking { collect(input) } }
+
+        assertTrue(logged.isEmpty())
+        assertEquals("the collection started after a cancelled prepare", listOf("prepare"), input.events)
+    }
+
     private sealed interface Attempt {
         class Fail(val error: Exception) : Attempt
         class Emit(val settings: Settings) : Attempt
@@ -135,11 +173,17 @@ class SettingsCollectorRetryTest {
     }
 
     /** Each collection plays the next [Attempt]. */
-    private class ScriptedInput(vararg attempts: Attempt) : AppRuleSettingsInput {
+    private class ScriptedInput(
+        vararg attempts: Attempt,
+        private val prepareFailure: Throwable? = null
+    ) : AppRuleSettingsInput {
         private val script = ArrayDeque(attempts.toList())
         val events = mutableListOf<String>()
 
-        override suspend fun readInitial(): Settings = SETTINGS
+        override suspend fun prepare() {
+            events += "prepare"
+            prepareFailure?.let { throw it }
+        }
 
         override suspend fun readCurrent(): Settings = SETTINGS
 

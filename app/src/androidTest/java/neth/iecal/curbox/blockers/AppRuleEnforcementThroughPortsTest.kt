@@ -88,7 +88,6 @@ class AppRuleEnforcementThroughPortsTest {
     private class ChangingSettings(initial: Settings) : AppRuleSettingsInput {
         private val current = MutableStateFlow(initial)
 
-        override suspend fun readInitial(): Settings = current.value
 
         override suspend fun readCurrent(): Settings = current.value
 

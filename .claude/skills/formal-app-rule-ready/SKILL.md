@@ -1,11 +1,11 @@
 ---
 name: formal-app-rule-ready
-description: 초기 설정 읽기가 더 새로운 설정을 덮어쓰지 않는지, 보호자 화면 auto-dismiss가 저장소보다 낡은 설정의 평가로 나가지 않는지 TLA+로 model check한다. AppRuleBlocker setup, 설정 collector, readInitial, applyFirstSettings, publishGuardianDismissal, refresh trigger, guardian gate를 바꾸거나 R1, E1a 작업을 할 때 쓴다. 재연결 때 옛 연결의 refreshMutex holder를 기다리는 문제(SC2, C1b)는 setup이 single-use가 되어(c57d3325) 코드에서 일어날 수 없으므로 model을 폐기했다(retired/).
+description: 설정 collector의 첫 값이 연결을 ready로 만드는 흐름, owner가 collector 값을 낡은 값으로 덮어쓰지 않는지, 보호자 화면 auto-dismiss가 저장소보다 낡은 설정의 평가로 나가지 않는지 TLA+로 model check한다. AppRuleBlocker setup, 설정 collector(collectSettingsWithRetry), prepare와 compaction 순서, applyFirstSettings, publishGuardianDismissal, refresh trigger, guardian gate를 바꾸거나 R1, E1a 작업을 할 때 쓴다. 재연결 때 옛 연결의 refreshMutex holder를 기다리는 문제(SC2, C1b)는 setup이 single-use가 되어(c57d3325) 코드에서 일어날 수 없으므로 model을 폐기했다. 초기 읽기와 그 NoRegress 발견도 SC2가 지웠다(retired/).
 ---
 
 # formal-app-rule-ready
 
-app rule의 설정 적용과 보호자 auto-dismiss를 TLA+로 확인한다. 실제 Kotlin 코드를 돌리지 않는 model check다. spec은 둘이다: `SettingsOwnerInitRead.tla`(초기 읽기와 설정 owner)와 `GuardianDismissal.tla`(auto-dismiss의 낡은 평가). 둘 다 연결 1개를 모델링하고, 그 가정은 이제 코드가 지킨다: `AppRuleBlocker.setup`은 instance당 한 번, destroy 뒤에는 받지 않는다(ARB:707-710, `c57d3325`).
+app rule의 설정 적용과 보호자 auto-dismiss를 TLA+로 확인한다. 실제 Kotlin 코드를 돌리지 않는 model check다. spec은 둘이다: `SettingsOwner.tla`(collector의 첫 값이 연결을 ready로 만들고, main owner가 이후 값을 적용하고, 보호자 gate가 ALLOWED를 내는 흐름)와 `GuardianDismissal.tla`(auto-dismiss의 낡은 평가). 둘 다 연결 1개를 모델링하고, 그 가정은 이제 코드가 지킨다: `AppRuleBlocker.setup`은 instance당 한 번, destroy 뒤에는 받지 않는다(ARB:708-711, `c57d3325`). 별도의 초기 읽기는 SC2가 지웠다. collector 앞에서 한 번 도는 `prepare`(compaction)는 두 spec에 없다.
 `.cursor/skills/verify-app-rules`도 TLC model check다(규칙 집계와 보호자 승인 offer). 둘 다 형식 검증이고 범위가 다르다. 기기 test(`AppRuleReadyOnFirstSettingsTest`, `AppRuleBlockerDestroyFaultRedTest`)를 대체하지 않는다.
 
 ## 실행
@@ -16,7 +16,7 @@ repo root에서 한 명령(Git Bash 기준, 확인함):
 /c/Users/DELL/.pixi/bin/python.exe .claude/skills/formal-app-rule-ready/run_checks.py
 ```
 
-- 인자 없이 돌리면 모든 row를 돈다(75 row, 4 core에서 약 11분). 고치는 동안은 filter로 관련 row만 돌리고, 끝낼 때 전체를 한 번 돌려라.
+- 인자 없이 돌리면 모든 row를 돈다(46 row, 4 core에서 약 2분, 2026-12-16에 128초). 고치는 동안은 filter로 관련 row만 돌리고, 끝낼 때 전체를 한 번 돌려라.
 - row 4개를 동시에, 하나에 TLC worker 1개로 돌린다. worker가 1개라 state 수와 depth가 매번 같다. `TLC_JOBS`, `TLC_WORKERS`, `TLC_HEAP_MB`로 바꾼다. heap을 너무 줄이면 바로 실패하지 않고 GC만 돌며 오래 멈춰 있을 수 있다.
 - filter: `run_checks.py GuardianDismissal`처럼 spec 이름이나 label의 일부를 준다(label에도 걸린다). 맞는 row가 없으면 exit code 2다.
 - 마지막 줄 `ALL ROWS MATCH`와 exit code 0이면 모든 row가 기대와 같다. `violated`가 기대인 row는 TLC가 trace를 찾아야 통과다. 실패할 수 없는 check는 아무것도 증명하지 않는다.
@@ -29,14 +29,14 @@ repo root에서 한 명령(Git Bash 기준, 확인함):
 
 | spec | sync commit | 근거 |
 | --- | --- | --- |
-| `SettingsOwnerInitRead.tla` | `87850621` (2026-12-16) | 이전 `55047088`(아래 2026-12-16 메모), 그 전 `f461393e`. `f461393e..55047088`의 ARB diff 5 commit이 covered code(collector, `readInitial`, `applyFirstSettings`, owner apply, trigger, guardian gate)를 바꾸지 않았다. hunk가 겹치지 않고 line 표를 HEAD로 다시 맞췄다. |
-| `GuardianDismissal.tla` | `87850621` (2026-12-16) | 이전 `55047088`(아래 2026-12-16 메모), 그 전 `22856afe`. B(`ba355401`)는 22856afe에 이미 들어 있다. 그 뒤 `1393d1a0`, `c57d3325`, `26644060`은 model step을 바꾸지 않는다(아래 sync 메모). |
+| `SettingsOwner.tla` | `5cfa52a5` | 이전 `87850621`(그때 이름은 `SettingsOwnerInitRead.tla`), 그 전 `55047088`, `f461393e`. `87850621..5cfa52a5`의 ARB 변경은 SC2 하나다. 초기 읽기(`readInitial`과 그 post)를 지우고, setup 도입부 KDoc과 주석을 고쳤다. collector 본문과 `applyFirstSettings`의 guard는 그대로다. model에서는 `InitRead`와 그 step을 지웠다. |
+| `GuardianDismissal.tla` | `5cfa52a5` | 이전 `87850621`, `55047088`, `22856afe`. B(`ba355401`)는 22856afe에 이미 들어 있다. SC2는 setup과 collector 근처만 바꿨고 trigger, dismissal, gate 경로는 건드리지 않았다. model step은 그대로이고 line 번호와 `AppRuleDeps.kt`의 `readCurrent` 위치만 옮겼다. |
 
-`SettingsOwnerInitRead.tla`는 원본 `SettingsOwner.tla`("main이 상태를 소유"하는 설계)에 초기 읽기를 더한 것이다. 원래는 코드에 없던 target design이었고 sync commit이 없었다. `508928c1`~`5a68144b`가 그 설계를 코드에 넣었으므로(collector 값만 설정 값이고, refresh와 보호자 refresh는 값 없는 trigger이며, identity와 revision은 owner의 apply 함수 안에서 `latest+1`로 잡는다) 이제 이 spec은 코드를 기술한다. 이 spec은 `f461393e`에서 처음 코드와 한 줄씩 대조했다. 그래서 이 spec의 위반은 model만 본 것이 아니라 코드의 bug 후보다(아래 결과). 원본과 달라진 곳은 gate의 SUPERSEDED 분기 하나뿐이라 `InitRead=FALSE`는 원본과 같은 state 수가 아니다.
+`SettingsOwner.tla`는 "main이 상태를 소유"하는 설계(collector 값만 설정 값이고, refresh와 보호자 refresh는 값 없는 trigger이며, identity와 revision은 owner의 apply 함수 안에서 `latest+1`로 잡는다)를 코드에서 한 줄씩 대조해 옮긴 것이다(`508928c1`~`5a68144b`가 이 설계를 코드에 넣었다). SC2 전에는 여기에 초기 읽기가 더해져 있었고(`retired/SettingsOwnerInitRead/`), 지금은 collector의 첫 값만 ready를 만든다. 그래서 이 spec의 위반은 model만 본 것이 아니라 코드의 bug 후보다(아래 결과). 같은 이름의 `SettingsOwner.tla`가 `.scratch/architecture-test-cleanup/invariants/tla/`에 있지만 git에 없고 SUPERSEDED 분기가 없는 다른 model이다(ADR 0004가 이것을 인용한다).
 
 sync commit은 코드와 아래 line 표를 다시 확인한 뒤에만 옮겨라. model이 통과한다고 옮기지 마라.
 
-line 번호는 `python .claude/skills/formal-app-rule-ready/remap_lines.py <옛 sync commit>`으로 옮긴다(HEAD가 목표, 기본은 dry run이라 old -> new와 목표 line의 글을 보여 준다). `--write`가 `*.tla`와 이 파일을 고친다. 바뀌었거나 지워진 line은 `FLAGGED`로 남고 exit code 1이며 값은 그대로다. 그 line은 코드를 다시 읽고 손으로 고쳐라. 아래 pinned 기록 section과 `` `해시` ARB: `` 꼴로 commit을 박은 참조는 건드리지 않고, `.tla` 머리 주석의 "line numbers = commit" 문구도 손으로 옮긴다.
+line 번호는 `python .claude/skills/formal-app-rule-ready/remap_lines.py <옛 sync commit>`으로 옮긴다(HEAD가 목표, 기본은 dry run이라 old -> new와 목표 line의 글을 보여 준다). `--write`가 `*.tla`와 이 파일을 고친다. 목표는 항상 HEAD다. commit 전의 작업 트리로 맞추려면 `lines_of("HEAD", ...)`가 작업 트리 파일을 읽게 한 복사본을 쓴다. 바뀌었거나 지워진 line은 `FLAGGED`로 남고 exit code 1이며 값은 그대로다. 그 line은 코드를 다시 읽고 손으로 고쳐라. 아래 pinned 기록 section과 `` `해시` ARB: `` 꼴로 commit을 박은 참조는 건드리지 않고, `.tla` 머리 주석의 "line numbers = commit" 문구도 손으로 옮긴다.
 
 ## 폐기한 check: ReadyAcrossReconnect (2026-12-10)
 
@@ -64,11 +64,17 @@ line 번호는 `python .claude/skills/formal-app-rule-ready/remap_lines.py <옛 
 
 옛 property: `ReadyEventually`(옛 holder가 무엇을 하든 새 연결은 결국 ready), `ReleaseImpliesReady`(대조), `NoStaleReady`(옛 연결의 첫 설정 message가 새 연결을 ready로 만들지 않는다), `ReadyNeedsOldRelease`(의존: 구성 b에서만 성립해야 함). 옛 code 위치(`f461393e` line)는 `retired/ReadyAcrossReconnect/ReadyAcrossReconnect.tla` 헤더에 있다. 옛 holder가 cancel 뒤에도 lock을 쥐던 이유(`refreshPackageScope`가 blocking이고 `NonCancellable`이 없음)는 같은 instance를 다시 setup하던 시절의 서술이다.
 
+## 폐기한 check: SettingsOwnerInitRead (SC2)
+
+`SettingsOwner`의 `InitRead=TRUE` row 29개(`init-*`, `broken-initnoguard-*`, `witness-init-posted`)를 `retired/SettingsOwnerInitRead/`로 옮겼다(`.tla`, cfg, checks, results). SC2가 `readInitial`과 그 post를 지워서 이 model은 없는 코드를 기술한다. line 번호는 `87850621` 기준이고 옮기지 않았다. 되살리는 법은 그 `.tla` 머리 주석에 있다.
+
+옛 발견: `init-design-regress`에서 `NoRegress`가 위반이었다(7 step). 초기 읽기가 collector의 늦은 post보다 새 값을 먼저 적용해서 잠시 옛 규칙이 적용되는 길이었다. SC2가 그 원인을 없앴다. 지금 `design-regress`(`NoRegress`)는 성립해야 한다.
+
 ## property (쉬운 문장과 피해)
 
-### SettingsOwnerInitRead.tla (safety, 연결 1개 = AppRuleBlocker instance 1개, lock 없음)
+### SettingsOwner.tla (safety, 연결 1개 = AppRuleBlocker instance 1개, lock 없음)
 
-`SettingsOwner.tla`(`.scratch/architecture-test-cleanup/invariants/tla/`, 수정 안 함)의 복사본에 초기 읽기와 gate의 SUPERSEDED 분기를 더했다. `InitRead=FALSE`의 verdict는 원본과 같지만 SUPERSEDED 때문에 state 수는 다르다(원본 115936).
+collector의 첫 값이 ready를 만들고, 그 뒤 값과 값 없는 trigger를 owner가 적용하는 model이다. gate에 SUPERSEDED 분기가 있다. 초기 읽기는 없다(SC2). 안전 property만 있다.
 
 | property | 쉬운 문장 | 실패하면 생기는 피해 |
 | --- | --- | --- |
@@ -79,19 +85,18 @@ line 번호는 `python .claude/skills/formal-app-rule-ready/remap_lines.py <옛 
 | `NoAllowedThenFailed` | ALLOWED를 낸 확인이 나중에 FAILED가 되지 않는다. | 사용자에게 허용을 보여 주고 거절한다. |
 | `AllowedFresh` | ALLOWED는 gate가 읽은 저장 값과 같은 설정으로만 나간다. | 오래된 설정으로 허용한다. |
 | `NoStuckCheck` | 모든 refresh가 끝난 뒤 CHECKING 확인이 gate 때문에 멈춰 있지 않다(timeout까지). | 확인이 timeout까지 아무 일도 없다. |
-| `AllowedCurrentRevision` | ALLOWED는 최신 runtime revision의 outcome으로만 나간다(옛 revision은 SUPERSEDED로 trigger도 실패도 없이 끝난다, 9b820411). | 이미 새 평가가 대기 중인 옛 결과로 허용한다. model의 SUPERSEDED 분기에 대한 회귀 guard다. `noRevGate`로 이 분기를 빼면 위반이지만 이 property는 그 guard를 그대로 되풀이하므로 새 property를 지켜 주는 증거로는 약하다. SUPERSEDED가 trigger 없이 끝나도 되는 근거(새 publication이 평가를 대기시킨다)는 `*-vacuity-noeval-nostuck` row가 지킨다. |
+| `AllowedCurrentRevision` | ALLOWED는 최신 runtime revision의 outcome으로만 나간다(옛 revision은 SUPERSEDED로 trigger도 실패도 없이 끝난다, 9b820411). | 이미 새 평가가 대기 중인 옛 결과로 허용한다. model의 SUPERSEDED 분기에 대한 회귀 guard다. `noRevGate`로 이 분기를 빼면 위반이지만 이 property는 그 guard를 그대로 되풀이하므로 새 property를 지켜 주는 증거로는 약하다. SUPERSEDED가 trigger 없이 끝나도 되는 근거(새 publication이 평가를 대기시킨다)는 `vacuity-noeval-nostuck` row가 지킨다. |
 
-결과(`f461393e`에서 관측하고 `87850621`에서 model과 코드가 같음을 다시 확인했다. 기기에서는 재현하지 않았다):
+결과(model만, 기기에서는 재현하지 않았다. 코드와 model의 대응은 `87850621`에서 한 줄씩 확인했고 SC2에서 초기 읽기 step을 지웠다):
 
-- `InitRead=TRUE`에서 `SettingsConverge`, `NoLostUpdate`, `NoRuntimeRefusalFail`, `NoAllowedThenFailed`, `AllowedFresh`, `NoStuckCheck`는 성립한다.
-- `NoRegress`는 위반이다(row `init-design-regress`, 7 step). 코드 말로 옮기면: (1) collector가 값 1을 받았지만 아직 `refreshMutex.withLock`(ARB:782)에 들어가 `postToOwner`(783)하지 않았다(collect와 post 사이의 scheduling 지연이다. 이 시점에 lock을 막는 다른 holder가 있을 필요는 없다. model의 trace는 Observe, StoreWrite, IRead, IPost, RunTask, CollPost, RunTask 순서다). (2) 저장소가 2가 된다. (3) `readInitial`(ARB:806)이 2를 읽고 `applyFirstSettings`가 2로 ready가 된다. (4) 그 뒤 collector가 post한 작업이 돌 때 `applyFirstSettings`는 false를 돌려주고(ARB:838-841), `applyAndSubmitRuntimePublication`(ARB:1179)이 옛 값 1을 적용한다. (5) collector가 2를 내면 다시 맞는다(`SettingsConverge`는 성립). 7 step 모두 코드에서 일어날 수 있다. 같은 경로가 sync 이전 `2d8ff508` ARB:813-830에도 있었으므로(값이 ready 전이면 reservation이 null이라 apply 때 새로 잡는다) C1a-2pre commit이 만든 것이 아니다. 피해: 저장소가 2가 된 뒤 collector가 2를 낼 때까지 잠시 옛 규칙 1이 적용된다. 보호자 허용은 gate가 SETTINGS_DIFFER로 막는다. 처음에 이 row의 기대를 `holds`로 적었고 관측 뒤 `violated`로 바꾸어 `# FINDING` 주석을 달았다. model을 고치지 않았다.
-- 깨진 변형 `initNoGuard`(main이 ready 뒤에도 초기 값을 적용): `SettingsConverge`, `NoRegress`, `NoLostUpdate` 모두 위반. ARB:838-841의 guard가 필요하다는 증거다.
+- `design-*` row는 `design-allowedfresh-atsend`만 위반이고(읽기와 전송 사이의 창을 기록하는 row) 나머지는 성립해야 한다. `vacuity-*`와 `witness-*`는 위반이다.
+- 숫자는 `results/SettingsOwner.tsv`다. SC2 뒤 다시 돌린 값이 SC2 전 `orig-*` row와 verdict, state 수, depth까지 같다(초기 읽기 step만 빠졌다는 확인).
 
 ## GuardianDismissal.tla (R1: 낡은 설정의 평가로 나가는 auto-dismiss)
 
-새 spec이다(기존 spec 미수정). 연결 1개, 정착한 상태(ready, 보호자 화면 열림, 확인 CHECKING 또는 TIMED_OUT, store = applied = worker accepted = 1)에서 시작한다. sync commit `87850621`(처음 `f461393e`, B는 `22856afe`). AppUsageTracker.kt와 GuardianApprovalCoordinator.kt는 `f461393e..HEAD`에서 바뀌지 않았고, SDW는 `a8b06f64`가 쓰이지 않는 enum 값 하나를 지운 것뿐이다. ARB는 아래 메모의 commit들로 바뀌었고, DataStore.kt와 BootReceiver.kt는 `40912b72`가 broadcast를 지웠다.
+새 spec이다(기존 spec 미수정). 연결 1개, 정착한 상태(ready, 보호자 화면 열림, 확인 CHECKING 또는 TIMED_OUT, store = applied = worker accepted = 1)에서 시작한다. sync commit `5cfa52a5`(처음 `f461393e`, B는 `22856afe`). AppUsageTracker.kt와 GuardianApprovalCoordinator.kt는 `f461393e..HEAD`에서 바뀌지 않았고, SDW는 `a8b06f64`가 쓰이지 않는 enum 값 하나를 지운 것뿐이다. ARB는 아래 메모의 commit들로 바뀌었고, DataStore.kt와 BootReceiver.kt는 `40912b72`가 broadcast를 지웠다.
 
-한 model step은 한 code step이다: StoreWrite(DS:375-381, :1044, :1272, BootReceiver:138), WriteSend(같은 함수의 sendAppRuleRefreshBroadcast, 별도 step), USend(ARB:1668, AppUsageTracker:442), BRecv(ARB:2158-2163), BPost(ARB:2169-2176), Observe/CollPost(ARB:770-802), Wake(ARB:2404-2406, 2675, 3882 -> 3077-3090), GLaunch/GPost(ARB:3052-3075), Timeout(GuardianApprovalCoordinator.kt:194-195), RunTask(main 한 task: ARB:1179-1211 apply, revision+1 1186, publication 제출 1196, `enqueueGuardianDismissalCheck` 1202; dismissal outcome task는 ARB:1085 -> `publishGuardianDismissal` 3103-3124와 `guardianDismissalIntent` 3132-3186), WorkerStep(SDW:399-414 loop, publication 수락 1373-1380, dismissal 평가 796-835, accepted runtime을 읽음 800), DRead/DDecide(config B만: `readCurrent` ARB:3110 뒤 두 번째 `guardianDismissalIntent` 호출 3111-3116, 비교는 `settingsMatchRuntimeLocked` 3174. ALLOWED의 ARB:3339, 3677-3708와 같은 모양). publication과 dismissal 요청은 같은 FIFO channel(SDW:346, :446, :477)을 지난다.
+한 model step은 한 code step이다: StoreWrite(DS:375-381, :1044, :1272, BootReceiver:138), WriteSend(같은 함수의 sendAppRuleRefreshBroadcast, 별도 step), USend(ARB:1653, AppUsageTracker:442), BRecv(ARB:2143-2148), BPost(ARB:2154-2161), Observe/CollPost(ARB:771-802), Wake(ARB:2389-2391, 2660, 3867 -> 3062-3075), GLaunch/GPost(ARB:3037-3060), Timeout(GuardianApprovalCoordinator.kt:194-195), RunTask(main 한 task: ARB:1164-1196 apply, revision+1 1171, publication 제출 1181, `enqueueGuardianDismissalCheck` 1187; dismissal outcome task는 ARB:1070 -> `publishGuardianDismissal` 3088-3109와 `guardianDismissalIntent` 3117-3171), WorkerStep(SDW:399-414 loop, publication 수락 1373-1380, dismissal 평가 796-835, accepted runtime을 읽음 800), DRead/DDecide(config B만: `readCurrent` ARB:3095 뒤 두 번째 `guardianDismissalIntent` 호출 3096-3101, 비교는 `settingsMatchRuntimeLocked` 3159. ALLOWED의 ARB:3324, 3662-3693와 같은 모양). publication과 dismissal 요청은 같은 FIFO channel(SDW:346, :446, :477)을 지난다.
 
 ### property
 
@@ -100,14 +105,14 @@ line 번호는 `python .claude/skills/formal-app-rule-ready/remap_lines.py <옛 
 | `DismissFreshAtSend` | 보내는 순간 평가한 설정 버전 = store 버전 (`AllowedFreshAtSend`와 같은 strict 형태) | 모든 config에서 위반. collector가 아직 새 값을 안 준 창과 read-then-send 창이 있어서다. 창이 있다는 기록이다. |
 | `DismissFreshAtCause` | 값 없는 원인(broadcast 보냄, usage reset broadcast, wake, guardian refresh 시작)이 생긴 순간의 store 버전 `cs`보다 평가한 버전이 작지 않다 | Current와 A는 위반, A0와 B는 성립. 아래 해석 참고 |
 
-`DismissFreshAtCause`는 collector 값이 원인인 요청(cs = 0)을 보지 않는다. 그래서 A0(값 없는 원인이 전혀 없음)에서는 vacuous하게 성립한다. A0의 의미는 이 row가 아니라 `a0-atsend` 위반(collector 지연만으로 같은 낡은 dismissal, 12 step)에 있다. 모든 평가를 allowed로 둔다(최악). 평가 창(ARB:3148-3163)은 항상 current로 둔다. `b` row만 MaxVer=2다(MaxVer=3은 2.8 GB를 넘어 중단했다, 완료하지 못함).
+`DismissFreshAtCause`는 collector 값이 원인인 요청(cs = 0)을 보지 않는다. 그래서 A0(값 없는 원인이 전혀 없음)에서는 vacuous하게 성립한다. A0의 의미는 이 row가 아니라 `a0-atsend` 위반(collector 지연만으로 같은 낡은 dismissal, 12 step)에 있다. 모든 평가를 allowed로 둔다(최악). 평가 창(ARB:3133-3148)은 항상 current로 둔다. `b` row만 MaxVer=2다(MaxVer=3은 2.8 GB를 넘어 중단했다, 완료하지 못함).
 
 ### 결과(model만, 기기 미확인)
 
 | config | 구성 | `DismissFreshAtCause` | 가장 짧은 반례 |
 | --- | --- | --- | --- |
 | Current | write 뒤 broadcast, 다른 trigger 있음 | 위반 (7 step, wake) | 쓰기 -> wake가 낡은 runtime으로 평가 -> 나감 |
-| Current, broadcast만(`cur-bcast`) | R1 재현 | 위반 (11 step) | 쓰기, 쓴 직후 broadcast(DS:381), 받음(ARB:2158), trigger 게시(2176), timeout, 값 없는 trigger가 옛 설정을 새 revision으로 재publish(1228)하고 dismissal 요청(1202), worker가 새 publication을 수락하고 평가, outcome revision이 최신이라 3141 통과, 나감(`40912b72` 이전 코드) |
+| Current, broadcast만(`cur-bcast`) | R1 재현 | 위반 (11 step) | 쓰기, 쓴 직후 broadcast(DS:381), 받음(ARB:2143), trigger 게시(2161), timeout, 값 없는 trigger가 옛 설정을 새 revision으로 재publish(1213)하고 dismissal 요청(1187), worker가 새 publication을 수락하고 평가, outcome revision이 최신이라 3126 통과, 나감(`40912b72` 이전 코드) |
 | A | write 뒤 broadcast 제거, 나머지 유지 | 위반 (8 step) | 아래 세 trigger 각각이 혼자서도 위반 |
 | A, usage reset만(`a-u`) | | 위반 (11 step) | 쓰기 두 번, usage reset broadcast, 받음, 게시, 같은 모양 |
 | A, wake만(`a-w`) | | 위반 (8 step) | 쓰기 두 번, wake, 낡은 accepted runtime으로 평가, 나감 |
@@ -116,25 +121,25 @@ line 번호는 `python .claude/skills/formal-app-rule-ready/remap_lines.py <옛 
 | B | dismissal이 store를 읽어 runtime과 비교 | 성립 | `DismissFreshAtSend`는 위반(9 step, 읽은 뒤 쓰기) |
 | A+B | | 성립 | 위와 같음 |
 
-row 이름은 `checks-GuardianDismissal.tsv`. 깨뜨림(mutant): `b-vacuity-norev-atcause`(3141 revision 검사를 빼면 B도 위반), B에서 store 검사를 빼면 Current이므로 위반(`cur-*`). A0의 mutant는 A0에 trigger 하나를 더한 `a-u`, `a-w`, `a-g`, `cur-bcast`다. witness: `*-witness-sent`(A0 포함 모든 config에서 dismissal이 실제로 나감), `b-witness-misdropped`(B가 불일치에서 버림), `*-witness-trigsendok`(trigger 원인이어도 새 값이면 정상 dismissal이 나감, 정당한 닫기를 B가 막지 않는다).
+row 이름은 `checks-GuardianDismissal.tsv`. 깨뜨림(mutant): `b-vacuity-norev-atcause`(3126 revision 검사를 빼면 B도 위반), B에서 store 검사를 빼면 Current이므로 위반(`cur-*`). A0의 mutant는 A0에 trigger 하나를 더한 `a-u`, `a-w`, `a-g`, `cur-bcast`다. witness: `*-witness-sent`(A0 포함 모든 config에서 dismissal이 실제로 나감), `b-witness-misdropped`(B가 불일치에서 버림), `*-witness-trigsendok`(trigger 원인이어도 새 값이면 정상 dismissal이 나감, 정당한 닫기를 B가 막지 않는다).
 
-## 각 요소가 가리키는 code (`87850621`, `app/src/main/java/neth/iecal/curbox/blockers/AppRuleBlocker.kt`)
+## 각 요소가 가리키는 code (`5cfa52a5`, `app/src/main/java/neth/iecal/curbox/blockers/AppRuleBlocker.kt`)
 
-line은 `55047088` 표를 diff로 옮겼고(바뀌지 않은 줄만 자동으로 옮김) 새 번호의 내용을 HEAD에서 읽어 맞지 않던 번호를 고쳤다.
+line은 `87850621` 표를 작업 트리의 diff로 옮겼고(바뀌지 않은 줄만 자동으로 옮김) 새 번호의 내용을 직접 열어 확인했다.
 
 | spec 요소 | code |
 | --- | --- |
-| collector (`SettingsOwnerInitRead`의 `CollObserve`/`CollPost`) | 770-802 (`refreshMutex.withLock` 782, 안의 `postToOwner("settings refresh")` 783, `applyFirstSettings` 호출 786). 이 lock은 ready 전에는 아무도 막지 않는다(폐기 section) |
-| 초기 읽기, lock 없음 (`InitRead`, `InitPost`) | 805-817 (`readInitial` 806, `postToOwner("initial settings")` 807, 실패 catch 813-816); `AppRuleDeps.kt` `readInitial` |
-| `applyFirstSettings`와 generation guard | 833-873, guard 838-841 |
-| single-use guard (연결 = instance 1개) | `setupStarted` 464, guard 707-710 (`destroyed \|\| !compareAndSet`), `rejectSetup` 5155. guard 뒤의 reconnect cleanup은 `a8b06f64`(F)가 지웠다. 상태는 field 초기값에서 시작한다 |
-| ready 판정 | `isReadyForChecks()` 4881, `isReadyForChecks(connectionGeneration)` 4884 |
-| 설정 owner (`SettingsOwnerInitRead`): collector 값 적용, revision+1 | `applyAndSubmitRuntimePublication` 1179-1211 (`latestRuntimeRevision+1` 1186) |
-| 값 없는 trigger (`trig`) | `publishRefreshTrigger` 1217, `publishTriggerPublication` 1228 (`appliedSettings ?: return false` 1231). 호출처: refresh receiver 2158-2185 (`refreshMutex` 2169), 보호자 refresh 3052-3076 (`refreshMutex` 3059) |
-| 보호자 gate (`GateRead`, `GateDecide`, SUPERSEDED) | handler 3339-3351, `classifyGuardianOutcomeLocked` 3677-3691 (SUPERSEDED 3688, SETTINGS_DIFFER 3689), 재분류 3419-3486 |
-| auto-dismiss (`GuardianDismissal`) | `enqueueGuardianDismissalCheck` 3077-3090, `publishGuardianDismissal` 3103-3124 (첫 pass 3107, `readCurrent` 3110, 두 번째 pass 3111-3116, send 3117), `guardianDismissalIntent` 3132-3186 (검사 3140-3144, window 3148-3163, phase 3170-3173, store 비교 3174) |
-| package receiver / package scope 읽기 | receiver 3885-3906 근처(`refreshMutex` 3893), `refreshPackageScope` 3931, 읽기 3950 |
-| destroy | `destroyInternal` 2032. 상태 전환 2038-2060, queue purge 2075-2076, `scope.cancel()` 2088(candidate 경로 2132) |
+| collector (`SettingsOwner`의 `Observe`/`CollPost`) | 771-802 (`refreshMutex.withLock` 783, 안의 `postToOwner("settings refresh")` 784, `applyFirstSettings` 호출 786). collector의 첫 값이 연결을 ready로 만든다. 이 lock은 ready 전에는 아무도 막지 않는다(폐기 section) |
+| `applyFirstSettings`와 generation guard | 818-858, guard 823-826 (ready 뒤의 collector 값은 false를 받아 `applyAndSubmitRuntimePublication`으로 간다) |
+| single-use guard (연결 = instance 1개) | `setupStarted` 464, guard 708-711 (`destroyed \|\| !compareAndSet`), `rejectSetup` 5140. guard 뒤의 reconnect cleanup은 `a8b06f64`(F)가 지웠다. 상태는 field 초기값에서 시작한다 |
+| ready 판정 | `isReadyForChecks()` 4866, `isReadyForChecks(connectionGeneration)` 4869 |
+| 설정 owner (`SettingsOwner`): collector 값 적용, revision+1 | `applyAndSubmitRuntimePublication` 1164-1196 (`latestRuntimeRevision+1` 1171) |
+| 값 없는 trigger (`trig`) | `publishRefreshTrigger` 1202, `publishTriggerPublication` 1213 (`appliedSettings ?: return false` 1216). 호출처: refresh receiver 2143-2170 (`refreshMutex` 2154), 보호자 refresh 3037-3061 (`refreshMutex` 3044) |
+| 보호자 gate (`GateRead`, `GateDecide`, SUPERSEDED) | handler 3324-3336, `classifyGuardianOutcomeLocked` 3662-3676 (SUPERSEDED 3673, SETTINGS_DIFFER 3674), 재분류 3404-3471 |
+| auto-dismiss (`GuardianDismissal`) | `enqueueGuardianDismissalCheck` 3062-3075, `publishGuardianDismissal` 3088-3109 (첫 pass 3092, `readCurrent` 3095, 두 번째 pass 3096-3101, send 3102), `guardianDismissalIntent` 3117-3171 (검사 3125-3129, window 3133-3148, phase 3155-3158, store 비교 3159) |
+| package receiver / package scope 읽기 | receiver 3870-3891 근처(`refreshMutex` 3878), `refreshPackageScope` 3916, 읽기 3935 |
+| destroy | `destroyInternal` 2017. 상태 전환 2023-2045, queue purge 2060-2061, `scope.cancel()` 2073(candidate 경로 2117) |
+| `prepare`(compaction), model 밖 | `AppRuleDeps.kt`: 선언 35, 구현 50-52, `collectSettingsWithRetry`의 호출 80-86(한 번, 실패하면 로그만 하고 collection 시작). 순서와 실패는 `SettingsCollectorRetryTest`가 본다 |
 
 ## `results/*.txt` 읽는 법
 
@@ -154,12 +159,13 @@ line은 `55047088` 표를 diff로 옮겼고(바뀌지 않은 줄만 자동으로
 ## 가정과 다루지 않는 것
 
 - 다루지 않는 것: 화면을 덮는 판정(떠난 앱의 늦은 거부를 버리는 FO1 규칙, revision이 오르면 화면을 다시 보는 FO3 규칙), trigger 사슬 종료, C1b의 permit drain, package scope 읽기 순서, 연결 둘 초과, 실제 코드 실행.
-- `SettingsOwnerInitRead`는 연결 하나이고 lock이 없다. 연결 하나는 곧 `AppRuleBlocker` instance 하나다(single-use guard). model에서 `refreshMutex`는 "이미 직렬화된 post 순서"로 흡수했다.
+- `SettingsOwner`는 연결 하나이고 lock이 없다. 연결 하나는 곧 `AppRuleBlocker` instance 하나다(single-use guard). model에서 `refreshMutex`는 "이미 직렬화된 post 순서"로 흡수했다.
 - 연결 사이의 문제(재연결 ready 인계, 옛 연결의 늦은 post가 새 연결에 닿는 경로)는 single-use 이후 코드에 없어서 model이 없다. 옛 instance의 늦은 post가 instance 밖의 공유 상태(DataStore, DB, notification, alarm)에 닿는 경로는 이 skill 밖이다. alarm과 plugin job은 `.scratch/architecture-test-cleanup/invariants/tla/SettlementCatchup.tla`(`MaxSetups=1`)가 본다.
-- ready의 liveness(첫 설정을 결국 받는가)는 model이 없다. 초기 읽기가 실패해도 collector가 첫 값을 준다는 전제다(`collectSettingsWithRetry`, ARB:770-802). 이 전제는 기기 test의 몫이다.
-- `SettingsOwnerInitRead`가 코드보다 넓게 잡은 곳(안전 property에는 보수적이다): (1) 보호자 outcome을 ALLOWED 상태에서도 만들고 gate도 거친다. 코드는 CHECKING에서만 평가를 대기시킨다(ARB:3188-3196, 그 밖은 CHECK_NOT_CURRENT). 그래서 `NoAllowedThenFailed`는 코드가 못 가는 상태에서도 본다. (2) 보호자 refresh(`GLaunch`)를 ready이고 확인 중이면 언제든 낸다. 코드는 확인 시작(ARB:2899), 거절 뒤 재개(2941), WORKER_REPLACED(3342, 3520, 3718), 평가 창 만료(3368, 3414, 3527, 3723) 때만 낸다. (3) 적용한 설정은 항상 새 snapshot이다. 코드는 invalid snapshot이면 revision만 올리고 옛 snapshot을 남긴다(ARB:4021-4029, 4040).
-- `SettingsOwnerInitRead`가 다루지 않는 것: WORKER_REPLACED(worker 하나만 있다), trigger가 받아들여지지 않을 때 `failGuardianCheckIfCurrent`(ARB:3070-3072, 연결이 끝났을 때만 일어나므로 `NoRuntimeRefusalFail`이 이 경로를 보지 못한다), package scope write(`writePackageScope`는 d43857c6 뒤 revision 비교 없이 owner에서 쓴다), `publishGuardianDismissal`(ARB:3103-3169).
-- `publishGuardianDismissal`(ARB:3103-3186)은 `GuardianDismissal.tla`가 다룬다(위 section). `SettingsOwnerInitRead`에는 여전히 dismissal이 없다.
+- ready의 liveness(첫 설정을 결국 받는가)는 model이 없다. 첫 값이 collector에서만 오므로 ready는 collector가 값을 주는 데 달렸다(`collectSettingsWithRetry`의 재시도, ARB:771-802). 그 첫 값도 `refreshMutex` 아래에서 post한다(ARB:783-784). ready 전에 이 lock을 쥘 수 있는 것은 collector뿐이라는 근거는 위 ReadyAcrossReconnect section에 있다. 이 전제는 기기 test의 몫이다.
+- `prepare`(compaction)는 collector 앞에서 한 번 돌고 실패해도 collection이 시작된다. 이 순서는 두 model에 없다. model은 store가 이미 정리된 상태(버전 1)에서 시작한다.
+- `SettingsOwner`가 코드보다 넓게 잡은 곳(안전 property에는 보수적이다): (1) 보호자 outcome을 ALLOWED 상태에서도 만들고 gate도 거친다. 코드는 CHECKING에서만 평가를 대기시킨다(ARB:3173-3181, 그 밖은 CHECK_NOT_CURRENT). 그래서 `NoAllowedThenFailed`는 코드가 못 가는 상태에서도 본다. (2) 보호자 refresh(`GLaunch`)를 ready이고 확인 중이면 언제든 낸다. 코드는 확인 시작(ARB:2884), 거절 뒤 재개(2926), WORKER_REPLACED(3327, 3505, 3703), 평가 창 만료(3353, 3399, 3512, 3708) 때만 낸다. (3) 적용한 설정은 항상 새 snapshot이다. 코드는 invalid snapshot이면 revision만 올리고 옛 snapshot을 남긴다(ARB:4006-4014, 4025).
+- `SettingsOwner`가 다루지 않는 것: WORKER_REPLACED(worker 하나만 있다), trigger가 받아들여지지 않을 때 `failGuardianCheckIfCurrent`(ARB:3055-3057, 연결이 끝났을 때만 일어나므로 `NoRuntimeRefusalFail`이 이 경로를 보지 못한다), package scope write(`writePackageScope`는 d43857c6 뒤 revision 비교 없이 owner에서 쓴다), `publishGuardianDismissal`(ARB:3088-3154).
+- `publishGuardianDismissal`(ARB:3088-3171)은 `GuardianDismissal.tla`가 다룬다(위 section). `SettingsOwner`에는 여전히 dismissal이 없다.
 
 ## 위치
 
@@ -182,3 +188,4 @@ line은 `55047088` 표를 diff로 옮겼고(바뀌지 않은 줄만 자동으로
   - `04b37c8e`(FO3): publication마다 화면 확인을 post한다(ARB:1204). 보호자 refresh trigger에서도 이제 나간다. 이 확인은 별도 main task이고 worker 요청에 publication이 없어서(`acceptRuntimePublication`, SDW:1366) `appliedSettings`, `latestRuntimeRevision`, worker의 accepted runtime을 바꾸지 않는다. 보호자 평가를 넣지도 않는다. dismissal로 이어지는 길은 rest wake(ARB:2404)뿐이고 `Wake`가 이미 임의 시점에 허용한다.
   - `a8b06f64`(F): single-use setup의 reconnect cleanup을 지웠다. 지우기 전 기기의 setup이 모두 이미 초기 상태였다.
   - spec의 변경은 주석뿐이다. 보호자 refresh 호출처의 line 번호 6개는 이전 sync부터 틀려 있어 고쳤다.
+- (SC2, 두 spec 공통) `87850621..5cfa52a5`: app code 변경은 SC2 하나다. `readInitial`과 `postToOwner("initial settings")`를 지워 collector의 첫 값만 연결을 ready로 만든다. `AppRuleSettingsInput.prepare`(compaction)가 `collectSettingsWithRetry`에서 collector 앞에 한 번 돈다(두 model에 없음). `GuardianDismissal`의 step은 바뀌지 않았다. 바뀐 것은 line 번호와 `AppRuleDeps.kt`의 `readCurrent` 위치(35,49 -> 38,54)다. `SettingsOwner`는 `InitRead` 변형을 `retired/SettingsOwnerInitRead/`로 보냈다. 남은 row는 이전 `orig-*` row와 verdict, state 수, depth가 같아야 한다.
