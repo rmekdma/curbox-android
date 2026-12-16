@@ -1,25 +1,25 @@
 package neth.iecal.curbox.blockers
 
-import neth.iecal.curbox.domain.apprules.sinceGeneration
-import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import neth.iecal.curbox.data.db.AppDatabase
-import neth.iecal.curbox.data.db.RoomUsageResetRepository
+import com.google.gson.Gson
 import neth.iecal.curbox.data.models.AppRule
+import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.ForegroundSession
-import neth.iecal.curbox.domain.apprules.AppRuleEnforcement
+import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.domain.apprules.AppRuleEffects
+import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.AppRuleScope
 import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
 import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
-import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.DisplayState
-import neth.iecal.curbox.services.BaseBlockingService
+import neth.iecal.curbox.domain.apprules.FakeWakeScheduler
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
+import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,6 +28,12 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(AndroidJUnit4::class)
 class AppRuleBlockerCoherentOutcomeTest {
+    /**
+     * The name a person reads on the guardian screen comes from the snapshot the worker
+     * evaluated. A newer snapshot becomes visible before the worker publishes, and its name must
+     * not reach the screen. Setup is real, so the cover opens the guardian screen the way
+     * production does after Home.
+     */
     @Test
     fun enforcementOutcomeUsesRuleDetailsFromTheEvaluatedSnapshot() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -36,12 +42,6 @@ class AppRuleBlockerCoherentOutcomeTest {
             it.lastBackPressTimeStamp = 0L
         }
         val nowMs = System.currentTimeMillis()
-        val blocker = AppRuleBlocker().apply {
-            wallClockMsProvider = { nowMs }
-            elapsedRealtimeMsProvider = { SystemClock.elapsedRealtime() }
-            screenInteractiveProvider = { true }
-            keyguardLockedProvider = { false }
-        }
         val observation = SnapshotForegroundObservation(
             activeWindow = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
             applicationWindows = {
@@ -53,32 +53,50 @@ class AppRuleBlockerCoherentOutcomeTest {
             },
             displayState = { DisplayState.UNLOCKED }
         )
-        setField(blocker, "foregroundObservationSource", observation.source)
-        val repository = EmptySessionRepository()
-        setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
-        setField(blocker, "sessionRepository", repository)
-        setField(blocker, "enforcement", AppRuleEnforcement(repository))
-        setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(TARGET_PACKAGE))
+        val windows = RecordingBlockOverlayWindows()
+        val guardianScreens = CopyOnWriteArrayList<Intent>()
+        val effects = object : AppRuleEffects {
+            override fun pressHome() = Unit
 
-        val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-        assertTrue(coordinator.accept(snapshotWithRuleName("Enforced rule name")))
-        val enforcementOutcomes = CopyOnWriteArrayList<DecisionOutcome.EnforcementOutcome>()
-        blocker.evaluationResultObserver = {
-            // Simulate a newer UI snapshot becoming visible before the worker publishes the
-            // enforcement result for the immutable snapshot it already evaluated.
-            assertTrue(coordinator.accept(snapshotWithRuleName("Later rule name")))
-        }
-        blocker.decisionOutcomeSinkObserver = { outcome ->
-            if (outcome is DecisionOutcome.EnforcementOutcome &&
-                outcome.packageDecisions.any { it.packageName == TARGET_PACKAGE }
-            ) {
-                enforcementOutcomes += outcome
+            override fun startActivity(intent: Intent) {
+                guardianScreens += intent
             }
+        }
+        val blocker = AppRuleBlocker(
+            depsFactory = { host, depsContext ->
+                DefaultAppRuleDepsFactory.create(host, depsContext).copy(
+                    settingsInput = StoredSettingsInput(
+                        Settings(appRuleSnapshot = snapshotWithRuleName(EVALUATED_RULE_NAME))
+                    ),
+                    sessionRepository = EmptySessionRepository(),
+                    packageScopeReader = AppRulePackageScopeReader(
+                        launchableReader = { setOf(TARGET_PACKAGE) },
+                        essentialReader = { emptySet() }
+                    ),
+                    foregroundObservationSource = observation.source,
+                    effects = effects,
+                    newWakeScheduler = { FakeWakeScheduler() },
+                    newBlockOverlayWindows = { _, _, _ -> windows }
+                )
+            }
+        ).apply {
+            wallClockMsProvider = { nowMs }
+            elapsedRealtimeMsProvider = { SystemClock.elapsedRealtime() }
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
         }
 
         try {
+            onMain { blocker.setup(service) }
+            awaitReady(blocker)
+            // Only the coordinator is reached by reflection: it is the "newer UI snapshot" input.
+            val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
+            blocker.evaluationResultObserver = {
+                // A newer UI snapshot becomes visible before the worker publishes the result for
+                // the immutable snapshot it already evaluated.
+                assertTrue(coordinator.accept(snapshotWithRuleName(LATER_RULE_NAME)))
+            }
+
             val event = AccessibilityFrameworkTestObjects.createEvent(
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
             )
@@ -89,18 +107,18 @@ class AppRuleBlockerCoherentOutcomeTest {
                 AccessibilityFrameworkTestObjects.releaseEvent(event)
             }
 
-            assertTrue("the worker must publish the enforcement result", awaitCondition {
-                enforcementOutcomes.isNotEmpty()
+            assertTrue("the denied app must be covered", awaitCondition { windows.isCovered(TARGET_PACKAGE) })
+            assertTrue("the guardian screen must open after the cover", awaitCondition {
+                guardianScreens.isNotEmpty()
             })
-            val packageDecision = enforcementOutcomes.single().packageDecisions.single()
-            assertEquals(listOf(RULE_ID), packageDecision.denyingRuleIds)
-            val evaluatedDenial = packageDecision.evaluation.denyingRules.single()
-            assertEquals("Enforced rule name", packageDecision.denyingRuleNames[RULE_ID])
-            assertEquals(RULE_ID, evaluatedDenial.ruleId)
-
-            assertTrue("the denied app must be covered", awaitCondition { overlay.isCovered(TARGET_PACKAGE) })
-            awaitQuiescent(blocker)
-            assertTrue("a denial must not launch the guardian screen", service.startedActivities.isEmpty())
+            val screen = guardianScreens.first()
+            assertEquals(GuardianApprovalActivity::class.java.name, screen.component?.className)
+            val denials = Gson().fromJson(
+                screen.getStringExtra(GuardianApprovalActivity.EXTRA_DENIALS),
+                Array<AppRuleGuardianDenial>::class.java
+            ).toList()
+            assertEquals(listOf(RULE_ID), denials.map { it.ruleId })
+            assertEquals(listOf(EVALUATED_RULE_NAME), denials.map { it.ruleName })
         } finally {
             onMain { blocker.onDestroy() }
         }
@@ -120,18 +138,6 @@ class AppRuleBlockerCoherentOutcomeTest {
         )
     )
 
-    private class RecordingService : BaseBlockingService() {
-        val startedActivities = CopyOnWriteArrayList<Intent>()
-
-        fun attach(context: Context) {
-            attachBaseContext(context)
-        }
-
-        override fun startActivity(intent: Intent) {
-            startedActivities += intent
-        }
-    }
-
     private class EmptySessionRepository : CurrentUseDaySessionRepository {
         override suspend fun startSession(useDayId: String, packageName: String, startedAtMs: Long) = 1L
         override suspend fun finishSession(id: Long, endedAtMs: Long) = Unit
@@ -145,27 +151,9 @@ class AppRuleBlockerCoherentOutcomeTest {
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
     }
 
-    private fun setField(target: Any, name: String, value: Any?) {
-        target.javaClass.getDeclaredField(name).apply {
-            isAccessible = true
-            set(target, value)
-        }
-        if (target is AppRuleBlocker && name == "sessionRepository") {
-            val service = target.javaClass.getDeclaredField("service").apply {
-                isAccessible = true
-            }.get(target) as BaseBlockingService
-            target.javaClass.getDeclaredField("usageResetRepository").apply {
-                isAccessible = true
-                set(target, RoomUsageResetRepository(AppDatabase.getInstance(service)))
-            }
-        }
-    }
-
-    private fun getField(target: Any, name: String): Any? =
-        target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
-
+    // The guardian screen opens after a fixed delay, so the wait must outlast it.
     private fun awaitCondition(condition: () -> Boolean): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + 2_000L
+        val deadline = SystemClock.elapsedRealtime() + 10_000L
         while (SystemClock.elapsedRealtime() < deadline) {
             if (condition()) return true
             SystemClock.sleep(10L)
@@ -176,5 +164,7 @@ class AppRuleBlockerCoherentOutcomeTest {
     private companion object {
         const val TARGET_PACKAGE = "com.example.coherent"
         const val RULE_ID = "denial"
+        const val EVALUATED_RULE_NAME = "Enforced rule name"
+        const val LATER_RULE_NAME = "Later rule name"
     }
 }

@@ -22,7 +22,7 @@ class AndroidTestReflectionRatchetTest {
     // Measured at the arch-test-cleanup tip on 2026-12-10. Lower these when a ticket removes calls.
     private val baseline: Map<String, Int> = mapOf(
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerCallbackFlushOrderingRedTest.kt" to 17,
-        "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerCoherentOutcomeTest.kt" to 11,
+        "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerCoherentOutcomeTest.kt" to 1,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerDestroyFaultRedTest.kt" to 45,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerGuardianWorkerIntegrationTest.kt" to 8,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerLongBoundaryRedTest.kt" to 12,
