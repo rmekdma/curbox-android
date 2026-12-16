@@ -970,7 +970,7 @@ class SerializedDecisionWorkerTest {
             oldWorker.stop(
                 RecoveryOnlyStop(
                     requestedAtElapsedMs = 1_000L,
-                    reason = StopReason.RECONNECT,
+                    reason = StopReason.REPLACEMENT,
                     lifecycleGeneration = LifecycleGeneration(2L)
                 )
             )
@@ -984,7 +984,7 @@ class SerializedDecisionWorkerTest {
             currentWorker.stop(
                 RecoveryOnlyStop(
                     requestedAtElapsedMs = 2_000L,
-                    reason = StopReason.RECONNECT,
+                    reason = StopReason.REPLACEMENT,
                     lifecycleGeneration = LifecycleGeneration(3L)
                 )
             )

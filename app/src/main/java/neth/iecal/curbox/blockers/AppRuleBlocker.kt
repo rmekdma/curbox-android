@@ -200,7 +200,7 @@ private object GuardianApprovalEvaluationTestGates {
 /** Enforces the new atomic app-rule snapshot without changing the legacy blocker. */
 class AppRuleBlocker(
     wakeScheduler: AppRuleWakeScheduler? = null,
-    /** Builds the ports on every [setup]. Production uses [DefaultAppRuleDepsFactory]. */
+    /** Builds the ports in [setup]. Production uses [DefaultAppRuleDepsFactory]. */
     private val depsFactory: AppRuleDepsFactory = DefaultAppRuleDepsFactory,
     /** Runs owner work on the main looper. Tests pass a queue they run themselves. */
     private val ownerPost: OwnerPost = MainHandlerOwnerPost()
@@ -278,7 +278,7 @@ class AppRuleBlocker(
 
     private lateinit var enforcement: AppRuleEnforcement
     private val snapshot = AppRuleSnapshotCoordinator()
-    private var scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val refreshMutex = Mutex()
     private val runtimeLock = Any()
     /** Serializes readiness, runtime capture, replacement, and installation as one handoff. */
@@ -670,11 +670,9 @@ class AppRuleBlocker(
     internal var guardianOutcomeHandlerFinishedObserverForTest:
         ((GuardianApprovalCoordinator.CheckIdentity) -> Unit)? = null
 
-    private var isDefaultWakeScheduler = false
     internal var wakeScheduler: AppRuleWakeScheduler? = wakeScheduler
         set(value) {
             field = value
-            isDefaultWakeScheduler = false
             value?.onWake = { key, token ->
                 onWakeFromScheduler(key, token)
             }
@@ -714,57 +712,7 @@ class AppRuleBlocker(
         val nextServiceConnectionId = UUID.randomUUID().toString()
         val connectionGeneration = lifecycleGeneration.incrementAndGet()
         serviceConnectionId = nextServiceConnectionId
-        val cancelledExternalEffects = synchronized(runtimeLock) {
-            destroyed = false
-            setupReady = false
-            awaitingSettingsGeneration = 0L
-            currentWorkerInstanceToken = null
-            latestRecheckPlanSourceOrderByPackage.clear()
-            pendingSchedulerWakeByPackage.clear()
-            pendingSchedulerWakeGeneration = null
-            // A reconnect must invalidate work captured by the previous service connection.
-            recheckGeneration.incrementAndGet()
-            pendingNotificationPublication = null
-            cancelPendingExternalEffectsLocked()
-        }
-        repeat(cancelledExternalEffects) { finishDrainWork() }
-        synchronized(decisionWorkerLock) {
-            decisionWorker?.stop(
-                RecoveryOnlyStop(
-                    requestedAtElapsedMs = observationElapsedRealtimeMs(),
-                    reason = StopReason.RECONNECT,
-                    lifecycleGeneration = LifecycleGeneration(connectionGeneration)
-                )
-            )
-            decisionWorker = null
-        }
-        settingsJob?.cancel()
-        notificationTickJob?.cancel()
-        cancelScheduledRechecks()
-        handlerInstance?.removeCallbacksAndMessages(null)
-        ownerPost.removeAll()
-        receiverLifecycle?.unregister()?.forEach(::logNonFatal)
-        receiverLifecycle = null
-        // A reconnect owns a fresh scope. This cancels untracked refresh/notification jobs from
-        // the previous connection instead of relying only on their generation checks.
-        scope.cancel()
-        scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-        currentForegroundPackage = null
-        lastNonessentialForegroundPackage = null
-        currentForegroundEvidenceAtElapsedMs = 0L
-        suspendedForegroundPackage = null
-        foregroundEvidenceSuspended = false
-        screenOnAwaitingUserPresent = false
-        lastPostedNotificationModel = null
-        guardianApprovalCoordinator.currentOwner()?.let {
-            guardianApprovalCoordinator.closeScreen(it.screenRequestId)
-        }
-        guardianConfirmationTimeoutJob?.cancel()
-        guardianConfirmationTimeoutJob = null
-        pendingSchedulerWakeGeneration = null
         this.service = service
-        // Before the factory runs: if it throws, the old cover must already be gone.
-        clearBlockOverlay()
         val deps = depsFactory.create(
             service,
             AppRuleDepsContext(
@@ -774,10 +722,7 @@ class AppRuleBlocker(
                 onNonFatalError = ::logNonFatal
             )
         )
-        if (wakeScheduler == null || isDefaultWakeScheduler) {
-            isDefaultWakeScheduler = true
-            wakeScheduler = deps.newWakeScheduler()
-        }
+        if (wakeScheduler == null) wakeScheduler = deps.newWakeScheduler()
         crashLogger = deps.crashLogger
         blockOverlay = try {
             BlockOverlayCoordinator(
@@ -883,7 +828,7 @@ class AppRuleBlocker(
      * ready, or it ended. Otherwise [settings] is consumed and the result is true, including
      * when applying them failed and the connection keeps waiting.
      * The generation is checked here, in the same task that makes the transition, so a read
-     * that finishes after [onDestroy] or a reconnect changes nothing.
+     * that finishes after [onDestroy] changes nothing.
      */
     private fun applyFirstSettings(
         connectionGeneration: Long,
@@ -1054,7 +999,7 @@ class AppRuleBlocker(
         }
     }
 
-    /** Fresh connection initialization only; setup has just reset its connection-scoped sequencer. */
+    /** Fresh connection initialization only; setup has just created its connection-scoped sequencer. */
     private fun createDecisionWorker(connectionGeneration: Long): SerializedDecisionWorker =
         synchronized(decisionWorkerLock) {
             val acceptedRuntime = synchronized(runtimeLock) {
@@ -1085,7 +1030,7 @@ class AppRuleBlocker(
         decisionWorker?.stop(
             RecoveryOnlyStop(
                 requestedAtElapsedMs = observationElapsedRealtimeMs(),
-                reason = StopReason.RECONNECT,
+                reason = StopReason.REPLACEMENT,
                 lifecycleGeneration = LifecycleGeneration(connectionGeneration)
             )
         )
@@ -2143,12 +2088,7 @@ class AppRuleBlocker(
             scope.cancel()
             receiverLifecycle?.unregister()?.forEach(::logNonFatal)
             receiverLifecycle = null
-            if (isDefaultWakeScheduler) {
-                wakeScheduler = null
-                isDefaultWakeScheduler = false
-            } else {
-                wakeScheduler?.onWake = null
-            }
+            wakeScheduler?.onWake = null
             return null
         }
 
@@ -2195,12 +2135,7 @@ class AppRuleBlocker(
         val receiverCleanupCompleted = runCandidateCleanupStage(deadline) {
             receiverLifecycle?.unregister()?.forEach(::logNonFatal)
             receiverLifecycle = null
-            if (isDefaultWakeScheduler) {
-                wakeScheduler = null
-                isDefaultWakeScheduler = false
-            } else {
-                wakeScheduler?.onWake = null
-            }
+            wakeScheduler?.onWake = null
         }
         val effectDrainCompleted = awaitDrainWorkUntil(deadline.elapsedRealtimeMs)
         val completedAtElapsedMs = observationElapsedRealtimeMs()
@@ -5294,7 +5229,7 @@ internal fun ownerTask(block: () -> Unit, onNonFatal: (Throwable) -> Unit): Runn
 
 /**
  * Where [AppRuleBlocker] runs its owner work. [post] runs tasks one at a time in post order on
- * the owner thread. [removeAll] drops every task not yet run; destroy and reconnect call it.
+ * the owner thread. [removeAll] drops every task not yet run; destroy calls it.
  * Production is [MainHandlerOwnerPost].
  */
 interface OwnerPost {
