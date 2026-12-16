@@ -1,6 +1,6 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 116 and seed 3009123485900603284 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 28884] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
+Running breadth-first search Model-Checking with fp 127 and seed -7964138966476360432 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 38356] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\worktrees\fo-repro\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\FiniteSets.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module SettingsOwnerInitRead
-Starting... (2026-12-10 23:10:03)
+Starting... (2026-12-16 12:07:03)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-10 23:10:03.
+Finished computing initial states: 1 distinct state generated at 2026-12-16 12:07:04.
 Error: Invariant WitnessConverged is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -169,7 +169,7 @@ State 6: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIni
 /\ seen = 3
 /\ irv = 0
 
-152 states generated, 111 distinct states found, 60 states left on queue.
+139 states generated, 99 distinct states found, 53 states left on queue.
 The depth of the complete state graph search is 7.
-The average outdegree of the complete state graph is 2 (minimum is 1, the maximum 4 and the 95th percentile is 3).
-Finished in 00s at (2026-12-10 23:10:03)
+The average outdegree of the complete state graph is 2 (minimum is 1, the maximum 4 and the 95th percentile is 4).
+Finished in 00s at (2026-12-16 12:07:04)

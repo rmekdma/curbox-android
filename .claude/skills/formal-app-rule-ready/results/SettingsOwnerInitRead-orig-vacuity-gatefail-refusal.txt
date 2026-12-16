@@ -1,6 +1,6 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 56 and seed 8262336104152083169 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 46888] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
+Running breadth-first search Model-Checking with fp 116 and seed -3005325118330139247 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 43096] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\worktrees\fo-repro\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\FiniteSets.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module SettingsOwnerInitRead
-Starting... (2026-12-10 23:05:37)
+Starting... (2026-12-16 12:02:21)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-10 23:05:37.
+Finished computing initial states: 1 distinct state generated at 2026-12-16 12:02:21.
 Error: Invariant NoRuntimeRefusalFail is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -299,7 +299,7 @@ State 11: <Next line 232, col 8 to line 232, col 51 of module SettingsOwnerInitR
 /\ seen = 1
 /\ irv = 0
 
-1418 states generated, 713 distinct states found, 352 states left on queue.
+1565 states generated, 786 distinct states found, 393 states left on queue.
 The depth of the complete state graph search is 12.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 4).
-Finished in 00s at (2026-12-10 23:05:37)
+Finished in 00s at (2026-12-16 12:02:21)

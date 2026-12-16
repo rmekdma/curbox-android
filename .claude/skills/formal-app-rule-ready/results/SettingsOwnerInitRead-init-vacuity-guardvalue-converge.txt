@@ -1,6 +1,6 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 20 and seed -8333077864952152086 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 32000] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
+Running breadth-first search Model-Checking with fp 10 and seed -1641279321883614372 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 2112] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\worktrees\fo-repro\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\FiniteSets.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module SettingsOwnerInitRead
-Starting... (2026-12-10 23:09:42)
+Starting... (2026-12-16 12:06:40)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-10 23:09:42.
+Finished computing initial states: 1 distinct state generated at 2026-12-16 12:06:40.
 Error: Invariant SettingsConverge is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -151,7 +151,7 @@ State 6: <GLaunch line 133, col 5 to line 137, col 63 of module SettingsOwnerIni
 /\ allowedThenFailed = FALSE
 /\ outs = {}
 /\ b = <<"none">>
-/\ g = <<[st |-> "launched", v |-> 0], [st |-> "none", v |-> 0]>>
+/\ g = <<[st |-> "none", v |-> 0], [st |-> "launched", v |-> 0]>>
 /\ store = 1
 /\ applied = 1
 /\ trigRan = FALSE
@@ -177,7 +177,7 @@ State 7: <GRead line 141, col 5 to line 145, col 63 of module SettingsOwnerInitR
 /\ allowedThenFailed = FALSE
 /\ outs = {}
 /\ b = <<"none">>
-/\ g = <<[st |-> "read", v |-> 1], [st |-> "none", v |-> 0]>>
+/\ g = <<[st |-> "none", v |-> 0], [st |-> "read", v |-> 1]>>
 /\ store = 1
 /\ applied = 1
 /\ trigRan = FALSE
@@ -203,7 +203,7 @@ State 8: <StoreWrite line 86, col 5 to line 89, col 63 of module SettingsOwnerIn
 /\ allowedThenFailed = FALSE
 /\ outs = {}
 /\ b = <<"none">>
-/\ g = <<[st |-> "read", v |-> 1], [st |-> "none", v |-> 0]>>
+/\ g = <<[st |-> "none", v |-> 0], [st |-> "read", v |-> 1]>>
 /\ store = 2
 /\ applied = 1
 /\ trigRan = FALSE
@@ -229,7 +229,7 @@ State 9: <Observe line 93, col 5 to line 98, col 63 of module SettingsOwnerInitR
 /\ allowedThenFailed = FALSE
 /\ outs = {}
 /\ b = <<"none">>
-/\ g = <<[st |-> "read", v |-> 1], [st |-> "none", v |-> 0]>>
+/\ g = <<[st |-> "none", v |-> 0], [st |-> "read", v |-> 1]>>
 /\ store = 2
 /\ applied = 1
 /\ trigRan = FALSE
@@ -255,7 +255,7 @@ State 10: <CollPost line 102, col 5 to line 107, col 63 of module SettingsOwnerI
 /\ allowedThenFailed = FALSE
 /\ outs = {}
 /\ b = <<"none">>
-/\ g = <<[st |-> "read", v |-> 1], [st |-> "none", v |-> 0]>>
+/\ g = <<[st |-> "none", v |-> 0], [st |-> "read", v |-> 1]>>
 /\ store = 2
 /\ applied = 1
 /\ trigRan = FALSE
@@ -281,7 +281,7 @@ State 11: <GPost line 148, col 5 to line 154, col 63 of module SettingsOwnerInit
 /\ allowedThenFailed = FALSE
 /\ outs = {}
 /\ b = <<"none">>
-/\ g = <<[st |-> "done", v |-> 1], [st |-> "none", v |-> 0]>>
+/\ g = <<[st |-> "none", v |-> 0], [st |-> "done", v |-> 1]>>
 /\ store = 2
 /\ applied = 1
 /\ trigRan = FALSE
@@ -307,7 +307,7 @@ State 12: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIn
 /\ allowedThenFailed = FALSE
 /\ outs = {[rev |-> 2, st |-> "new", gv |-> 0, s |-> 2]}
 /\ b = <<"none">>
-/\ g = <<[st |-> "done", v |-> 1], [st |-> "none", v |-> 0]>>
+/\ g = <<[st |-> "none", v |-> 0], [st |-> "done", v |-> 1]>>
 /\ store = 2
 /\ applied = 2
 /\ trigRan = FALSE
@@ -334,7 +334,7 @@ State 13: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIn
 /\ outs = { [rev |-> 2, st |-> "new", gv |-> 0, s |-> 2],
   [rev |-> 3, st |-> "new", gv |-> 0, s |-> 1] }
 /\ b = <<"none">>
-/\ g = <<[st |-> "done", v |-> 1], [st |-> "none", v |-> 0]>>
+/\ g = <<[st |-> "none", v |-> 0], [st |-> "done", v |-> 1]>>
 /\ store = 2
 /\ applied = 1
 /\ trigRan = FALSE
@@ -352,7 +352,7 @@ State 13: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIn
 /\ seen = 2
 /\ irv = 0
 
-66059 states generated, 28224 distinct states found, 14491 states left on queue.
+70581 states generated, 30035 distinct states found, 15097 states left on queue.
 The depth of the complete state graph search is 14.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 7 and the 95th percentile is 4).
-Finished in 02s at (2026-12-10 23:09:43)
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 6 and the 95th percentile is 4).
+Finished in 02s at (2026-12-16 12:06:41)

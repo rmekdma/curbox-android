@@ -1,6 +1,6 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 30 and seed -4532893686238583903 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 38240] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
+Running breadth-first search Model-Checking with fp 80 and seed 4959760242537279783 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 40052] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\worktrees\fo-repro\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\FiniteSets.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module SettingsOwnerInitRead
-Starting... (2026-12-10 23:05:55)
+Starting... (2026-12-16 12:02:40)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-10 23:05:55.
+Finished computing initial states: 1 distinct state generated at 2026-12-16 12:02:41.
 Error: Invariant WitnessTimeoutAfterMismatch is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -299,7 +299,7 @@ State 11: <Timeout line 127, col 5 to line 130, col 63 of module SettingsOwnerIn
 /\ seen = 1
 /\ irv = 0
 
-3142 states generated, 1425 distinct states found, 650 states left on queue.
+2713 states generated, 1261 distinct states found, 600 states left on queue.
 The depth of the complete state graph search is 13.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 4).
-Finished in 00s at (2026-12-10 23:05:55)
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 4 and the 95th percentile is 4).
+Finished in 01s at (2026-12-16 12:02:41)

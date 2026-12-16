@@ -1,6 +1,6 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 33 and seed -1885244275719142363 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 21132] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
+Running breadth-first search Model-Checking with fp 71 and seed 440605483904668066 with 4 workers on 4 cores with 3602MB heap and 64MB offheap memory [pid: 40272] (Windows 10 10.0 amd64, Eclipse Adoptium 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file C:\Users\DELL\StudioProjects\curbox-android\.claude\worktrees\fo-repro\.claude\skills\formal-app-rule-ready\SettingsOwnerInitRead.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Naturals.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\Sequences.tla
 Parsing file C:\Users\DELL\AppData\Local\Temp\FiniteSets.tla
@@ -8,9 +8,9 @@ Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module SettingsOwnerInitRead
-Starting... (2026-12-10 23:05:34)
+Starting... (2026-12-16 12:02:17)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-10 23:05:34.
+Finished computing initial states: 1 distinct state generated at 2026-12-16 12:02:17.
 Error: Invariant AllowedFreshAtSend is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -143,24 +143,24 @@ State 5: <RunTask line 189, col 5 to line 208, col 28 of module SettingsOwnerIni
 /\ seen = 2
 /\ irv = 0
 
-State 6: <GStart line 120, col 5 to line 123, col 63 of module SettingsOwnerInitRead>
+State 6: <BPost line 111, col 5 to line 116, col 63 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
 /\ ready = TRUE
 /\ coll = [st |-> "idle", v |-> 0]
 /\ freshRevBad = FALSE
 /\ allowedThenFailed = FALSE
 /\ outs = {}
-/\ b = <<"none">>
+/\ b = <<"done">>
 /\ g = <<[st |-> "none", v |-> 0], [st |-> "none", v |-> 0]>>
 /\ store = 2
 /\ applied = 2
 /\ trigRan = FALSE
-/\ gPhase = "checking"
+/\ gPhase = "none"
 /\ mismatched = FALSE
 /\ maxCons = 2
 /\ rev = 1
 /\ failedByRuntime = FALSE
-/\ queue = <<>>
+/\ queue = <<[v |-> 0, kind |-> "trig"]>>
 /\ allowedSent = FALSE
 /\ ir = "none"
 /\ freshSendBad = FALSE
@@ -169,7 +169,7 @@ State 6: <GStart line 120, col 5 to line 123, col 63 of module SettingsOwnerInit
 /\ seen = 2
 /\ irv = 0
 
-State 7: <BPost line 111, col 5 to line 116, col 63 of module SettingsOwnerInitRead>
+State 7: <GStart line 120, col 5 to line 123, col 63 of module SettingsOwnerInitRead>
 /\ freshGateBad = FALSE
 /\ ready = TRUE
 /\ coll = [st |-> "idle", v |-> 0]
@@ -299,7 +299,7 @@ State 11: <Next line 232, col 8 to line 232, col 51 of module SettingsOwnerInitR
 /\ seen = 2
 /\ irv = 0
 
-3517 states generated, 1593 distinct states found, 713 states left on queue.
+3257 states generated, 1471 distinct states found, 687 states left on queue.
 The depth of the complete state graph search is 13.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 4 and the 95th percentile is 4).
-Finished in 00s at (2026-12-10 23:05:35)
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 4).
+Finished in 01s at (2026-12-16 12:02:18)
