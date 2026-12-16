@@ -85,8 +85,6 @@ internal fun createConfirmationHostFixture(
     seededWallClockMs: Long = System.currentTimeMillis(),
     fixtureGrantMillis: Long = 60L * 60_000L,
     wrapSettingsInput: ((AppRuleSettingsInput) -> AppRuleSettingsInput)? = null,
-    /** Runs on the thread that reads the foreground window, before the read returns. */
-    onForegroundRead: (() -> Unit)? = null,
     beforeBlockerSetup: ((AppRuleBlocker) -> Unit)? = null
 ): ConfirmationHostFixture {
     val context = InstrumentationContext.context
@@ -191,7 +189,6 @@ internal fun createConfirmationHostFixture(
         // gates need deterministic foreground and display facts instead of Android's live source.
         val observation = SnapshotForegroundObservation(
             activeWindow = {
-                onForegroundRead?.invoke()
                 AppRuleBlocker.ActiveWindowSnapshot(packageName = service.packageName)
             },
             applicationWindows = {
