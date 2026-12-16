@@ -571,44 +571,75 @@ class AppRuleBlockerDestroyFaultRedTest {
         }
     }
 
+    // The event handler records its own evidence on main, inline. What can come late is the
+    // worker's evaluation result, posted to main: it records evidence again and then reports the
+    // evaluation. Each test starts from that post waiting when destroy runs.
+
     @Test
-    fun accessibilityEventReadReleasedAfterDestroyCannotRecordForegroundEvidence() {
-        val repository = DestroyRaceRepository()
+    fun evaluationPostPendingAtDestroyRecordsNoForegroundEvidence() {
+        val held = heldEvaluationPost(destroyBeforeRun = true)
+
+        assertEquals("a destroyed blocker recorded foreground evidence", null, held.foregroundPackage)
+        assertTrue("a destroyed blocker reported evaluations: ${held.evaluations}", held.evaluations.isEmpty())
+    }
+
+    @Test
+    fun aHeldEvaluationPostRecordsForegroundEvidenceWhenNothingDestroysIt() {
+        val held = heldEvaluationPost(destroyBeforeRun = false)
+
+        assertEquals(TARGET_PACKAGE, held.foregroundPackage)
+        assertTrue("the held evaluation was not reported", held.evaluations.isNotEmpty())
+    }
+
+    private class HeldEvaluationResult(val foregroundPackage: String?, val evaluations: List<AppRulesEvaluation>)
+
+    /**
+     * The foreground package and evaluations the held evaluation post left behind. Evidence is
+     * cleared right before it runs, so only that post can bring it back.
+     */
+    private fun heldEvaluationPost(destroyBeforeRun: Boolean): HeldEvaluationResult {
+        val repository = DestroyRaceRepository().apply {
+            releaseNotificationRead()
+            releaseDecisionRead()
+        }
         val service = recordingService()
-        val readCompleted = CountDownLatch(1)
-        val readRelease = CountDownLatch(1)
-        val recordedEvidence = CopyOnWriteArrayList<String>()
+        val ownerPost = HoldingOwnerPost()
+        val evaluations = CopyOnWriteArrayList<AppRulesEvaluation>()
+        val armed = AtomicBoolean(true)
         val blocker = configureBlocker(
             repository = repository,
             service = service,
             snapshot = snapshotWithGlobalDeny(),
-            observer = {}
+            observer = { evaluations += it },
+            ownerPost = ownerPost
         ).apply {
-            foregroundEvidenceBeforeRecordObserver = {
-                readCompleted.countDown()
-                readRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            // Runs on the worker right before its post, so the next post of this thread is held.
+            decisionOutcomeSinkObserver = { outcome ->
+                if (outcome is DecisionOutcome.EvaluationReady &&
+                    outcome.packageName == TARGET_PACKAGE &&
+                    armed.compareAndSet(true, false)
+                ) {
+                    ownerPost.holdNextPostOf(Thread.currentThread())
+                }
             }
-            foregroundEvidenceRecordObserver = { recordedEvidence += it }
         }
-        val eventThread = Thread({ sendWindowEventOffMain(blocker, TARGET_PACKAGE) }, "ticket15-event-read")
         try {
-            eventThread.start()
-            check(readCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "accessibility event read did not reach its deterministic barrier"
+            sendWindowEvent(blocker, TARGET_PACKAGE)
+            val held = ownerPost.awaitHeld()
+            // The posts the worker made before the held one are queued ahead of this marker.
+            onMain { }
+            val evaluationsBefore = evaluations.size
+            if (destroyBeforeRun) destroyOnMain(blocker)
+            onMain {
+                setField(blocker, "currentForegroundPackage", null)
+                held.run()
             }
-
-            destroyOnMain(blocker)
-            readRelease.countDown()
-            eventThread.join(WAIT_TIMEOUT_MS)
-            check(!eventThread.isAlive) { "accessibility event callback remained blocked" }
-            check(recordedEvidence.isEmpty()) {
-                "accessibility event handler recorded evidence after destroy: $recordedEvidence"
-            }
-            check(getField(blocker, "currentForegroundPackage") == null) {
-                "accessibility event handler mutated foreground state after destroy"
-            }
+            awaitQuiescent(blocker)
+            return HeldEvaluationResult(
+                foregroundPackage = getField(blocker, "currentForegroundPackage") as String?,
+                evaluations = evaluations.drop(evaluationsBefore)
+            )
         } finally {
-            readRelease.countDown()
             destroyOnMain(blocker)
         }
     }
@@ -1915,25 +1946,16 @@ class AppRuleBlockerDestroyFaultRedTest {
     }
 
     private fun sendWindowEvent(blocker: AppRuleBlocker, packageName: String) {
-        deliverWindowEvent(blocker, packageName, onMainLooper = true)
+        deliverWindowEvent(blocker, packageName)
     }
 
-    /**
-     * Delivers the event on the calling thread. Only for a test whose observer holds the event
-     * inside the blocker. On main it would hold the looper, and the destroy that test sends
-     * from main could not run.
-     */
-    private fun sendWindowEventOffMain(blocker: AppRuleBlocker, packageName: String) {
-        deliverWindowEvent(blocker, packageName, onMainLooper = false)
-    }
-
-    private fun deliverWindowEvent(blocker: AppRuleBlocker, packageName: String, onMainLooper: Boolean) {
+    private fun deliverWindowEvent(blocker: AppRuleBlocker, packageName: String) {
         val event = AccessibilityFrameworkTestObjects.createEvent(
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         )
         try {
             event.packageName = packageName
-            if (onMainLooper) onMain { blocker.doAppRuleCheck(event) } else blocker.doAppRuleCheck(event)
+            onMain { blocker.doAppRuleCheck(event) }
         } finally {
             AccessibilityFrameworkTestObjects.releaseEvent(event)
         }
