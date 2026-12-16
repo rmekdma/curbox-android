@@ -2851,16 +2851,7 @@ class AppRuleBlocker(
             true
         }
         if (started) {
-            scope.launch {
-                try {
-                    refreshRuntimeForGuardianCheck(checkIdentity)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    logNonFatal(error)
-                    postToOwner("guardian check failure") { failGuardianCheckIfCurrent(checkIdentity) }
-                }
-            }
+            launchGuardianRuntimeRefresh(checkIdentity)
         }
     }
 
@@ -2893,16 +2884,7 @@ class AppRuleBlocker(
                 guardianApprovalCoordinator.rejectConfirmationOffer(identity, offerId)
         }
         if (reopened) {
-            scope.launch {
-                try {
-                    refreshRuntimeForGuardianCheck(identity)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    logNonFatal(error)
-                    postToOwner("guardian check failure") { failGuardianCheckIfCurrent(identity) }
-                }
-            }
+            launchGuardianRuntimeRefresh(identity)
         }
     }
 
@@ -3005,6 +2987,27 @@ class AppRuleBlocker(
             else -> null
         }
     }.getOrNull()
+
+    /**
+     * The one place a guardian trigger is started from. The refresh waits for [refreshMutex], so
+     * it runs on IO, and its failure ends the check from the owner. [refreshMutex] stays because
+     * the package receiver writes the app list under it and does not publish, so the mutex is
+     * what puts this trigger's publication after that write.
+     */
+    private fun launchGuardianRuntimeRefresh(
+        checkIdentity: GuardianApprovalCoordinator.CheckIdentity
+    ) {
+        scope.launch {
+            try {
+                refreshRuntimeForGuardianCheck(checkIdentity)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                logNonFatal(error)
+                postToOwner("guardian check failure") { failGuardianCheckIfCurrent(checkIdentity) }
+            }
+        }
+    }
 
     private suspend fun refreshRuntimeForGuardianCheck(
         checkIdentity: GuardianApprovalCoordinator.CheckIdentity
@@ -3187,20 +3190,33 @@ class AppRuleBlocker(
         workerInstanceToken: AppRuleWorkerInstanceToken
     ) {
         if (!isCurrentGuardianApprovalOutcome(outcome, workerInstanceToken)) return
+        val identity = outcome.request.checkIdentity()
+        // Only the test gate wait and the store read stay on IO. Everything after them is one
+        // owner task, so the permit and the offer are never split by a post that destroy drops.
         scope.launch {
             try {
                 awaitGuardianEvaluationTestGate(outcome)
-                handleGuardianApprovalEvaluation(outcome, workerInstanceToken)
-                runGuardianApprovalInstrumentationObserver {
-                    guardianOutcomeHandlerFinishedObserverForTest?.invoke(
-                        outcome.request.checkIdentity()
-                    )
+                val latestSettings = settingsInput.readCurrent()
+                postToOwner("guardian outcome") {
+                    try {
+                        handleGuardianApprovalEvaluation(outcome, workerInstanceToken, latestSettings)
+                        runGuardianApprovalInstrumentationObserver {
+                            guardianOutcomeHandlerFinishedObserverForTest?.invoke(identity)
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        // postToOwner swallows what escapes, so without this the check would
+                        // wait for its timeout instead of failing.
+                        logNonFatal(error)
+                        failGuardianCheckIfCurrent(identity)
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
                 logNonFatal(error)
-                failGuardianCheckIfCurrent(outcome.request.checkIdentity())
+                postToOwner("guardian check failure") { failGuardianCheckIfCurrent(identity) }
             }
         }
     }
@@ -3276,10 +3292,12 @@ class AppRuleBlocker(
         }
     }
 
-    private suspend fun handleGuardianApprovalEvaluation(
+    private fun handleGuardianApprovalEvaluation(
         outcome: DecisionOutcome.GuardianApprovalEvaluationReady,
-        workerInstanceToken: AppRuleWorkerInstanceToken
+        workerInstanceToken: AppRuleWorkerInstanceToken,
+        latestSettings: Settings
     ) {
+        checkOwner("handleGuardianApprovalEvaluation")
         val request = outcome.request
         if (!isCurrentGuardianApprovalCheck(request)) {
             if (BuildConfig.DEBUG) {
@@ -3293,10 +3311,9 @@ class AppRuleBlocker(
             }
             return
         }
-        val latestSettings = settingsInput.readCurrent()
         when (classifyGuardianOutcome(outcome, workerInstanceToken, latestSettings)) {
             GuardianOutcomeGate.WORKER_REPLACED -> {
-                refreshRuntimeForGuardianCheck(request.checkIdentity())
+                launchGuardianRuntimeRefresh(request.checkIdentity())
                 return
             }
             // SUPERSEDED: the publication that raised the revision already queued a new
@@ -3322,7 +3339,7 @@ class AppRuleBlocker(
             return
         }
         if (!isGuardianApprovalEvaluationWindowCurrent(outcome)) {
-            refreshRuntimeForGuardianCheck(request.checkIdentity())
+            launchGuardianRuntimeRefresh(request.checkIdentity())
             return
         }
         if (!evaluation.isAllowed) {
@@ -3342,7 +3359,7 @@ class AppRuleBlocker(
         launchGuardianTargetIfCurrent(outcome, workerInstanceToken, latestSettings)
     }
 
-    private suspend fun launchGuardianTargetIfCurrent(
+    private fun launchGuardianTargetIfCurrent(
         outcome: DecisionOutcome.GuardianApprovalEvaluationReady,
         workerInstanceToken: AppRuleWorkerInstanceToken,
         latestSettings: Settings
@@ -3368,7 +3385,7 @@ class AppRuleBlocker(
             return
         }
         if (!isGuardianApprovalEvaluationWindowCurrent(outcome)) {
-            refreshRuntimeForGuardianCheck(request.checkIdentity())
+            launchGuardianRuntimeRefresh(request.checkIdentity())
             return
         }
         val permit = synchronized(runtimeLock) {
@@ -3388,24 +3405,28 @@ class AppRuleBlocker(
             refreshAfterUnusableGuardianOutcome(outcome, gate)
             return
         }
-        if (!startExternalEffect(permit) {
-                gate = classifyGuardianOutcomeLocked(
-                    outcome,
-                    workerInstanceToken,
-                    latestSettings,
-                    normalizedLatest
-                )
-                gate == GuardianOutcomeGate.MATCH &&
-                    legacyDisplayState() == DisplayState.UNLOCKED &&
-                    isGuardianApprovalEvaluationWindowCurrent(outcome)
-            }
-        ) {
-            refreshAfterUnusableGuardianOutcome(outcome, gate)
-            return
-        }
         var authorizationSent = false
         var waitingForConfirmationTimeout = false
+        var refusedAtStart = false
+        // The permit is released here whatever happens after the reservation, including a start
+        // predicate that throws. Release is idempotent.
         try {
+            if (!startExternalEffect(permit) {
+                    gate = classifyGuardianOutcomeLocked(
+                        outcome,
+                        workerInstanceToken,
+                        latestSettings,
+                        normalizedLatest
+                    )
+                    gate == GuardianOutcomeGate.MATCH &&
+                        legacyDisplayState() == DisplayState.UNLOCKED &&
+                        isGuardianApprovalEvaluationWindowCurrent(outcome)
+                }
+            ) {
+                refusedAtStart = true
+                refreshAfterUnusableGuardianOutcome(outcome, gate)
+                return
+            }
             if (!beginExternalEffectCall(permit) {
                     gate = classifyGuardianOutcomeLocked(
                         outcome,
@@ -3471,17 +3492,17 @@ class AppRuleBlocker(
         } finally {
             completeExternalEffectCall(permit)
             finishExternalEffect(permit)
-            if (!authorizationSent && !waitingForConfirmationTimeout) {
+            if (!authorizationSent && !waitingForConfirmationTimeout && !refusedAtStart) {
                 when {
                     gate == GuardianOutcomeGate.WORKER_REPLACED ->
-                        refreshRuntimeForGuardianCheck(request.checkIdentity())
+                        launchGuardianRuntimeRefresh(request.checkIdentity())
                     // The check was current when the gate decided, so its timeout is still armed
                     // (every cancel of that job completes or closes the check) and ends it.
                     gate == GuardianOutcomeGate.SUPERSEDED ||
                         gate == GuardianOutcomeGate.SETTINGS_DIFFER -> Unit
                     isCurrentGuardianApprovalCheck(request) &&
                         !isGuardianApprovalEvaluationWindowCurrent(outcome) ->
-                        refreshRuntimeForGuardianCheck(request.checkIdentity())
+                        launchGuardianRuntimeRefresh(request.checkIdentity())
                     else -> failGuardianCheckIfCurrent(request.checkIdentity())
                 }
             }
@@ -3509,8 +3530,9 @@ class AppRuleBlocker(
         nowElapsedRealtimeMs = observationElapsedRealtimeMs()
     )
 
-    private fun completeGuardianCheck(request: GuardianApprovalEvaluationRequest): Boolean =
-        synchronized(runtimeLock) {
+    private fun completeGuardianCheck(request: GuardianApprovalEvaluationRequest): Boolean {
+        checkOwner("completeGuardianCheck")
+        return synchronized(runtimeLock) {
             val completed = guardianApprovalCoordinator.completeConfirmation(
                 request.checkIdentity()
             )
@@ -3520,6 +3542,7 @@ class AppRuleBlocker(
             }
             completed
         }
+    }
 
     private fun GuardianApprovalEvaluationRequest.checkIdentity() =
         GuardianApprovalCoordinator.CheckIdentity(
@@ -3686,19 +3709,19 @@ class AppRuleBlocker(
     }
 
     /** What to do when the launch gates refused an outcome. Only these three need a trigger. */
-    private suspend fun refreshAfterUnusableGuardianOutcome(
+    private fun refreshAfterUnusableGuardianOutcome(
         outcome: DecisionOutcome.GuardianApprovalEvaluationReady,
         gate: GuardianOutcomeGate
     ) {
         val request = outcome.request
         when (gate) {
             GuardianOutcomeGate.WORKER_REPLACED ->
-                refreshRuntimeForGuardianCheck(request.checkIdentity())
+                launchGuardianRuntimeRefresh(request.checkIdentity())
             GuardianOutcomeGate.MATCH ->
                 if (isCurrentGuardianApprovalCheck(request) &&
                     !isGuardianApprovalEvaluationWindowCurrent(outcome)
                 ) {
-                    refreshRuntimeForGuardianCheck(request.checkIdentity())
+                    launchGuardianRuntimeRefresh(request.checkIdentity())
                 }
             GuardianOutcomeGate.CHECK_NOT_CURRENT,
             GuardianOutcomeGate.SUPERSEDED,
