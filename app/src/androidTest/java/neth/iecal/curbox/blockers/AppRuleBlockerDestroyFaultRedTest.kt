@@ -78,7 +78,7 @@ class AppRuleBlockerDestroyFaultRedTest {
      * not by comparing connection ids:
      * - destroy cancels the in-flight evaluation and notification (blocking read interrupted, scope
      *   cancelled), which keeps their counts flat;
-     * - the leftover callback fails the old blocker's posted effect permit or its readiness check.
+     * - the leftover callback fails the old blocker's readiness check.
      */
     @Test
     fun destroyedBlockerInFlightWorkLeavesNoTraceAndReplacementProcessesNewEvent() {
@@ -254,7 +254,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             awaitQuiescent(replacement)
             val notificationsBeforeStaleDelivery = publishedNotificationCount.get()
             val warningsBeforeStaleDelivery = service.covers.size
-            // The old blocker's callback fails its own posted effect permit and readiness check.
+            // The old blocker's callback fails its own readiness check.
             // The old blocker has no overlay, so the cover count only catches the stale delivery
             // reaching the replacement.
             onMain { firstCallback.run() }
@@ -649,53 +649,6 @@ class AppRuleBlockerDestroyFaultRedTest {
         } finally {
             firstRelease.countDown()
             secondRelease.countDown()
-            destroyOnMain(blocker)
-        }
-    }
-
-    @Test
-    fun visibleHandlerPostCannotStartAfterDestroyAtItsFinalBarrier() {
-        val repository = DestroyRaceRepository()
-        val service = recordingService()
-        val handlerEntered = CountDownLatch(1)
-        val handlerRelease = CountDownLatch(1)
-        val posted = AtomicInteger(0)
-        val blocker = configureBlocker(
-            repository = repository,
-            service = service,
-            snapshot = snapshotWithGlobalDeny(),
-            observer = {}
-        ).apply {
-            handlerBeforeFrameworkPostObserver = {
-                handlerEntered.countDown()
-                handlerRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            }
-            visibleApplicationCheckPostDelayed = { _, _ ->
-                posted.incrementAndGet()
-                true
-            }
-            visibleApplicationCheckRemoveCallbacks = {}
-        }
-        val postThread = Thread(
-            { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) },
-            "ticket15-handler-final-call"
-        )
-        try {
-            postThread.start()
-            check(handlerEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "handler post did not reach its final framework-call barrier"
-            }
-
-            destroyOnMain(blocker)
-            handlerRelease.countDown()
-            postThread.join(WAIT_TIMEOUT_MS)
-            check(!postThread.isAlive) { "handler post remained blocked after release" }
-            check(posted.get() == 0) {
-                "handler callback was posted after destroy: ${posted.get()}"
-            }
-        } finally {
-            handlerRelease.countDown()
-            postThread.join(WAIT_TIMEOUT_MS)
             destroyOnMain(blocker)
         }
     }
