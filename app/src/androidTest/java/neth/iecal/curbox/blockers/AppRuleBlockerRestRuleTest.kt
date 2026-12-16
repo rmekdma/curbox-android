@@ -27,6 +27,8 @@ import org.junit.Assert.fail
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -306,7 +308,12 @@ class AppRuleBlockerRestRuleTest {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         val approval = AtomicReference<Intent?>()
         private val storageDirectory = java.io.File(service.cacheDir, "rest-rule-test-${System.nanoTime()}").apply { mkdirs() }
-        private val clock = FakeWakeScheduler(initialWallClockMs = System.currentTimeMillis())
+        // Noon, because the tests move the clock by up to a few hours. From the real time an advance
+        // can cross the 04:00 use day boundary, which wakes a second dismissal check of its own.
+        private val clock = FakeWakeScheduler(
+            initialWallClockMs = LocalDate.now().atTime(12, 0)
+                .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        )
         private val processed = AtomicInteger()
         private val screens = AtomicInteger()
         @Volatile private var rootPackage = READER
