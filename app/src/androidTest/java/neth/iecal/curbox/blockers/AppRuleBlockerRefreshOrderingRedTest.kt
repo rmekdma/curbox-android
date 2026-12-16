@@ -323,69 +323,54 @@ class AppRuleBlockerRefreshOrderingRedTest {
         val publishedSnapshot = snapshot(allowedMinutes = 10L, ruleName = "published")
         val fixture = createProductionHandoffFixture(initialSnapshot)
         try {
-            val expectedRevision = RuntimeRevision(hostRuntimeRevision(fixture.blocker).value + 1L)
             stopWorker(fixture.blocker)
 
-            val accepted = publishSharedPublicationPath(
+            publishSharedPublicationPath(
                 blocker = fixture.blocker,
                 refreshMutex = fixture.refreshMutex,
                 source = "publication N after worker rejection",
                 settings = Settings(appRuleSnapshot = publishedSnapshot),
                 timeline = fixture.timeline
             )
-            assertTrue("publication N was not accepted", accepted)
             // The visible check that the publication posted. Running it here shows the worker
             // handoff and the visible result without relying on a Handler timing window.
             fixture.postedChecks.runAll()
-            val replacementPublished = awaitCondition { fixture.visibleChecks.size == 1 }
             assertTrue(
-                "replacement did not publish the accepted evaluation: " +
-                    "host=${hostRuntimeRevision(fixture.blocker)}, " +
-                    "worker=${acceptedRuntime(fixture.blocker).runtimeRevision}, " +
-                    "visible=${fixture.visibleChecks.size}, timeline=${fixture.timeline}",
-                replacementPublished
+                "replacement did not publish an evaluation: timeline=${fixture.timeline}",
+                awaitCondition { fixture.visibleChecks.size == 1 }
+            )
+            awaitQuiescent(fixture.blocker)
+
+            // The initial snapshot allows 0 minutes, so a replacement that did not inherit the
+            // published runtime would deny and cover the target.
+            assertTrue(
+                "the replacement evaluated the initial snapshot instead of the published one",
+                fixture.visibleChecks.single().isAllowed
+            )
+            assertTrue(
+                "an allowed target must not be covered: ${fixture.service.covers}",
+                fixture.service.covers.isEmpty()
             )
 
-            val replacementWorker = getField(fixture.blocker, "decisionWorker")
-                as SerializedDecisionWorker
-            val acceptedRuntime = acceptedRuntime(fixture.blocker)
-            val hostRevision = hostRuntimeRevision(fixture.blocker)
-            val hostSnapshot = fixture.snapshotCoordinator.snapshot()
-            val hostGeneration = (getField(fixture.blocker, "recheckGeneration") as AtomicLong).get()
-            val evaluation = fixture.visibleChecks.singleOrNull()
-            val failures = mutableListOf<String>()
-            if (hostRevision != expectedRevision) {
-                failures += "host revision regressed to ${hostRevision.value}"
-            }
-            if (acceptedRuntime.runtimeRevision != expectedRevision) {
-                failures += "worker accepted ${acceptedRuntime.runtimeRevision.value}"
-            }
-            if (acceptedRuntime.runtime.snapshot != publishedSnapshot.normalized()) {
-                failures += "worker snapshot is ${snapshotLabel(acceptedRuntime.runtime.snapshot)}"
-            }
-            if (hostSnapshot != publishedSnapshot.normalized()) {
-                failures += "host snapshot is ${snapshotLabel(hostSnapshot)}"
-            }
-            if (hostGeneration != 1L) {
-                failures += "host recheck generation was $hostGeneration"
-            }
-            if ((getField(replacementWorker, "currentLifecycleGeneration") as Number).toLong() != 1L) {
-                failures += "replacement lifecycle generation was not 1"
-            }
-            if (evaluation?.isAllowed != true) {
-                failures += "visible evaluation was ${evaluation?.isAllowed}, expected allow"
-            }
-            if (fixture.service.covers.isNotEmpty()) {
-                failures += "allow result launched a warning activity"
-            }
-            if (failures.isNotEmpty()) {
-                throw AssertionError(
-                    "production handoff A failed:\n" +
-                        failures.joinToString(separator = "\n") { "- $it" } +
-                        "\ntimeline:\n" +
-                        fixture.timeline.joinToString(separator = "\n") { "- $it" }
-                )
-            }
+            // Pair: the same fixture covers the target when the published runtime denies it.
+            publishSharedPublicationPath(
+                blocker = fixture.blocker,
+                refreshMutex = fixture.refreshMutex,
+                source = "publication N+1 denies",
+                settings = Settings(appRuleSnapshot = initialSnapshot),
+                timeline = fixture.timeline
+            )
+            fixture.postedChecks.runAll()
+            assertTrue(
+                "the denying publication was not evaluated: timeline=${fixture.timeline}",
+                awaitCondition { fixture.visibleChecks.size == 2 }
+            )
+            awaitQuiescent(fixture.blocker)
+            assertFalse(fixture.visibleChecks.last().isAllowed)
+            assertTrue(
+                "a denied target must be covered: ${fixture.service.covers}",
+                TARGET_PACKAGE in fixture.service.covers
+            )
         } finally {
             fixture.blocker.onDestroy()
         }

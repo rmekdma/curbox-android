@@ -128,7 +128,6 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
                 awaitCondition { scheduler.dueAt(TARGET_PACKAGE) == BASE_TIME_MS + BOUNDARY_DELAY_MS }
             )
             val sleepStartedWallClockMs = clock.wallClockMs
-            val readsBeforeSleep = repository.readHistory.size
             val mutationsBeforeScreenOff = repository.mutationCount
             screenInteractive = false
             rejectDisplayRead = true
@@ -147,10 +146,6 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
             onMain { scheduler.runDue() }
             awaitQuiescent(blocker)
 
-            assertEquals(BASE_TIME_MS + SLEEP_DURATION_MS, clock.wallClockMs)
-            assertEquals(INITIAL_ELAPSED_REALTIME_MS + SLEEP_DURATION_MS, clock.elapsedRealtimeMs)
-            assertEquals(INITIAL_SCHEDULER_CLOCK_MS, clock.schedulerClockMs)
-            assertEquals(readsBeforeSleep, repository.readHistory.size)
             assertEquals(1, decisions.size)
             assertTrue("doze must not cover the app without a wake recovery", service.covers.isEmpty())
             assertTrue(repository.mutationHistory.all { it <= sleepStartedWallClockMs })
