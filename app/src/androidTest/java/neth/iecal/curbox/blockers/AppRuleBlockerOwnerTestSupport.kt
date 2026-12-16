@@ -162,6 +162,9 @@ internal class HoldingOwnerPost : OwnerPost {
     fun awaitHeld(): Runnable =
         checkNotNull(held.poll(HOLD_WAIT_MS, TimeUnit.MILLISECONDS)) { "no task was held" }
 
+    /** Every task held so far, in the order the thread posted them. Does not wait. */
+    fun drainHeld(): List<Runnable> = ArrayList<Runnable>().also { held.drainTo(it) }
+
     private fun takeHold(): Boolean {
         val thread = Thread.currentThread()
         return holdThread.get() === thread && holdThread.compareAndSet(thread, null)

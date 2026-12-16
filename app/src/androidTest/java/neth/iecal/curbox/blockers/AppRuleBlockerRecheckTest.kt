@@ -3221,28 +3221,34 @@ class AppRuleBlockerRecheckTest {
         destroyOnMain(blocker)
     }
 
+    /**
+     * A wake fires and its check waits on main. Before the check runs, a newer plan is registered
+     * for the visible package and for another package that still has an unknown window slot. The
+     * check and its retries must leave both registrations alone. The worker's plan posts are held,
+     * so the registrations are read before they arrive. Then the posts run in the order the worker
+     * made them, and the visible package's registration must become the worker's plan while the
+     * other package keeps its plan. The last step shows the held posts were real.
+     */
     @Test
-    fun visiblePackagePlanIsNotOverwrittenForAnotherUnknownApplicationSlot() {
+    fun anUnknownWindowSlotDoesNotReplaceANewerPlanForTheVisibleOrAnotherPackage() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         val fakeScheduler = FakeWakeScheduler(
             initialWallClockMs = 1_000_000L,
             initialElapsedRealtimeMs = 5_000L
         )
         val queued = ArrayDeque<Runnable>()
-        val workerPlanEntered = CountDownLatch(1)
-        val releaseWorkerPlan = CountDownLatch(1)
-        val observedWorkerPlans = CopyOnWriteArrayList<RecheckPlanUpdate>()
-        var replacementToken = Long.MIN_VALUE
-        var otherReplacementToken = Long.MIN_VALUE
-        val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
+        val ownerPost = HoldingOwnerPost()
+        val workerPlans = CopyOnWriteArrayList<RecheckPlanUpdate>()
+        val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler, ownerPost = ownerPost).apply {
             wallClockMsProvider = { fakeScheduler.currentWallClockMs }
             elapsedRealtimeMsProvider = { fakeScheduler.currentElapsedRealtimeMs }
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
-            recheckPlanDeliveryObserver = { update ->
-                observedWorkerPlans += update
-                workerPlanEntered.countDown()
-                releaseWorkerPlan.await()
+            // Runs on the worker right before each of its posts, so every post of the worker is
+            // held and none can run before the test says.
+            decisionOutcomeSinkObserver = { outcome ->
+                if (outcome is DecisionOutcome.RecheckPlanReady) workerPlans += outcome.update
+                ownerPost.holdNextPostOf(Thread.currentThread())
             }
             visibleApplicationCheckPostDelayed = { runnable, _ ->
                 queued.addLast(runnable)
@@ -3252,25 +3258,7 @@ class AppRuleBlockerRecheckTest {
         installObservation(
             blocker,
             scriptedObservation(
-                active = {
-                    if (replacementToken == Long.MIN_VALUE) {
-                        invokePrivate(
-                            blocker,
-                            "scheduleRecheckAtWallClock",
-                            PACKAGE,
-                            fakeScheduler.currentWallClockMs + 7_000L
-                        )
-                        replacementToken = scheduledAlarmToken(blocker)
-                        invokePrivate(
-                            blocker,
-                            "scheduleRecheckAtWallClock",
-                            OTHER_PACKAGE,
-                            fakeScheduler.currentWallClockMs + 9_000L
-                        )
-                        otherReplacementToken = scheduledAlarmToken(blocker, OTHER_PACKAGE)
-                    }
-                    AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE)
-                },
+                active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE) },
                 windows = {
                     AppRuleBlocker.ApplicationWindowSnapshot(
                         packages = emptySet(),
@@ -3308,53 +3296,58 @@ class AppRuleBlockerRecheckTest {
             onMain { invokePrivate(blocker, "scheduleRecheck", OTHER_PACKAGE, 1_000L, 20_000L, 0L) }
             assertTrue(onMain { fakeScheduler.triggerWake(PACKAGE) })
             assertTrue(onMain { fakeScheduler.triggerWake(OTHER_PACKAGE) })
-            onMain { queued.removeFirst().run() }
-            assertTrue("the visible result must reach the worker plan boundary", workerPlanEntered.await(5, TimeUnit.SECONDS))
-            assertEquals("the visible target must reach the worker plan boundary", PACKAGE, observedWorkerPlans.first().packageName)
-            // Main is parked in recheckPlanDeliveryObserver until releaseWorkerPlan, so these
-            // callbacks cannot go through onMain without deadlocking. They stay on the test thread.
-            repeat(3) { queued.removeFirst().run() }
+            assertTrue("a wake must queue its visible check", queued.isNotEmpty())
 
-            assertTrue("the observation must install a replacement worker plan", replacementToken != Long.MIN_VALUE)
+            val newPlanDueMs = fakeScheduler.currentWallClockMs + 7_000L
+            val otherNewPlanDueMs = fakeScheduler.currentWallClockMs + 9_000L
+            onMain {
+                invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, newPlanDueMs)
+                invokePrivate(blocker, "scheduleRecheckAtWallClock", OTHER_PACKAGE, otherNewPlanDueMs)
+            }
+            val newToken = scheduledAlarmToken(blocker)
+            val otherNewToken = scheduledAlarmToken(blocker, OTHER_PACKAGE)
+
+            // The first check and the retries it posts, all on main, as the looper runs them.
+            var runs = 0
+            while (queued.isNotEmpty() && runs < MAX_CHECK_RUNS) {
+                onMain { queued.removeFirst().run() }
+                runs++
+            }
+            check(queued.isEmpty()) { "the checks did not stop retrying after $runs runs" }
+            awaitQuiescent(blocker)
+
+            assertTrue("the visible package must reach the worker plan", workerPlans.any { it.packageName == PACKAGE })
             assertEquals(
                 "a Visible result must not let an unrelated unknown window overwrite the new plan",
-                replacementToken,
+                newToken,
                 scheduledAlarmToken(blocker)
             )
-            assertTrue("an unresolved pending package must keep its new worker plan", otherReplacementToken != Long.MIN_VALUE)
+            assertEquals(newPlanDueMs, fakeScheduler.getScheduled(PACKAGE)?.dueAtWallClockMs)
             assertEquals(
-                "fallback recovery must not replace a plan installed during observation",
-                otherReplacementToken,
+                "fallback recovery must not replace a plan registered before the check",
+                otherNewToken,
                 scheduledAlarmToken(blocker, OTHER_PACKAGE)
             )
-            assertEquals(
-                fakeScheduler.currentWallClockMs + 7_000L,
-                fakeScheduler.getScheduled(PACKAGE)?.dueAtWallClockMs
-            )
-            assertEquals(
-                fakeScheduler.currentWallClockMs + 9_000L,
-                fakeScheduler.getScheduled(OTHER_PACKAGE)?.dueAtWallClockMs
-            )
+            assertEquals(otherNewPlanDueMs, fakeScheduler.getScheduled(OTHER_PACKAGE)?.dueAtWallClockMs)
 
-            val worker = getField(blocker, "decisionWorker") as SerializedDecisionWorker
-            releaseWorkerPlan.countDown()
-            check(awaitCondition { !worker.drainSnapshot().hasWork }) {
-                "worker did not finish after the plan boundary was released"
-            }
-            val deliveredPlan = checkNotNull(observedWorkerPlans.last { it.packageName == PACKAGE }.plan)
+            ownerPost.drainHeld().forEach { held -> onMain { held.run() } }
+            awaitQuiescent(blocker)
+
+            val deliveredPlan = checkNotNull(workerPlans.last { it.packageName == PACKAGE }.plan)
             val scheduled = checkNotNull(fakeScheduler.getScheduled(PACKAGE))
-            assertTrue("the worker must replace the earlier target registration", scheduled.token != replacementToken)
-            assertEquals("the worker registration must use its delivered plan", deliveredPlan.dueAtWallClockMs, scheduled.dueAtWallClockMs)
+            assertTrue("the worker must replace the earlier target registration", scheduled.token != newToken)
+            assertEquals(
+                "the worker registration must use its delivered plan",
+                deliveredPlan.dueAtWallClockMs,
+                scheduled.dueAtWallClockMs
+            )
+            assertEquals(
+                "the worker plan for the visible package must not touch the other package",
+                otherNewToken,
+                scheduledAlarmToken(blocker, OTHER_PACKAGE)
+            )
         } finally {
-            val worker = getField(blocker, "decisionWorker") as? SerializedDecisionWorker
-            releaseWorkerPlan.countDown()
-            try {
-                if (worker != null) check(awaitCondition { !worker.drainSnapshot().hasWork }) {
-                    "worker did not finish after the plan boundary was released"
-                }
-            } finally {
-                destroyOnMain(blocker)
-            }
+            destroyOnMain(blocker)
         }
     }
 
@@ -3984,6 +3977,7 @@ class AppRuleBlockerRecheckTest {
     }
 
     private companion object {
+        const val MAX_CHECK_RUNS = 10
         const val PACKAGE = "com.example.reader"
         const val OTHER_PACKAGE = "com.example.other"
         const val TEST_GUARDIAN_CONNECTION_ID = "guardian-test-connection"
