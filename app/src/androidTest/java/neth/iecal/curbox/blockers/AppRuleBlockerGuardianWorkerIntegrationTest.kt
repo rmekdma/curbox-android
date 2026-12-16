@@ -750,6 +750,72 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
         }
     }
 
+    @Test
+    fun aForegroundReadThatThrowsWhileHandlingTheResultFailsTheCheckExactlyOnce() {
+        // The result is handled in one main task. Its first foreground read throws before any
+        // offer is made. Nothing else would end the check before the timeout, so the user must
+        // hear FAILED once and the app must not open. The same input without the throw ends in
+        // ALLOWED (actualGuardianWorkerSendsAllowedOfferForAcceptedRequest).
+        val failing = ThrowingForegroundRead()
+        val fixture = createConfirmationHostFixture(
+            includeRemainingRule = false,
+            wrapForegroundSource = failing::wrap
+        )
+        fixture.use {
+            val failed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_FAILED)
+            val allowed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED)
+            val timeout = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT)
+            awaitQuiescent(fixture.blocker)
+            val gateReached = fixture.service.expectBroadcast {
+                it.action == AppRuleBlocker.INTENT_ACTION_TEST_GUARDIAN_EVALUATION_GATE_REACHED &&
+                    it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == fixture.gateId
+            }
+            assertTrue(fixture.armOutcomeGate())
+
+            fixture.openScreenAndSubmitCheck()
+            gateReached.awaitBroadcast("the result held before it is handled")
+            // Armed after the screen and the check are set up, so only the handler reads fail.
+            failing.armed.set(true)
+            fixture.releaseOutcomeGate()
+            failed.awaitBroadcast("FAILED after the foreground read threw")
+            awaitQuiescent(fixture.blocker)
+
+            assertTrue("the injected read must have thrown", failing.thrown.get() >= 1)
+            assertFalse("a failed read must not open the app", allowed.isSatisfied)
+            assertFalse("a failed read must not wait for the timeout", timeout.isSatisfied)
+            assertEquals(
+                "the user hears FAILED exactly once",
+                1,
+                fixture.confirmationResults().count {
+                    it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == fixture.checkId &&
+                        it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
+                        GuardianApprovalActivity.CONFIRMATION_STATUS_FAILED
+                }
+            )
+        }
+    }
+
+    /** Every foreground read throws once [armed] is set. */
+    private class ThrowingForegroundRead {
+        val armed = AtomicBoolean(false)
+        val thrown = AtomicInteger(0)
+
+        fun wrap(
+            real: neth.iecal.curbox.domain.apprules.ForegroundObservationSource
+        ): neth.iecal.curbox.domain.apprules.ForegroundObservationSource =
+            object : neth.iecal.curbox.domain.apprules.ForegroundObservationSource {
+                override fun capture(
+                    trigger: neth.iecal.curbox.domain.apprules.ObservationTrigger
+                ): neth.iecal.curbox.domain.apprules.ForegroundFacts {
+                    if (armed.get()) {
+                        thrown.incrementAndGet()
+                        throw IllegalStateException("Injected foreground read failure")
+                    }
+                    return real.capture(trigger)
+                }
+            }
+    }
+
     /**
      * Makes the guardian handler's store read throw an ordinary exception once. The first read
      * after [armAtTheFirstEvaluationOf] sees an evaluation result is the one that throws.
