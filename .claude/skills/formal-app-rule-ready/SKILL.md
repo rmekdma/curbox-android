@@ -16,9 +16,11 @@ repo root에서 한 명령(Git Bash 기준, 확인함):
 /c/Users/DELL/.pixi/bin/python.exe .claude/skills/formal-app-rule-ready/run_checks.py
 ```
 
-- 인자 없이 돌리면 모든 row를 돈다(75 row, 약 17분. `SettingsOwnerInitRead` 54 row가 대부분이고 `GuardianDismissal` 21 row는 약 5분). 보호자 dismissal만은 `run_checks.py GuardianDismissal`이다(주의: filter가 label에도 걸린다). 수 초에 끝나는 빠른 check는 없다.
+- 인자 없이 돌리면 모든 row를 돈다(75 row, 4 core에서 약 11분). 고치는 동안은 filter로 관련 row만 돌리고, 끝낼 때 전체를 한 번 돌려라.
+- row 4개를 동시에, 하나에 TLC worker 1개로 돌린다. worker가 1개라 state 수와 depth가 매번 같다. `TLC_JOBS`, `TLC_WORKERS`, `TLC_HEAP_MB`로 바꾼다. heap을 너무 줄이면 바로 실패하지 않고 GC만 돌며 오래 멈춰 있을 수 있다.
+- filter: `run_checks.py GuardianDismissal`처럼 spec 이름이나 label의 일부를 준다(label에도 걸린다). 맞는 row가 없으면 exit code 2다.
 - 마지막 줄 `ALL ROWS MATCH`와 exit code 0이면 모든 row가 기대와 같다. `violated`가 기대인 row는 TLC가 trace를 찾아야 통과다. 실패할 수 없는 check는 아무것도 증명하지 않는다.
-- 실행할 때마다 돌린 row만 `results/<spec>.tsv`에 다시 쓴다. 표를 읽기 전에는 filter 없이 돌려라.
+- results 정책: filter로 돌려도 `results/<spec>.tsv`에서 돌린 row만 바꾸고 나머지는 둔다(checks-*.tsv 순서, checks에서 사라진 label은 버린다). `results/*.tsv`만 tracked이고, `results/*.txt`(TLC 전체 출력, 시각과 pid가 찍힌다)는 `.gitignore`다. 같은 코드로 연달아 두 번 돌려도 `git status`가 변하지 않는다. `cfg/`도 매번 같은 내용이라 tracked다.
 - Java: `C:\Program Files\Eclipse Adoptium\jre-25.0.3.9-hotspot\bin\java.exe`. Jar: `C:\Users\DELL\.tla\tla2tools.jar`. `TLA_JAVA`, `TLA_JAR`로 바꾼다. TLC 상태 파일은 temp dir(`TLC_META`)에 쓰고 repo에 남기지 않는다.
 - TLC 버전: jar가 `TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)`로 찍는다. 예전 repo 메모의 "v1.7.4"는 tla2tools release 번호로 추정한다(미확인).
 - 남은 두 spec은 모두 INVARIANT(safety)이고 fairness를 쓰지 않는다. `run_checks.py`는 `PROPERTY`(temporal, fairness 필요) row도 돌릴 수 있지만 지금 쓰는 row는 없다.
@@ -33,6 +35,8 @@ repo root에서 한 명령(Git Bash 기준, 확인함):
 `SettingsOwnerInitRead.tla`는 원본 `SettingsOwner.tla`("main이 상태를 소유"하는 설계)에 초기 읽기를 더한 것이다. 원래는 코드에 없던 target design이었고 sync commit이 없었다. `508928c1`~`5a68144b`가 그 설계를 코드에 넣었으므로(collector 값만 설정 값이고, refresh와 보호자 refresh는 값 없는 trigger이며, identity와 revision은 owner의 apply 함수 안에서 `latest+1`로 잡는다) 이제 이 spec은 코드를 기술한다. 이 spec은 `f461393e`에서 처음 코드와 한 줄씩 대조했다. 그래서 이 spec의 위반은 model만 본 것이 아니라 코드의 bug 후보다(아래 결과). 원본과 달라진 곳은 gate의 SUPERSEDED 분기 하나뿐이라 `InitRead=FALSE`는 원본과 같은 state 수가 아니다.
 
 sync commit은 코드와 아래 line 표를 다시 확인한 뒤에만 옮겨라. model이 통과한다고 옮기지 마라.
+
+line 번호는 `python .claude/skills/formal-app-rule-ready/remap_lines.py <옛 sync commit>`으로 옮긴다(HEAD가 목표, 기본은 dry run이라 old -> new와 목표 line의 글을 보여 준다). `--write`가 `*.tla`와 이 파일을 고친다. 바뀌었거나 지워진 line은 `FLAGGED`로 남고 exit code 1이며 값은 그대로다. 그 line은 코드를 다시 읽고 손으로 고쳐라. 아래 pinned 기록 section과 `` `해시` ARB: `` 꼴로 commit을 박은 참조는 건드리지 않고, `.tla` 머리 주석의 "line numbers = commit" 문구도 손으로 옮긴다.
 
 ## 폐기한 check: ReadyAcrossReconnect (2026-12-10)
 
@@ -134,7 +138,7 @@ line은 `55047088` 표를 diff로 옮겼고(바뀌지 않은 줄만 자동으로
 
 ## `results/*.txt` 읽는 법
 
-- `results/<spec>-<label>.txt`는 TLC 전체 출력이다. `Error:`와 `State N:`를 찾는다.
+- `results/<spec>-<label>.txt`는 TLC 전체 출력이다(untracked, 돌린 뒤 로컬에만 있다. 없으면 그 row를 다시 돌려라). `Error:`와 `State N:`를 찾는다.
 - `results/<spec>.tsv`는 표다. `match`가 모두 `PASS`여야 한다.
 - liveness(`PROPERTY`) 위반의 trace는 `State N: Stuttering` 또는 `Back to state`로 끝난다. 지금 liveness row는 없다.
 - `Temporal properties were violated`는 liveness, `Invariant ... is violated`는 safety다. `error`는 TLC가 못 돈 것이다(syntax, constants). 파일 첫 줄을 읽어라.
@@ -159,7 +163,7 @@ line은 `55047088` 표를 diff로 옮겼고(바뀌지 않은 줄만 자동으로
 
 ## 위치
 
-`.claude/skills/formal-app-rule-ready/`는 git에 tracked다(2026-12-10 확인). `.cursor/`와 `verification/`는 untracked다. `results/`는 실행할 때마다 다시 쓰이므로 model을 바꾸지 않아도 diff가 생긴다(TLC가 시각과 seed를 찍는다). 폐기한 check는 `retired/`에 있다.
+`.claude/skills/formal-app-rule-ready/`는 git에 tracked다(2026-12-10 확인). `.cursor/`와 `verification/`는 untracked다. `results/*.tsv`와 `cfg/`만 tracked이고 결정적이라 model을 바꾸지 않으면 diff가 없다. `results/*.txt`는 시각과 seed가 찍혀서 `.gitignore`다. 폐기한 check는 `retired/`에 있다.
 
 ### GuardianDismissal sync 메모 (2026-12-10)
 - `40912b72`(merge 뒤 arch-test-cleanup)가 설정 쓰기 뒤의 refresh broadcast(위 WriteSend: DS:381, :1044, :1272, BootReceiver:138)를 지웠다. 그래서 지금 코드는 config `A`(PairBcast=FALSE, 다른 trigger 있음)에 해당하고, `Current`/`cur-*` row는 `40912b72` 이전 코드를 묘사한다. WriteSend가 인용하는 줄은 이제 없다.
