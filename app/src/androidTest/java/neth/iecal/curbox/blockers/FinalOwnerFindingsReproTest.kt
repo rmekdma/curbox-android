@@ -1273,7 +1273,7 @@ class FinalOwnerFindingsReproTest {
  *    a fresh one: `accepting` starts true (SDW:346), the channel is UNLIMITED (SDW:347), and the
  *    job is a child of the blocker's own SupervisorJob scope (ARB:279). The fresh worker has
  *    run nothing yet, so nothing can have stopped it, and the retry is accepted.
- *  - Every submit runs on the main thread (postToOwner), and ensureDecisionWorker holds
- *    decisionWorkerLock, so no other thread can stop the fresh worker between install and submit.
+ *  - Every submit runs on the main thread (postToOwner), and the main looper owns the worker
+ *    handle, so no other thread can stop the fresh worker between install and submit.
  * A second rejection therefore needs a product change or a race the ports do not reach.
  */

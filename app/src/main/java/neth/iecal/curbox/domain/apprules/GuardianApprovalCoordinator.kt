@@ -7,6 +7,11 @@ import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
  *
  * A screen exists only after the Activity reports OPENED; the service never launches it, so
  * there is no pending launch state. Closing the screen drops its confirmation with it.
+ *
+ * Main thread only. Every method reads or writes [owner] without a lock, so the caller must run
+ * on the one thread that owns app rule enforcement state (ADR 0004). This class does not check
+ * the thread, because the domain layer does not depend on Android. `AppRuleBlocker` logs an
+ * off main call in debug builds at the entries that reach it.
  */
 class GuardianApprovalCoordinator {
     enum class ConfirmationPhase {
@@ -38,7 +43,6 @@ class GuardianApprovalCoordinator {
         val lifecycleGeneration: LifecycleGeneration
     )
 
-    private val lock = Any()
     private var owner: Owner? = null
 
     /**
@@ -51,43 +55,40 @@ class GuardianApprovalCoordinator {
         lifecycleGeneration: LifecycleGeneration
     ): Boolean {
         if (screenRequestId.isBlank() || packageName.isBlank()) return false
-        synchronized(lock) {
-            val current = owner
-            if (current?.screenRequestId == screenRequestId) {
-                return current.packageName == packageName &&
-                    current.lifecycleGeneration == lifecycleGeneration
-            }
-            owner = Owner(
-                screenRequestId = screenRequestId,
-                packageName = packageName,
-                lifecycleGeneration = lifecycleGeneration
-            )
-            return true
+        val current = owner
+        if (current?.screenRequestId == screenRequestId) {
+            return current.packageName == packageName &&
+                current.lifecycleGeneration == lifecycleGeneration
         }
+        owner = Owner(
+            screenRequestId = screenRequestId,
+            packageName = packageName,
+            lifecycleGeneration = lifecycleGeneration
+        )
+        return true
     }
 
     /** True while an open screen exists for [packageName]. */
-    fun isActiveFor(packageName: String): Boolean = synchronized(lock) {
-        owner?.packageName == packageName
-    }
+    fun isActiveFor(packageName: String): Boolean = owner?.packageName == packageName
+
     fun beginConfirmation(
         screenRequestId: String,
         operationId: String,
         checkId: String,
         receipt: GuardianApprovalWorkReceipt
-    ): Boolean = synchronized(lock) {
-        val current = owner ?: return@synchronized false
+    ): Boolean {
+        val current = owner ?: return false
         if (current.screenRequestId != screenRequestId ||
             operationId.isBlank() || checkId.isBlank()
-        ) return@synchronized false
+        ) return false
         val previous = current.confirmation
         if (previous != null) {
-            if (previous.phase == ConfirmationPhase.CHECKING) return@synchronized false
+            if (previous.phase == ConfirmationPhase.CHECKING) return false
             if (previous.operationId == operationId && previous.checkId == checkId) {
-                return@synchronized false
+                return false
             }
             if (previous.operationId == operationId && previous.receipt != receipt) {
-                return@synchronized false
+                return false
             }
         }
         owner = current.copy(
@@ -98,7 +99,7 @@ class GuardianApprovalCoordinator {
                 phase = ConfirmationPhase.CHECKING
             )
         )
-        true
+        return true
     }
 
     fun retryConfirmation(
@@ -106,15 +107,15 @@ class GuardianApprovalCoordinator {
         operationId: String,
         checkId: String,
         receipt: GuardianApprovalWorkReceipt? = null
-    ): Boolean = synchronized(lock) {
-        val current = owner ?: return@synchronized false
-        val previous = current.confirmation ?: return@synchronized false
+    ): Boolean {
+        val current = owner ?: return false
+        val previous = current.confirmation ?: return false
         if (current.screenRequestId != screenRequestId ||
             previous.operationId != operationId ||
             previous.phase == ConfirmationPhase.CHECKING ||
             checkId.isBlank() || checkId == previous.checkId ||
             (receipt != null && previous.receipt != receipt)
-        ) return@synchronized false
+        ) return false
         owner = current.copy(
             confirmation = previous.copy(
                 checkId = checkId,
@@ -122,7 +123,7 @@ class GuardianApprovalCoordinator {
                 offerId = null
             )
         )
-        true
+        return true
     }
 
     /** Reattaches a live approval receipt after service reconnection or screen re-registration. */
@@ -132,19 +133,19 @@ class GuardianApprovalCoordinator {
         checkId: String,
         receipt: GuardianApprovalWorkReceipt,
         lifecycleGeneration: LifecycleGeneration
-    ): Boolean = synchronized(lock) {
-        val current = owner ?: return@synchronized false
+    ): Boolean {
+        val current = owner ?: return false
         if (current.screenRequestId != screenRequestId ||
             operationId.isBlank() || checkId.isBlank() ||
             current.lifecycleGeneration != lifecycleGeneration
-        ) return@synchronized false
+        ) return false
 
         val previous = current.confirmation
         if (previous != null) {
             if (previous.operationId != operationId || previous.receipt != receipt) {
-                return@synchronized false
+                return false
             }
-            if (previous.checkId == checkId) return@synchronized false
+            if (previous.checkId == checkId) return false
         }
 
         owner = current.copy(
@@ -155,42 +156,41 @@ class GuardianApprovalCoordinator {
                 phase = ConfirmationPhase.CHECKING
             )
         )
-        true
+        return true
     }
 
     /** Atomically moves an allowed check to its one-shot UI offer state. */
-    fun offerConfirmation(identity: CheckIdentity, offerId: String): Boolean = synchronized(lock) {
-        val current = owner ?: return@synchronized false
-        val confirmation = current.confirmation ?: return@synchronized false
+    fun offerConfirmation(identity: CheckIdentity, offerId: String): Boolean {
+        val current = owner ?: return false
+        val confirmation = current.confirmation ?: return false
         if (!matches(current, confirmation, identity) ||
             confirmation.phase != ConfirmationPhase.CHECKING || offerId.isBlank()
-        ) return@synchronized false
+        ) return false
         owner = current.copy(
             confirmation = confirmation.copy(
                 phase = ConfirmationPhase.OFFERED,
                 offerId = offerId
             )
         )
-        true
+        return true
     }
 
     /** Reopens a rejected offer as the same read-only check, without changing its receipt. */
-    fun rejectConfirmationOffer(identity: CheckIdentity, offerId: String): Boolean =
-        synchronized(lock) {
-            val current = owner ?: return@synchronized false
-            val confirmation = current.confirmation ?: return@synchronized false
-            if (!matches(current, confirmation, identity) ||
-                confirmation.phase != ConfirmationPhase.OFFERED ||
-                confirmation.offerId != offerId
-            ) return@synchronized false
-            owner = current.copy(
-                confirmation = confirmation.copy(
-                    phase = ConfirmationPhase.CHECKING,
-                    offerId = null
-                )
+    fun rejectConfirmationOffer(identity: CheckIdentity, offerId: String): Boolean {
+        val current = owner ?: return false
+        val confirmation = current.confirmation ?: return false
+        if (!matches(current, confirmation, identity) ||
+            confirmation.phase != ConfirmationPhase.OFFERED ||
+            confirmation.offerId != offerId
+        ) return false
+        owner = current.copy(
+            confirmation = confirmation.copy(
+                phase = ConfirmationPhase.CHECKING,
+                offerId = null
             )
-            true
-        }
+        )
+        return true
+    }
 
     fun timeOutConfirmation(identity: CheckIdentity): Boolean =
         updateConfirmationPhase(identity, ConfirmationPhase.TIMED_OUT)
@@ -198,27 +198,27 @@ class GuardianApprovalCoordinator {
     fun completeConfirmation(identity: CheckIdentity): Boolean =
         updateConfirmationPhase(identity, ConfirmationPhase.FINISHED)
 
-    fun closeScreen(screenRequestId: String): Boolean = synchronized(lock) {
-        val current = owner ?: return@synchronized false
-        if (current.screenRequestId != screenRequestId) return@synchronized false
+    fun closeScreen(screenRequestId: String): Boolean {
+        val current = owner ?: return false
+        if (current.screenRequestId != screenRequestId) return false
         owner = null
-        true
+        return true
     }
 
-    fun currentOwner(): Owner? = synchronized(lock) { owner }
+    fun currentOwner(): Owner? = owner
 
     private fun updateConfirmationPhase(
         identity: CheckIdentity,
         nextPhase: ConfirmationPhase
-    ): Boolean = synchronized(lock) {
-        val current = owner ?: return@synchronized false
-        val confirmation = current.confirmation ?: return@synchronized false
+    ): Boolean {
+        val current = owner ?: return false
+        val confirmation = current.confirmation ?: return false
         if (!matches(current, confirmation, identity) ||
             (confirmation.phase != ConfirmationPhase.CHECKING &&
                 confirmation.phase != ConfirmationPhase.OFFERED)
-        ) return@synchronized false
+        ) return false
         owner = current.copy(confirmation = confirmation.copy(phase = nextPhase))
-        true
+        return true
     }
 
     private fun matches(
