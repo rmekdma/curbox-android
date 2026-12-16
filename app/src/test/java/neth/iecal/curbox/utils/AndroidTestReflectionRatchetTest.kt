@@ -23,7 +23,7 @@ class AndroidTestReflectionRatchetTest {
     private val baseline: Map<String, Int> = mapOf(
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerCallbackFlushOrderingRedTest.kt" to 17,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerCoherentOutcomeTest.kt" to 1,
-        "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerDestroyFaultRedTest.kt" to 45,
+        "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerDestroyFaultRedTest.kt" to 42,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerGuardianWorkerIntegrationTest.kt" to 8,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerLongBoundaryRedTest.kt" to 12,
         "src/androidTest/java/neth/iecal/curbox/blockers/AppRuleBlockerOwnerTestSupport.kt" to 4,

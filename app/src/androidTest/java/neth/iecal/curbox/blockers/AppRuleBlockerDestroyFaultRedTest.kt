@@ -54,6 +54,9 @@ import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
 import neth.iecal.curbox.trackers.AppUsageTracker
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.UsageResetManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.AbstractList
@@ -1141,34 +1144,47 @@ class AppRuleBlockerDestroyFaultRedTest {
         }
     }
 
+    // The two tests below start from the one order production can make between the worker and
+    // destroy: the worker's post is already waiting on main when destroy runs, because destroy
+    // runs on main too. Each has a pair that runs the same held post without destroy, so "no
+    // effect" cannot come from a post that never ran.
+
     @Test
-    fun usageResetCompletionBroadcastsAreIndependentlyFencedAcrossDestroy() {
+    fun usageResetCompletionPostPendingAtDestroySendsNoBroadcast() {
+        val sent = heldUsageResetCompletion(destroyBeforeRun = true)
+
+        assertTrue("a destroyed blocker sent broadcasts: $sent", sent.isEmpty())
+    }
+
+    @Test
+    fun aHeldUsageResetCompletionPostSendsItsBroadcastWhenNothingDestroysIt() {
+        val sent = heldUsageResetCompletion(destroyBeforeRun = false)
+
+        assertTrue(
+            "the held completion was not broadcast: $sent",
+            sent.any {
+                it.action == UsageResetManager.ACTION_USAGE_RESET &&
+                    it.getStringExtra(UsageResetManager.EXTRA_REQUEST_ID) == USAGE_RESET_REQUEST_ID
+            }
+        )
+    }
+
+    /** Broadcasts the held completion post sent when it ran on main, after earlier posts ran. */
+    private fun heldUsageResetCompletion(destroyBeforeRun: Boolean): List<Intent> {
         val repository = DestroyRaceRepository()
         val service = recordingService()
-        val completionEntered = CountDownLatch(1)
-        val completionRelease = CountDownLatch(1)
-        val broadcastEntered = CountDownLatch(1)
-        val broadcastRelease = CountDownLatch(1)
-        val broadcastCompleted = CountDownLatch(1)
+        val ownerPost = HoldingOwnerPost()
         val blocker = configureBlocker(
             repository = repository,
             service = service,
             snapshot = snapshotWithGlobalDeny(),
-            observer = {}
+            observer = {},
+            ownerPost = ownerPost
         ).apply {
-            usageResetCompletionPostObserver = { _, _ ->
-                completionEntered.countDown()
-                completionRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            }
-            usageResetBroadcastObserver = {
-                // Keep the existing recorder boundary independent from the final-call barrier.
-            }
-            usageResetBeforeFrameworkCallObserver = {
-                broadcastEntered.countDown()
-                try {
-                    broadcastRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                } finally {
-                    broadcastCompleted.countDown()
+            // Runs on the worker right before its post, so the next post of this thread is held.
+            decisionOutcomeSinkObserver = { outcome ->
+                if (outcome is DecisionOutcome.UsageResetFinished) {
+                    ownerPost.holdNextPostOf(Thread.currentThread())
                 }
             }
         }
@@ -1179,42 +1195,43 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             repository.releaseNotificationRead()
             repository.releaseDecisionRead()
-            check(onMain { blocker.submitUsageReset(setOf(TARGET_PACKAGE), "ticket15-reset") }) {
+            check(onMain { blocker.submitUsageReset(setOf(TARGET_PACKAGE), USAGE_RESET_REQUEST_ID) }) {
                 "usage reset was not accepted by the serialized worker"
             }
-            check(completionEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "usage-reset completion did not reach its production publication barrier"
-            }
-            completionRelease.countDown()
-            check(broadcastEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "usage-reset completion did not reach its actual broadcast boundary"
-            }
-
-            blocker.onDestroy()
-            broadcastRelease.countDown()
-            check(awaitAtomicZero(getField(blocker, "inFlightCallbacks") as AtomicInteger)) {
-                "usage-reset completion did not drain after destroy"
-            }
-            check(broadcastCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "usage-reset broadcast boundary did not complete after destroy"
-            }
-            check(service.sentBroadcasts.isEmpty()) {
-                "usage-reset completion broadcast escaped destroy: ${service.sentBroadcasts}"
-            }
+            val held = ownerPost.awaitHeld()
+            // The posts the worker made before the held one are queued ahead of this marker.
+            onMain { }
+            val sentBefore = service.sentBroadcasts.size
+            if (destroyBeforeRun) destroyOnMain(blocker)
+            onMain { held.run() }
+            awaitQuiescent(blocker)
+            return service.sentBroadcasts.drop(sentBefore)
         } finally {
-            completionRelease.countDown()
-            broadcastRelease.countDown()
             destroyOnMain(blocker)
         }
     }
 
     @Test
-    fun workerRecheckPlanDeliveryCannotRegisterAfterDestroy() {
+    fun workerRecheckPlanPostPendingAtDestroyRegistersNoWake() {
+        val registered = heldRecheckPlanRegistrations(destroyBeforeRun = true)
+
+        assertEquals("a destroyed blocker registered a wake", 0, registered)
+    }
+
+    @Test
+    fun aHeldWorkerRecheckPlanPostRegistersItsWakeWhenNothingDestroysIt() {
+        val registered = heldRecheckPlanRegistrations(destroyBeforeRun = false)
+
+        assertTrue("the held recheck plan registered no wake", registered > 0)
+    }
+
+    /** Wake registrations made by the held recheck plan post, after earlier posts ran. */
+    private fun heldRecheckPlanRegistrations(destroyBeforeRun: Boolean): Int {
         val repository = DestroyRaceRepository()
         val service = recordingService()
-        val planEntered = CountDownLatch(1)
-        val planRelease = CountDownLatch(1)
+        val ownerPost = HoldingOwnerPost()
         val registrations = AtomicInteger(0)
+        val armed = AtomicBoolean(true)
         val nowMs = System.currentTimeMillis()
         val useDayId = ConfigurableUseDayCalculator().idAt(nowMs)
         runBlocking {
@@ -1233,7 +1250,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             repository = repository,
             service = service,
             snapshot = snapshotWithSpentTargetAllowance(),
-            observer = {}
+            observer = {},
+            ownerPost = ownerPost
         ).apply {
             val delegate = FakeWakeScheduler()
             wakeScheduler = object : AppRuleWakeScheduler by delegate {
@@ -1242,37 +1260,29 @@ class AppRuleBlockerDestroyFaultRedTest {
                     delegate.schedule(key, dueAtWallClockMs, token)
                 }
             }
-            recheckPlanDeliveryObserver = { update ->
-                check(update.packageName == TARGET_PACKAGE && (update.plan?.dueAtWallClockMs ?: 0L) > 0L
-                ) { "the intercepted update must contain a real target recheck plan" }
-                planEntered.countDown()
-                planRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            decisionOutcomeSinkObserver = { outcome ->
+                if (outcome is DecisionOutcome.RecheckPlanReady &&
+                    outcome.update.packageName == TARGET_PACKAGE &&
+                    (outcome.update.plan?.dueAtWallClockMs ?: 0L) > 0L &&
+                    armed.compareAndSet(true, false)
+                ) {
+                    ownerPost.holdNextPostOf(Thread.currentThread())
+                }
             }
         }
         try {
             sendWindowEvent(blocker, TARGET_PACKAGE)
             repository.releaseNotificationRead()
             repository.releaseDecisionRead()
-            check(planEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "worker-generated recheck plan did not reach its delivery barrier"
-            }
-
-            val worker = getField(blocker, "decisionWorker") as SerializedDecisionWorker
-            blocker.onDestroy()
-            planRelease.countDown()
-            check(awaitAtomicZero(getField(blocker, "inFlightCallbacks") as AtomicInteger)) {
-                "recheck-plan delivery did not drain after destroy"
-            }
-            val deadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-            while (worker.drainSnapshot().hasWork && android.os.SystemClock.elapsedRealtime() < deadline) {
-                Thread.yield()
-            }
-            check(!worker.drainSnapshot().hasWork) { "the old worker did not finish the plan" }
-            check(registrations.get() == 0) {
-                "worker-generated recheck plan registered after destroy: ${registrations.get()}"
-            }
+            val held = ownerPost.awaitHeld()
+            // The posts the worker made before the held one are queued ahead of this marker.
+            onMain { }
+            val registeredBefore = registrations.get()
+            if (destroyBeforeRun) destroyOnMain(blocker)
+            onMain { held.run() }
+            awaitQuiescent(blocker)
+            return registrations.get() - registeredBefore
         } finally {
-            planRelease.countDown()
             destroyOnMain(blocker)
         }
     }
@@ -1852,14 +1862,15 @@ class AppRuleBlockerDestroyFaultRedTest {
         service: RecordingService,
         snapshot: AppRuleSnapshot,
         observer: (AppRulesEvaluation) -> Unit,
-        observationOf: ((connection: Int) -> ForegroundObservationSource)? = null
+        observationOf: ((connection: Int) -> ForegroundObservationSource)? = null,
+        ownerPost: OwnerPost = MainHandlerOwnerPost()
     ): AppRuleBlocker {
         val deps: AppRuleDepsFactory = if (observationOf == null) {
             DefaultAppRuleDepsFactory
         } else {
             depsFactoryFor(observationOf = observationOf)
         }
-        return AppRuleBlocker(depsFactory = deps).apply {
+        return AppRuleBlocker(depsFactory = deps, ownerPost = ownerPost).apply {
             if (observationOf != null) {
                 setField(this, "foregroundObservationSource", observationOf(0))
             }
@@ -2211,6 +2222,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         const val WAIT_TIMEOUT_MS = 2_000L
         const val TOTAL_DRAIN_BUDGET_MS = 5_000L
         const val SESSION_DURATION_MS = 60_000L
+        const val USAGE_RESET_REQUEST_ID = "pending-post-reset"
 
         /** What the blocker's own read returns on a recording service that is not connected. */
         val UNCONNECTED_ACTIVE = AppRuleBlocker.ActiveWindowSnapshot(packageName = null)

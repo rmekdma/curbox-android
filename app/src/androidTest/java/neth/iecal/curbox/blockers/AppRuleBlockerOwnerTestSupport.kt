@@ -7,7 +7,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import neth.iecal.curbox.domain.apprules.FakeWakeScheduler
 import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Waits until nothing the blocker accepted is still pending. The worker finishing is not enough,
@@ -139,4 +141,51 @@ internal fun publishInstalledRuntime(blocker: AppRuleBlocker, connectionGenerati
     submit.isAccessible = true
     submit.invoke(blocker, connectionGeneration, sequencer.nextSourceOrderIdentity().value, revision)
     Unit
+}
+
+/**
+ * The main looper, except that [holdNextPostOf] keeps the next post of one thread. [removeAll]
+ * reaches only what main still holds, as in production, so a kept task survives destroy and runs
+ * only when the test says. A held delayed post is reported as accepted.
+ *
+ * It models the one order production can produce between a worker and destroy: the worker's post
+ * is already waiting when destroy runs on main. Arm it from a worker side observer, such as
+ * `decisionOutcomeSinkObserver`, which runs on the worker thread right before its post.
+ */
+internal class HoldingOwnerPost : OwnerPost {
+    private val main = MainHandlerOwnerPost()
+    private val holdThread = AtomicReference<Thread?>(null)
+    private val held = LinkedBlockingQueue<Runnable>()
+
+    fun holdNextPostOf(thread: Thread) = holdThread.set(thread)
+
+    fun awaitHeld(): Runnable =
+        checkNotNull(held.poll(HOLD_WAIT_MS, TimeUnit.MILLISECONDS)) { "no task was held" }
+
+    private fun takeHold(): Boolean {
+        val thread = Thread.currentThread()
+        return holdThread.get() === thread && holdThread.compareAndSet(thread, null)
+    }
+
+    override fun post(task: Runnable) {
+        if (takeHold()) held.add(task) else main.post(task)
+    }
+
+    override fun postDelayed(task: Runnable, delayMs: Long): Boolean {
+        if (takeHold()) {
+            held.add(task)
+            return true
+        }
+        return main.postDelayed(task, delayMs)
+    }
+
+    override fun remove(task: Runnable) = main.remove(task)
+
+    override fun isOwnerThread(): Boolean = main.isOwnerThread()
+
+    override fun removeAll() = main.removeAll()
+
+    private companion object {
+        const val HOLD_WAIT_MS = 10_000L
+    }
 }

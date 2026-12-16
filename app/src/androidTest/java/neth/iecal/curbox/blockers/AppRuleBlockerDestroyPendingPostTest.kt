@@ -32,11 +32,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * What a destroy leaves behind when a post to the main looper is still waiting. Each test holds
@@ -198,45 +196,6 @@ class AppRuleBlockerDestroyPendingPostTest {
         }
         fixture.openScreenAndSubmitCheck()
         return ownerPost.awaitHeld()
-    }
-
-    /**
-     * The main looper, except that [holdNextPostOf] keeps the next post of one thread. [removeAll]
-     * reaches only what main still holds, as in production, so a kept task survives destroy and
-     * runs only when the test says. A held delayed post is reported as accepted.
-     */
-    internal class HoldingOwnerPost : OwnerPost {
-        private val main = MainHandlerOwnerPost()
-        private val holdThread = AtomicReference<Thread?>(null)
-        private val held = LinkedBlockingQueue<Runnable>()
-
-        fun holdNextPostOf(thread: Thread) = holdThread.set(thread)
-
-        fun awaitHeld(): Runnable =
-            checkNotNull(held.poll(WAIT_MS, TimeUnit.MILLISECONDS)) { "no task was held" }
-
-        private fun takeHold(): Boolean {
-            val thread = Thread.currentThread()
-            return holdThread.get() === thread && holdThread.compareAndSet(thread, null)
-        }
-
-        override fun post(task: Runnable) {
-            if (takeHold()) held.add(task) else main.post(task)
-        }
-
-        override fun postDelayed(task: Runnable, delayMs: Long): Boolean {
-            if (takeHold()) {
-                held.add(task)
-                return true
-            }
-            return main.postDelayed(task, delayMs)
-        }
-
-        override fun remove(task: Runnable) = main.remove(task)
-
-        override fun isOwnerThread(): Boolean = main.isOwnerThread()
-
-        override fun removeAll() = main.removeAll()
     }
 
     private class RecordingEffects : AppRuleEffects {
