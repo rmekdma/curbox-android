@@ -85,6 +85,7 @@ internal fun createConfirmationHostFixture(
     seededWallClockMs: Long = System.currentTimeMillis(),
     fixtureGrantMillis: Long = 60L * 60_000L,
     wrapSettingsInput: ((AppRuleSettingsInput) -> AppRuleSettingsInput)? = null,
+    ownerPost: OwnerPost = MainHandlerOwnerPost(),
     beforeBlockerSetup: ((AppRuleBlocker) -> Unit)? = null
 ): ConfirmationHostFixture {
     val context = InstrumentationContext.context
@@ -207,7 +208,8 @@ internal fun createConfirmationHostFixture(
                     foregroundObservationSource = observation.source,
                     settingsInput = wrapSettingsInput?.invoke(deps.settingsInput) ?: deps.settingsInput
                 )
-            }
+            },
+            ownerPost = ownerPost
         ).apply {
             wallClockMsProvider = { seededWallClockMs }
             screenInteractiveProvider = { true }
