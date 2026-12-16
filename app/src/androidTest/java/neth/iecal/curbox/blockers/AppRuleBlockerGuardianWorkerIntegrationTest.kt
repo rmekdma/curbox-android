@@ -28,7 +28,6 @@ import java.time.LocalTime
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -463,182 +462,274 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
     }
 
     @Test
-    fun aPublicationAfterTheLaunchPermitSupersedesTheCheckWithoutFailingIt() {
-        // The first result passes the gates and holds a launch permit. The settings change then
-        // arrives while the handler reads the foreground window, after the permit and before the
-        // last gate. That gate sees an older revision and ends the handler quietly: the
-        // publication that raised the revision already queued a new evaluation. Failing the
-        // check there would end a check that the new evaluation can still allow. The new result
-        // is held so that a FAILED from the first handler cannot be hidden by an earlier ALLOWED.
-        val foregroundRead = AtomicReference<(() -> Unit)?>(null)
+    fun aPublicationWhileTheResultReadsTheStoreSupersedesTheCheckWithoutFailingIt() {
+        // The first result is held on IO at its store read. A settings change then publishes, which
+        // raises the revision and queues a new evaluation, and that one is held at a gate. When
+        // the read returns, the first handler sees an older revision and ends quietly. Failing the
+        // check there would end a check that the new evaluation can still allow. The new result is
+        // held so that a FAILED from the first handler cannot be hidden by an earlier ALLOWED.
+        val held = HeldStoreRead()
         val fixture = createConfirmationHostFixture(
             includeRemainingRule = false,
-            onForegroundRead = { foregroundRead.get()?.invoke() }
+            wrapSettingsInput = held::wrap
         )
         fixture.use {
-            val allowed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED)
-            val failed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_FAILED)
-            val timeout = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT)
-            awaitQuiescent(fixture.blocker)
-            val observation = GuardianObservation(fixture)
-            val handled = AtomicInteger(0)
-            fixture.blocker.guardianOutcomeHandlerFinishedObserverForTest = { identity ->
-                if (identity.checkId == fixture.checkId) handled.incrementAndGet()
-            }
-            val secondGateId = "${fixture.gateId}-second"
-            val secondGateReached = fixture.service.expectBroadcast {
-                it.action == AppRuleBlocker.INTENT_ACTION_TEST_GUARDIAN_EVALUATION_GATE_REACHED &&
-                    it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == secondGateId
-            }
+            try {
+                val allowed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED)
+                val failed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_FAILED)
+                val timeout = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT)
+                awaitQuiescent(fixture.blocker)
+                val observation = GuardianObservation(fixture)
+                held.armAtTheFirstEvaluationOf(fixture)
+                val handled = AtomicInteger(0)
+                fixture.blocker.guardianOutcomeHandlerFinishedObserverForTest = { identity ->
+                    if (identity.checkId == fixture.checkId) handled.incrementAndGet()
+                }
+                val secondGateId = "${fixture.gateId}-second"
+                val secondGateReached = fixture.service.expectBroadcast {
+                    it.action == AppRuleBlocker.INTENT_ACTION_TEST_GUARDIAN_EVALUATION_GATE_REACHED &&
+                        it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == secondGateId
+                }
 
-            assertTrue(fixture.armOutcomeGate())
-            fixture.openScreenAndSubmitCheck()
-            awaitCount("held results", 1) { guardianGateReachedCount(fixture) }
-            val permitsBefore = fixture.externalEffectSnapshot().pendingPermits
-            val publicationsBefore = observation.publications.get()
-            val fired = AtomicBoolean(false)
-            val hookError = AtomicReference<Throwable?>(null)
-            foregroundRead.set {
-                // Only a read made while the handler holds its permit is the one to use.
-                val holdsPermit =
-                    (fixture.externalEffectSnapshot().pendingPermits - permitsBefore).isNotEmpty()
-                if (holdsPermit && fired.compareAndSet(false, true)) {
-                    try {
-                        check(fixture.armOutcomeGate(secondGateId)) { "second gate was refused" }
-                        updateGuardianHostTestSettings(fixture.context) { current ->
-                            current.copy(
-                                appRuleSnapshot = current.appRuleSnapshot.copy(
-                                    appGroups = current.appRuleSnapshot.appGroups + AppRuleAppGroup(
-                                        id = "guardian-unrelated-group",
-                                        name = "Unrelated group",
-                                        selectedPackages = listOf("com.example.unrelated")
-                                    )
-                                ).normalized()
+                fixture.openScreenAndSubmitCheck()
+                assertTrue("the first result must reach its store read", held.awaitReached())
+                val publicationsBefore = observation.publications.get()
+                assertTrue(fixture.armOutcomeGate(secondGateId))
+                updateGuardianHostTestSettings(fixture.context) { current ->
+                    current.copy(
+                        appRuleSnapshot = current.appRuleSnapshot.copy(
+                            appGroups = current.appRuleSnapshot.appGroups + AppRuleAppGroup(
+                                id = "guardian-unrelated-group",
+                                name = "Unrelated group",
+                                selectedPackages = listOf("com.example.unrelated")
                             )
-                        }
-                        awaitCount("publications", publicationsBefore + 1) {
-                            observation.publications.get()
-                        }
-                    } catch (error: Throwable) {
-                        hookError.set(error)
-                    }
+                        ).normalized()
+                    )
                 }
+                awaitCount("publications", publicationsBefore + 1) { observation.publications.get() }
+                secondGateReached.awaitBroadcast("the new evaluation held at its gate")
+                assertEquals("one result before the change and one after it", 2, observation.outcomes.get())
+
+                held.release()
+                awaitCount("finished handlers", 1) { handled.get() }
+                awaitQuiescent(fixture.blocker)
+                assertFalse("a superseded result must not fail the check", failed.isSatisfied)
+                assertFalse("the first handler must not offer the app", allowed.isSatisfied)
+
+                fixture.releaseOutcomeGate(secondGateId)
+                allowed.awaitBroadcast("ALLOWED from the new evaluation")
+                awaitQuiescent(fixture.blocker)
+
+                assertFalse("the check must not time out", timeout.isSatisfied)
+                assertFalse("the check must not fail", failed.isSatisfied)
+                assertEquals(
+                    "only the new evaluation offers the app",
+                    1,
+                    allowedCount(fixture)
+                )
+            } finally {
+                held.release()
             }
-            fixture.releaseOutcomeGate()
-            awaitCount("finished handlers", 1) { handled.get() }
-
-            assertNull("the foreground read hook failed", hookError.get())
-            assertTrue("the hook must run while the handler holds its permit", fired.get())
-            assertFalse("a superseded result must not fail the check", failed.isSatisfied)
-            assertFalse("the first handler must not offer the app", allowed.isSatisfied)
-            secondGateReached.awaitBroadcast("the new evaluation held at its gate")
-            assertEquals("one result before the change and one after it", 2, observation.outcomes.get())
-
-            fixture.releaseOutcomeGate(secondGateId)
-            allowed.awaitBroadcast("ALLOWED from the new evaluation")
-            awaitQuiescent(fixture.blocker)
-
-            assertFalse("the check must not time out", timeout.isSatisfied)
-            assertFalse("the check must not fail", failed.isSatisfied)
-            assertEquals(
-                "only the new evaluation offers the app",
-                1,
-                fixture.confirmationResults().count {
-                    it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
-                        GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED
-                }
-            )
         }
     }
 
     @Test
-    fun aWorkerReplacedBeforeTheLaunchPermitGetsExactlyOneTriggerEvaluation() =
-        assertWorkerReplacementTriggersOnce(replaceWhileHoldingPermit = false)
-
-    @Test
-    fun aWorkerReplacedAfterTheLaunchPermitGetsExactlyOneTriggerEvaluation() =
-        assertWorkerReplacementTriggersOnce(replaceWhileHoldingPermit = true)
-
-    private fun assertWorkerReplacementTriggersOnce(replaceWhileHoldingPermit: Boolean) {
-        // The first result is held. When the handler then reads the foreground window, before it
-        // reserves a permit or while it holds one, the worker is replaced and a refresh queues the
-        // replacement's own evaluation, which is held. The reserve gate or the last gate finds a
-        // replaced worker. Only a trigger
-        // can queue another evaluation, so exactly one more must arrive before the held one is
-        // released. Releasing the held one would otherwise offer the app by itself and hide a
-        // missing trigger. The test gate holds every later result of the same check until it is
-        // released, so the trigger's result is counted at the worker and offered only after the
-        // release.
-        val foregroundRead = AtomicReference<(() -> Unit)?>(null)
+    fun aWorkerReplacedWhileTheResultReadsTheStoreGetsExactlyOneTriggerEvaluation() {
+        // The first result is held on IO at its store read. The worker is then replaced and a
+        // refresh queues the replacement's own evaluation, which is held at a gate. The first
+        // handler finds a replaced worker, and only a trigger can queue another evaluation, so
+        // exactly one more must arrive before the held one is released. Releasing the held one
+        // would otherwise offer the app by itself and hide a missing trigger. The test gate holds
+        // every later result of the same check until it is released, so the trigger's result is
+        // counted at the worker and offered only after the release.
+        val held = HeldStoreRead()
         val fixture = createConfirmationHostFixture(
             includeRemainingRule = false,
-            onForegroundRead = { foregroundRead.get()?.invoke() }
+            wrapSettingsInput = held::wrap
         )
         fixture.use {
-            val allowed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED)
-            val failed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_FAILED)
-            val timeout = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT)
-            awaitQuiescent(fixture.blocker)
-            val observation = GuardianObservation(fixture)
-            val replacementGateId = "${fixture.gateId}-replacement"
-            fun replacementResultsHeld() = fixture.service.sentBroadcasts.count {
-                it.action == AppRuleBlocker.INTENT_ACTION_TEST_GUARDIAN_EVALUATION_GATE_REACHED &&
-                    it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == replacementGateId
-            }
+            try {
+                val allowed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED)
+                val failed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_FAILED)
+                val timeout = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT)
+                awaitQuiescent(fixture.blocker)
+                val observation = GuardianObservation(fixture)
+                held.armAtTheFirstEvaluationOf(fixture)
+                val replacementGateId = "${fixture.gateId}-replacement"
 
-            assertTrue(fixture.armOutcomeGate())
-            fixture.openScreenAndSubmitCheck()
-            awaitCount("held results", 1) { guardianGateReachedCount(fixture) }
-            val permitsBefore = fixture.externalEffectSnapshot().pendingPermits
-            val publicationsBefore = observation.publications.get()
-            val fired = AtomicBoolean(false)
-            val hookError = AtomicReference<Throwable?>(null)
-            foregroundRead.set {
-                // The handler reads once before it reserves a permit and once while it holds it.
-                val holdsPermit =
-                    (fixture.externalEffectSnapshot().pendingPermits - permitsBefore).isNotEmpty()
-                if (holdsPermit == replaceWhileHoldingPermit && fired.compareAndSet(false, true)) {
-                    try {
-                        check(fixture.armOutcomeGate(replacementGateId)) { "replacement gate was refused" }
-                        stopWorker(fixture.blocker)
-                        sendRefresh(fixture)
-                        awaitCount("held replacement results", 1) { replacementResultsHeld() }
-                    } catch (error: Throwable) {
-                        hookError.set(error)
-                    }
+                fixture.openScreenAndSubmitCheck()
+                assertTrue("the first result must reach its store read", held.awaitReached())
+                val publicationsBefore = observation.publications.get()
+                assertTrue(fixture.armOutcomeGate(replacementGateId))
+                stopWorker(fixture.blocker)
+                sendRefresh(fixture)
+                awaitCount("held replacement results", 1) {
+                    gateReachedCount(fixture, replacementGateId)
                 }
+
+                held.release()
+                awaitCount("evaluation results", 3) { observation.outcomes.get() }
+                awaitQuiescent(fixture.blocker)
+
+                assertEquals(
+                    "the refresh and the trigger publish once each",
+                    publicationsBefore + 2,
+                    observation.publications.get()
+                )
+                assertFalse("the replaced worker's result must not offer the app", allowed.isSatisfied)
+                fixture.releaseOutcomeGate(replacementGateId)
+                allowed.awaitBroadcast("ALLOWED from the trigger's evaluation")
+                awaitQuiescent(fixture.blocker)
+
+                assertEquals("only the trigger's evaluation offers the app", 1, allowedCount(fixture))
+                assertEquals("the held result adds no evaluation", 3, observation.outcomes.get())
+                assertFalse("a replaced worker is not a failure", failed.isSatisfied)
+                assertFalse("the check must not time out", timeout.isSatisfied)
+            } finally {
+                held.release()
             }
-            fixture.releaseOutcomeGate()
-            awaitCount("evaluation results", 3) { observation.outcomes.get() }
-
-            assertNull("the foreground read hook failed", hookError.get())
-            assertTrue("the hook must run at the chosen foreground read", fired.get())
-            assertEquals(
-                "the refresh and the trigger publish once each",
-                publicationsBefore + 2,
-                observation.publications.get()
-            )
-            fixture.releaseOutcomeGate(replacementGateId)
-            allowed.awaitBroadcast("ALLOWED from the trigger's evaluation")
-            awaitQuiescent(fixture.blocker)
-
-            assertEquals(
-                "only the trigger's evaluation offers the app",
-                1,
-                fixture.confirmationResults().count {
-                    it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
-                        GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED
-                }
-            )
-            assertEquals(
-                "the held result adds no evaluation",
-                3,
-                observation.outcomes.get()
-            )
-            assertFalse("a replaced worker is not a failure", failed.isSatisfied)
-            assertFalse("the check must not time out", timeout.isSatisfied)
         }
     }
+
+    @Test
+    fun aResultWhoseWorkerWasReplacedByANonPublicationSubmitNeverAllowsAndTriggersOnce() {
+        // Only the worker is stale here. The revision and the settings are the ones the result was
+        // made for, so nothing but the worker comparison can tell it apart from a current result.
+        // A submit that is not a publication replaces the worker without queuing an evaluation,
+        // so the result must not offer the app and exactly one trigger must queue the next one.
+        val held = HeldStoreRead()
+        val fixture = createConfirmationHostFixture(
+            includeRemainingRule = false,
+            wrapSettingsInput = held::wrap
+        )
+        fixture.use {
+            try {
+                val allowed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED)
+                val failed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_FAILED)
+                val timeout = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT)
+                awaitQuiescent(fixture.blocker)
+                val observation = GuardianObservation(fixture)
+                held.armAtTheFirstEvaluationOf(fixture)
+                val handled = AtomicInteger(0)
+                fixture.blocker.guardianOutcomeHandlerFinishedObserverForTest = { identity ->
+                    if (identity.checkId == fixture.checkId) handled.incrementAndGet()
+                }
+                val triggerGateId = "${fixture.gateId}-trigger"
+                val dismissalResults = AtomicInteger(0)
+                val previousObserver = fixture.blocker.decisionOutcomeSinkObserver
+                fixture.blocker.decisionOutcomeSinkObserver = { outcome ->
+                    if (outcome is DecisionOutcome.GuardianDismissalReady) dismissalResults.incrementAndGet()
+                    previousObserver?.invoke(outcome)
+                }
+
+                fixture.openScreenAndSubmitCheck()
+                assertTrue("the first result must reach its store read", held.awaitReached())
+                awaitQuiescent(fixture.blocker)
+                val publicationsBefore = observation.publications.get()
+                val dismissalsBefore = dismissalResults.get()
+                assertTrue(fixture.armOutcomeGate(triggerGateId))
+                stopWorker(fixture.blocker)
+                // The screen is already registered, so this changes nothing but the submit it ends
+                // with: a dismissal check on a new worker, which is not a publication.
+                fixture.sendScreenOpened()
+                awaitCount("dismissal results of the new worker", dismissalsBefore + 1) {
+                    dismissalResults.get()
+                }
+                awaitQuiescent(fixture.blocker)
+                assertEquals(
+                    "a submit that is not a publication queues no evaluation",
+                    1,
+                    observation.outcomes.get()
+                )
+
+                held.release()
+                awaitCount("finished handlers", 1) { handled.get() }
+                awaitQuiescent(fixture.blocker)
+                assertFalse("a result of a replaced worker must not offer the app", allowed.isSatisfied)
+                assertFalse("a replaced worker is not a failure", failed.isSatisfied)
+                awaitCount("held trigger results", 1) { gateReachedCount(fixture, triggerGateId) }
+                awaitQuiescent(fixture.blocker)
+                assertEquals(
+                    "exactly one trigger publishes",
+                    publicationsBefore + 1,
+                    observation.publications.get()
+                )
+                assertEquals("the trigger queues exactly one evaluation", 2, observation.outcomes.get())
+
+                fixture.releaseOutcomeGate(triggerGateId)
+                allowed.awaitBroadcast("ALLOWED from the trigger's evaluation")
+                awaitQuiescent(fixture.blocker)
+
+                assertEquals("only the trigger's evaluation offers the app", 1, allowedCount(fixture))
+                assertEquals("the answer adds no evaluation", 2, observation.outcomes.get())
+                assertFalse("the check must not time out", timeout.isSatisfied)
+                assertFalse("the check must not fail", failed.isSatisfied)
+            } finally {
+                held.release()
+            }
+        }
+    }
+
+    /**
+     * Holds the guardian handler's store read on IO, after the read has returned its value, so a
+     * test can change the runtime while a result waits. It holds one read, the first one after
+     * [armAtTheFirstEvaluationOf] sees an evaluation result.
+     */
+    private class HeldStoreRead {
+        private val armed = AtomicBoolean(false)
+        private val reached = CountDownLatch(1)
+        private val released = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        fun wrap(real: AppRuleSettingsInput): AppRuleSettingsInput =
+            object : AppRuleSettingsInput by real {
+                override suspend fun readCurrent(): Settings {
+                    // Taken before the real read, so a read that began earlier cannot take the hold.
+                    val hold = armed.compareAndSet(true, false)
+                    val stored = real.readCurrent()
+                    if (hold) {
+                        reached.countDown()
+                        kotlinx.coroutines.withTimeoutOrNull(GUARDIAN_WORKER_TEST_TIMEOUT_MS) {
+                            released.await()
+                        }
+                    }
+                    return stored
+                }
+            }
+
+        /** Arms from the worker's sink, so no earlier read of the store can take the hold. */
+        fun armAtTheFirstEvaluationOf(fixture: ConfirmationHostFixture) {
+            val seen = AtomicBoolean(false)
+            val previous = fixture.blocker.decisionOutcomeSinkObserver
+            fixture.blocker.decisionOutcomeSinkObserver = { outcome ->
+                if (outcome is DecisionOutcome.GuardianApprovalEvaluationReady &&
+                    outcome.request.operationId == fixture.operationId &&
+                    seen.compareAndSet(false, true)
+                ) {
+                    armed.set(true)
+                }
+                previous?.invoke(outcome)
+            }
+        }
+
+        fun awaitReached(): Boolean =
+            reached.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+
+        fun release() {
+            released.complete(Unit)
+        }
+    }
+
+    private fun allowedCount(fixture: ConfirmationHostFixture): Int =
+        fixture.confirmationResults().count {
+            it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
+                GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED
+        }
+
+    private fun gateReachedCount(fixture: ConfirmationHostFixture, gateId: String): Int =
+        fixture.service.sentBroadcasts.count {
+            it.action == AppRuleBlocker.INTENT_ACTION_TEST_GUARDIAN_EVALUATION_GATE_REACHED &&
+                it.getStringExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID) == gateId
+        }
 
     /** The gate's read of the store, without the remaining rule the blocker applied. */
     private fun withoutRemainingRuleRead(real: AppRuleSettingsInput): AppRuleSettingsInput =
