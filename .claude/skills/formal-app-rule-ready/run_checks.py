@@ -16,6 +16,7 @@ TLC_JOBS (rows at once), TLC_WORKERS (TLC workers per row), TLC_HEAP_MB (-Xmx pe
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,13 +48,16 @@ def run(spec, label, consts, check, expect):
     # Own tmpdir per row: TLC unpacks Naturals.tla and friends into java.io.tmpdir, and parallel
     # JVMs would overwrite each other's copy while the other one parses it.
     work = META / f"{spec}-{label}"
-    (work / "tmp").mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(work, ignore_errors=True)  # left by a killed run
+    (work / "tmp").mkdir(parents=True)
     proc = subprocess.run(
         [JAVA, f"-Xmx{HEAP_MB}m", "-XX:+UseParallelGC", f"-Djava.io.tmpdir={work / 'tmp'}",
          "-cp", JAR, "tlc2.TLC", "-workers", WORKERS,
          "-metadir", str(work / "states"), "-config", str(cfg), str(HERE / f"{spec}.tla")],
         capture_output=True, text=True, cwd=HERE)
     text = proc.stdout + proc.stderr
+    # TLC never deletes its state files, about 1 GB for the biggest rows, and each run adds new ones.
+    shutil.rmtree(work, ignore_errors=True)
     # A JVM that ran out of heap must never read as a verdict, whatever TLC printed before it died.
     if "OutOfMemoryError" in text or "StackOverflowError" in text:
         result = "error"
