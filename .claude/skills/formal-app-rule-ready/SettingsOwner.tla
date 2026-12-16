@@ -7,8 +7,8 @@
 \* It runs once BEFORE the collector starts (collectSettingsWithRetry), and a failure there only
 \* logs. So when prepare succeeds the first collector value already sees the compacted store;
 \* compaction itself is not a step here and the store simply starts at version 1.
-\* The model describes the code since 508928c1..5a68144b, checked at d24e307e (C1a 2b, 2c, 2d and 04d are in), one
-\* connection only. ARB = AppRuleBlocker.kt at d24e307e.
+\* The model describes the code since 508928c1..5a68144b, checked at e0f48565 (C1a 2b, 2c, 2d, 04d and c1b-a are in), one
+\* connection only. ARB = AppRuleBlocker.kt at e0f48565.
 \* This is the only SettingsOwner.tla in git. An older, untracked draft of the same name in the
 \* author's scratch notes (cited by ADR 4) is a different model.
 \*
@@ -24,14 +24,14 @@
 \*
 \* Guardian check (GuardianApprovalCoordinator): CHECKING -> ALLOWED (offered) / TIMED_OUT / FAILED.
 \* Every owner task while the check is CHECKING or ALLOWED produces an outcome whose settings are
-\* the owner's applied settings. Freshness gate (classifyGuardianOutcomeLocked ARB:3678-3692):
-\* before ALLOWED the outcome launcher reads the store on IO (GateRead, ARB:3199) and the handler
+\* the owner's applied settings. Freshness gate (classifyGuardianOutcomeLocked ARB:3686-3700):
+\* before ALLOWED the outcome launcher reads the store on IO (GateRead, ARB:3207) and the handler
 \* compares it with the outcome's settings (GateDecide). Since C1a-2c (f4af5eea) the compare, the
-\* gates after it and the offer are ONE main task (ARB:3200 post, handler 3295-3360, offer 3362-3510),
+\* gates after it and the offer are ONE main task (ARB:3208 post, handler 3303-3368, offer 3370-3518),
 \* so GateDecide is one atomic step. Before 2c they ran on IO in several runtimeLock blocks. Mismatch: no publish of the read value, no failure; the check keeps
 \* waiting for the collector's value, which re-evaluates. Timeout may end the wait at any time.
 \* Gate order in the code: CHECK_NOT_CURRENT, WORKER_REPLACED, SUPERSEDED, SETTINGS_DIFFER, MATCH.
-\* SUPERSEDED (outcome.acceptedRuntimeRevision != latestRuntimeRevision, ARB:3689) ends the outcome
+\* SUPERSEDED (outcome.acceptedRuntimeRevision != latestRuntimeRevision, ARB:3697) ends the outcome
 \* with no trigger and no failure (9b820411); the newer publication already queued a new outcome.
 \* GateDecide models it with o.rev # rev. WORKER_REPLACED is not modeled (one worker only).
 \* GateRead and GateDecide are separate steps (a read and a send are separate steps, rule 2), so
@@ -125,7 +125,7 @@ GStart ==
 
 \* Timeout bounds the wait: it may end a CHECKING or OFFERED check at any time.
 \* Code: the delay runs on IO (ARB:2833-2845) and then posts timeOutGuardianConfirmationIfCurrent
-\* (ARB:3584) to main as one task (C1a-2b, 43fe9f69): the phase change and the result broadcast are
+\* (ARB:3592) to main as one task (C1a-2b, 43fe9f69): the phase change and the result broadcast are
 \* atomic, and the task re-checks that the check is still current, so the model's 'any time' covers the
 \* IO-to-main gap. OFFERED is included because the coordinator times it out too
 \* (GuardianApprovalCoordinator.kt:215-218). Until d24e307e the model had CHECKING only, which
@@ -163,7 +163,7 @@ GPost(i) ==
                    failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
                    allowedSent, allowedAfterMismatch, trigRan>>
 
-\* ---- freshness gate (GateRead ARB:3199 on IO; GateDecide = main task ARB:3200-3510, classify 3314, 3393-3464) ----
+\* ---- freshness gate (GateRead ARB:3207 on IO; GateDecide = main task ARB:3208-3518, classify 3322, 3401-3472) ----
 GateRead(o) ==
     /\ o \in outs /\ o.st = "new"
     /\ outs' = (outs \ {o}) \cup {[o EXCEPT !.st = "read", !.gv = store]}
@@ -247,7 +247,7 @@ SettingsConverge == Quiescent => applied = store
 NoRuntimeRefusalFail == ~failedByRuntime
 NoAllowedThenFailed == ~allowedThenFailed
 \* Observable: every ALLOWED was sent for an outcome whose settings equal the store value read by
-\* the gate (ARB:3199 read, SETTINGS_DIFFER at ARB:3691).
+\* the gate (ARB:3207 read, SETTINGS_DIFFER at ARB:3699).
 AllowedFresh == ~freshGateBad
 \* Stronger, expected violated: equals the store at the send instant (read-then-send window).
 AllowedFreshAtSend == ~freshSendBad
