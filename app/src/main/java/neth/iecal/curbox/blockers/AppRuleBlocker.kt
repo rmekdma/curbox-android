@@ -574,12 +574,6 @@ class AppRuleBlocker(
             get() = !completed
     }
 
-    private data class ObservedForegroundOutcome(
-        val outcome: ForegroundEvidenceOutcome?,
-        val facts: ForegroundFacts,
-        val capturedBoundary: CapturedLifecycleBoundary
-    )
-
     /** Evidence snapshot kept internal so Android tests can exercise OEM failure combinations. */
     internal data class ApplicationWindowSnapshot(
         val packages: Set<String>,
