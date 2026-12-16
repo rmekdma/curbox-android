@@ -1363,6 +1363,8 @@ class AppRuleBlocker(
     ) {
         if (!isCurrentWorkerRequest(workerInstanceToken, request, accepted)) return
         val evidenceAtElapsedMs = observationElapsedRealtimeMs()
+        // This check is the one before the observer: recording evidence below calls nothing, so
+        // the observer runs in the same main task with nothing between.
         synchronized(runtimeLock) {
             if (!isCurrentWorkerRequestLocked(workerInstanceToken, request, accepted) ||
                 foregroundEvidenceSuspended
@@ -1375,8 +1377,6 @@ class AppRuleBlocker(
             }
         }
         val observer = evaluationResultObserver ?: return
-        // Nothing runs between this check and the observer call, in the same main task.
-        if (!isCurrentWorkerRequest(workerInstanceToken, request, accepted)) return
         try {
             observer(evaluation)
         } catch (error: CancellationException) {
