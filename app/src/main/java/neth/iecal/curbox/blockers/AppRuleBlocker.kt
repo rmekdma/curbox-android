@@ -85,8 +85,6 @@ import neth.iecal.curbox.domain.apprules.AcceptedRuleRuntimeSnapshot
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.DecisionOutcomeSink
 import neth.iecal.curbox.domain.apprules.DecisionRequest
-import neth.iecal.curbox.domain.apprules.DeadlineDrainStop
-import neth.iecal.curbox.domain.apprules.DrainResult
 import neth.iecal.curbox.domain.apprules.LifecycleGeneration
 import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.ObservationTrigger
@@ -108,7 +106,6 @@ import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.domain.apprules.SubmissionResult
 import neth.iecal.curbox.domain.apprules.StopReason
 import neth.iecal.curbox.domain.apprules.SourceOrderIdentity
-import neth.iecal.curbox.domain.apprules.TotalDrainDeadline
 import neth.iecal.curbox.domain.apprules.UsageResetCommandPolicy
 import neth.iecal.curbox.domain.apprules.UsageResetRequest
 import neth.iecal.curbox.domain.apprules.LiveRuleNotificationFormatter
@@ -122,7 +119,6 @@ import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.UseDayResetTime
 import neth.iecal.curbox.utils.UsageResetManager
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.UUID
 
@@ -215,11 +211,6 @@ class AppRuleBlocker(
         private const val MAX_SCHEDULER_POST_ATTEMPTS = 3
         private const val VISIBILITY_RETRY_DELAY_MS = 250L
         private const val UNKNOWN_VISIBILITY_RECOVERY_DELAY_MS = 20_000L
-        private const val EXTERNAL_EFFECT_RESERVED = 0
-        private const val EXTERNAL_EFFECT_STARTING = 1
-        private const val EXTERNAL_EFFECT_ARMED = 2
-        private const val EXTERNAL_EFFECT_RUNNING = 3
-        private const val EXTERNAL_EFFECT_FINISHED = 4
         private const val OBSERVATION_RECHECK_KEY = "\u0000foreground-observation"
         const val SETTLEMENT_WAKE_KEY = "\u0000app-rule-rollover-settlement"
         private const val REST_WAKE_KEY = "\u0000app-rule-rest"
@@ -513,10 +504,6 @@ class AppRuleBlocker(
     @Volatile private var currentWorkerInstanceToken: AppRuleWorkerInstanceToken? = null
     private val workerInstanceSequence = AtomicLong(0L)
     @Volatile private var latestRuntimeRevision = RuntimeRevision(0L)
-    private val inFlightCallbacks = AtomicInteger(0)
-    /** External calls reserve a permit here before leaving the lifecycle lock. */
-    private val pendingExternalEffects = mutableSetOf<ExternalEffectPermit>()
-    private val drainMonitor = Object()
 
     private data class RuleRuntime(
         val snapshot: AppRuleSnapshot,
@@ -537,50 +524,6 @@ class AppRuleBlocker(
         val recheckGeneration: Long,
         val foregroundEvidenceSuspended: Boolean
     )
-
-    private class ExternalEffectPermit {
-        val state = AtomicInteger(EXTERNAL_EFFECT_RESERVED)
-        /** Guarded by runtimeLock; true only while the external invocation is executing. */
-        var externalInvocationInProgress = false
-        /** Guarded by runtimeLock; covers a synchronous or asynchronous posted callback body. */
-        var postedCallbackInProgress = false
-    }
-
-    internal data class AppRuleDrainWorkSnapshot(
-        val callbacks: Int
-    ) {
-        val hasWork: Boolean
-            get() = callbacks > 0
-    }
-
-    internal data class DestroyDrainMeasurement(
-        val requestedAtElapsedMs: Long,
-        val deadlineElapsedMs: Long,
-        val workAtInvalidation: AppRuleDrainWorkSnapshot,
-        val workAtCompletion: AppRuleDrainWorkSnapshot,
-        val workerResult: DrainResult.DeadlineDrain?,
-        val schedulerCleanupCompleted: Boolean,
-        val handlerCleanupCompleted: Boolean,
-        val workerCleanupCompleted: Boolean,
-        val scopeCleanupCompleted: Boolean,
-        val receiverCleanupCompleted: Boolean,
-        val effectDrainCompleted: Boolean,
-        val completedAtElapsedMs: Long
-    ) {
-        val completed: Boolean
-            get() = workerResult?.completed != false &&
-                schedulerCleanupCompleted &&
-                handlerCleanupCompleted &&
-                workerCleanupCompleted &&
-                scopeCleanupCompleted &&
-                receiverCleanupCompleted &&
-                effectDrainCompleted &&
-                !workAtCompletion.hasWork &&
-                completedAtElapsedMs <= deadlineElapsedMs
-
-        val timedOut: Boolean
-            get() = !completed
-    }
 
     /** Evidence snapshot kept internal so Android tests can exercise OEM failure combinations. */
     internal data class ApplicationWindowSnapshot(
@@ -1928,23 +1871,10 @@ class AppRuleBlocker(
     }
 
     fun onDestroy() {
-        destroyInternal(totalDrainBudgetMs = null)
-    }
-
-    /** Candidate-only measurement seam; production teardown continues to use recovery-only stop. */
-    internal fun onDestroyForMeasurement(totalDrainBudgetMs: Long): DestroyDrainMeasurement {
-        require(totalDrainBudgetMs >= 0L) { "drain budget must not be negative" }
-        return requireNotNull(destroyInternal(totalDrainBudgetMs))
-    }
-
-    private fun destroyInternal(totalDrainBudgetMs: Long?): DestroyDrainMeasurement? {
-        checkOwner("destroyInternal")
+        checkOwner("onDestroy")
         val requestedAtElapsedMs = observationElapsedRealtimeMs()
-        val deadline = totalDrainBudgetMs?.let {
-            TotalDrainDeadline(safeElapsedRealtimeAdd(requestedAtElapsedMs, it))
-        }
         val nextLifecycleGeneration = lifecycleGeneration.incrementAndGet()
-        val cancelledExternalEffects = synchronized(runtimeLock) {
+        synchronized(runtimeLock) {
             setupReady = false
             awaitingSettingsGeneration = 0L
             destroyed = true
@@ -1964,98 +1894,33 @@ class AppRuleBlocker(
             screenOnAwaitingUserPresent = false
             pendingSchedulerWakeGeneration = null
             pendingNotificationPublication = null
-            cancelPendingExternalEffectsLocked()
         }
-        repeat(cancelledExternalEffects) { finishDrainWork() }
         // Window removal is synchronous so no cover outlives the service.
         clearBlockOverlay()
         blockOverlay = null
-        val workAtInvalidation = drainWorkSnapshot()
-        if (deadline == null) {
-            settingsJob?.cancel()
-            notificationTickJob?.cancel()
-            liveNotificationJob?.cancel()
-            cancelScheduledRechecks()
-            try {
-                visibleApplicationCheckRemoveCallbacks?.invoke()
-            } catch (error: Throwable) {
-                logNonFatal(error)
-            }
-            ownerPost.removeAll()
-            val worker = decisionWorker
-            decisionWorker = null
-            worker?.stop(
-                RecoveryOnlyStop(
-                    requestedAtElapsedMs = requestedAtElapsedMs,
-                    reason = StopReason.DESTROY,
-                    lifecycleGeneration = LifecycleGeneration(nextLifecycleGeneration)
-                )
-            )
-            scope.cancel()
-            receiverLifecycle?.unregister()?.forEach(::logNonFatal)
-            receiverLifecycle = null
-            wakeScheduler?.onWake = null
-            return null
+        settingsJob?.cancel()
+        notificationTickJob?.cancel()
+        liveNotificationJob?.cancel()
+        cancelScheduledRechecks()
+        try {
+            visibleApplicationCheckRemoveCallbacks?.invoke()
+        } catch (error: Throwable) {
+            logNonFatal(error)
         }
-
-        // Candidate measurement uses one absolute endpoint. Each stage records whether it
-        // completed within that endpoint; no stage receives a restarted timeout.
-        val schedulerCleanupCompleted = runCandidateCleanupStage(deadline) {
-            settingsJob?.cancel()
-            notificationTickJob?.cancel()
-            liveNotificationJob?.cancel()
-            cancelScheduledRechecks()
-        }
-        val handlerCleanupCompleted = runCandidateCleanupStage(deadline) {
-            try {
-                visibleApplicationCheckRemoveCallbacks?.invoke()
-            } catch (error: Throwable) {
-                logNonFatal(error)
-            }
-            ownerPost.removeAll()
-        }
-        val workerStartedAtElapsedMs = observationElapsedRealtimeMs()
-        val measuredWorker = decisionWorker
+        ownerPost.removeAll()
+        val worker = decisionWorker
         decisionWorker = null
-        val workerResult = measuredWorker?.stop(
-            DeadlineDrainStop(
+        worker?.stop(
+            RecoveryOnlyStop(
                 requestedAtElapsedMs = requestedAtElapsedMs,
-                deadline = deadline,
                 reason = StopReason.DESTROY,
                 lifecycleGeneration = LifecycleGeneration(nextLifecycleGeneration)
             )
         )
-        val workerFinishedAtElapsedMs = observationElapsedRealtimeMs()
-        val workerCleanupCompleted = workerStartedAtElapsedMs <= deadline.elapsedRealtimeMs &&
-            workerFinishedAtElapsedMs <= deadline.elapsedRealtimeMs &&
-            workerResult?.completed != false
-        val scopeStartedAtElapsedMs = observationElapsedRealtimeMs()
-        // Scope cancellation is nonblocking and is still required after a worker timeout so
-        // evaluator and notification observers receive coroutine cancellation.
         scope.cancel()
-        val scopeCleanupCompleted = scopeStartedAtElapsedMs <= deadline.elapsedRealtimeMs &&
-            observationElapsedRealtimeMs() <= deadline.elapsedRealtimeMs
-        val receiverCleanupCompleted = runCandidateCleanupStage(deadline) {
-            receiverLifecycle?.unregister()?.forEach(::logNonFatal)
-            receiverLifecycle = null
-            wakeScheduler?.onWake = null
-        }
-        val effectDrainCompleted = awaitDrainWorkUntil(deadline.elapsedRealtimeMs)
-        val completedAtElapsedMs = observationElapsedRealtimeMs()
-        return DestroyDrainMeasurement(
-            requestedAtElapsedMs = requestedAtElapsedMs,
-            deadlineElapsedMs = deadline.elapsedRealtimeMs,
-            workAtInvalidation = workAtInvalidation,
-            workAtCompletion = drainWorkSnapshot(),
-            workerResult = workerResult,
-            schedulerCleanupCompleted = schedulerCleanupCompleted,
-            handlerCleanupCompleted = handlerCleanupCompleted,
-            workerCleanupCompleted = workerCleanupCompleted,
-            scopeCleanupCompleted = scopeCleanupCompleted,
-            receiverCleanupCompleted = receiverCleanupCompleted,
-            effectDrainCompleted = effectDrainCompleted,
-            completedAtElapsedMs = completedAtElapsedMs
-        )
+        receiverLifecycle?.unregister()?.forEach(::logNonFatal)
+        receiverLifecycle = null
+        wakeScheduler?.onWake = null
     }
 
     private val refreshReceiver = object : BroadcastReceiver() {
@@ -3135,7 +3000,7 @@ class AppRuleBlocker(
         if (!isCurrentGuardianApprovalOutcome(outcome, workerInstanceToken)) return
         val identity = outcome.request.checkIdentity()
         // Only the test gate wait and the store read stay on IO. Everything after them is one
-        // owner task, so the permit and the offer are never split by a post that destroy drops.
+        // owner task, so the gate and the offer are never split by a post that destroy drops.
         scope.launch {
             try {
                 awaitGuardianEvaluationTestGate(outcome)
@@ -4201,60 +4066,32 @@ class AppRuleBlocker(
             recheckGeneration.get() == observationGeneration
         ) {
             val attemptNumber = attempt
-            lateinit var postPermit: ExternalEffectPermit
+            // The posted task runs later, so destroy or a newer generation may come first.
             val callback = Runnable {
-                if (!enterPostedEffect(postPermit)) return@Runnable
-                try {
-                    if (!isReadyForChecks(connectionGeneration) ||
-                        recheckGeneration.get() != observationGeneration
-                    ) return@Runnable
-                    runVisibleApplicationCheck(
-                        connectionGeneration = connectionGeneration,
-                        observationGeneration = observationGeneration,
-                        observationKind = observationKind,
-                        observationAttempt = observationAttempt,
-                        postAttempt = attemptNumber
-                    )
-                } finally {
-                    finishExternalEffect(postPermit)
-                }
+                if (!isReadyForChecks(connectionGeneration) ||
+                    recheckGeneration.get() != observationGeneration
+                ) return@Runnable
+                runVisibleApplicationCheck(
+                    connectionGeneration = connectionGeneration,
+                    observationGeneration = observationGeneration,
+                    observationKind = observationKind,
+                    observationAttempt = observationAttempt,
+                    postAttempt = attemptNumber
+                )
             }
             val retryDelay = if (attempt == 1) {
                 delayMillis.coerceAtLeast(0L)
             } else {
                 VISIBILITY_RETRY_DELAY_MS * (attempt - 1)
             }
-            val permit = synchronized(runtimeLock) {
-                reserveExternalEffectLocked {
-                    isReadyForChecks(connectionGeneration) &&
-                        recheckGeneration.get() == observationGeneration
-                }
-            } ?: break
-            postPermit = permit
-            if (!startExternalEffect(permit) {
-                    isReadyForChecks(connectionGeneration) &&
-                        recheckGeneration.get() == observationGeneration
-                }
-            ) {
-                attempt++
-                continue
-            }
+            // The loop condition above is the check for this post. Only the test seam runs
+            // between it and the post, and production leaves it null.
             try {
                 handlerBeforeFrameworkPostObserver?.invoke()
             } catch (error: CancellationException) {
-                finishExternalEffect(permit)
                 throw error
             } catch (error: Throwable) {
                 logNonFatal(error)
-                finishExternalEffect(permit)
-                attempt++
-                continue
-            }
-            if (!beginExternalEffectCall(permit) {
-                    isReadyForChecks(connectionGeneration) &&
-                        recheckGeneration.get() == observationGeneration
-                }
-            ) {
                 attempt++
                 continue
             }
@@ -4267,15 +4104,10 @@ class AppRuleBlocker(
                         retryDelay
                     )
             } catch (error: CancellationException) {
-                finishExternalEffect(permit)
                 throw error
             } catch (error: Throwable) {
                 logNonFatal(error)
                 false
-            }
-            armPostedEffect(permit, posted) {
-                isReadyForChecks(connectionGeneration) &&
-                    recheckGeneration.get() == observationGeneration
             }
             if (posted) return true
             attempt++
@@ -4745,201 +4577,6 @@ class AppRuleBlocker(
         isReadyForChecks() &&
             lifecycleGeneration.get().coerceAtLeast(1L) == connectionGeneration.coerceAtLeast(1L)
 
-    /**
-     * Reserves an external effect while holding the lifecycle lock. The reservation contains only
-     * local state; framework calls happen after the lock has been released.
-     */
-    private fun reserveExternalEffectLocked(
-        isCurrentLocked: () -> Boolean
-    ): ExternalEffectPermit? {
-        if (!isCurrentLocked()) return null
-        return ExternalEffectPermit().also { permit ->
-            inFlightCallbacks.incrementAndGet()
-            pendingExternalEffects += permit
-        }
-    }
-
-    private fun finishExternalEffectLocked(permit: ExternalEffectPermit): Boolean {
-        if (permit.state.getAndSet(EXTERNAL_EFFECT_FINISHED) == EXTERNAL_EFFECT_FINISHED) {
-            return false
-        }
-        permit.externalInvocationInProgress = false
-        permit.postedCallbackInProgress = false
-        pendingExternalEffects.remove(permit)
-        return true
-    }
-
-    private fun finishExternalEffect(permit: ExternalEffectPermit) {
-        val finished = synchronized(runtimeLock) {
-            finishExternalEffectLocked(permit)
-        }
-        if (finished) {
-            finishDrainWork()
-        }
-    }
-
-    /** Starts a one-shot effect only after revalidating its captured lifecycle under the lock. */
-    private fun startExternalEffect(
-        permit: ExternalEffectPermit,
-        isCurrentLocked: () -> Boolean
-    ): Boolean {
-        var finishedByThisCall = false
-        val started = synchronized(runtimeLock) {
-            if (permit.state.get() != EXTERNAL_EFFECT_RESERVED || !isCurrentLocked()) {
-                finishedByThisCall = finishExternalEffectLocked(permit)
-                false
-            } else {
-                permit.state.compareAndSet(
-                    EXTERNAL_EFFECT_RESERVED,
-                    EXTERNAL_EFFECT_STARTING
-                )
-                true
-            }
-        }
-        if (finishedByThisCall) {
-            finishDrainWork()
-        }
-        return started
-    }
-
-    /**
-     * Linearizes the actual framework call immediately before it leaves this adapter. A destroy
-     * can cancel STARTING, but once this point is crossed the permit is counted as an in-flight
-     * call and destroy drains it instead of racing the call from outside the lock.
-     */
-    private fun beginExternalEffectCall(
-        permit: ExternalEffectPermit,
-        isCurrentLocked: () -> Boolean
-    ): Boolean {
-        var finishedByThisCall = false
-        val started = synchronized(runtimeLock) {
-            if (permit.state.get() != EXTERNAL_EFFECT_STARTING || !isCurrentLocked()) {
-                finishedByThisCall = finishExternalEffectLocked(permit)
-                false
-            } else {
-                permit.state.set(EXTERNAL_EFFECT_RUNNING)
-                permit.externalInvocationInProgress = true
-                true
-            }
-        }
-        if (finishedByThisCall) finishDrainWork()
-        return started
-    }
-
-    /** Completes the external post handshake without invoking a framework callback under lock. */
-    private fun armPostedEffect(
-        permit: ExternalEffectPermit,
-        posted: Boolean,
-        isCurrentLocked: () -> Boolean
-    ): Boolean {
-        var finishedByThisCall = false
-        synchronized(runtimeLock) {
-            permit.externalInvocationInProgress = false
-            when {
-                !posted -> finishedByThisCall = finishExternalEffectLocked(permit)
-                permit.state.get() == EXTERNAL_EFFECT_FINISHED -> Unit
-                permit.state.get() == EXTERNAL_EFFECT_RUNNING &&
-                    permit.postedCallbackInProgress -> Unit
-                permit.state.get() != EXTERNAL_EFFECT_RUNNING -> Unit
-                !isCurrentLocked() -> finishedByThisCall = finishExternalEffectLocked(permit)
-                else -> {
-                    permit.state.compareAndSet(
-                        EXTERNAL_EFFECT_RUNNING,
-                        EXTERNAL_EFFECT_ARMED
-                    )
-                }
-            }
-        }
-        if (finishedByThisCall) {
-            finishDrainWork()
-        }
-        if (!posted) return false
-        return permit.state.get() == EXTERNAL_EFFECT_ARMED ||
-            permit.state.get() == EXTERNAL_EFFECT_RUNNING
-    }
-
-    private fun enterPostedEffect(permit: ExternalEffectPermit): Boolean = synchronized(runtimeLock) {
-        when (permit.state.get()) {
-            EXTERNAL_EFFECT_ARMED -> {
-                permit.postedCallbackInProgress = true
-                permit.state.compareAndSet(
-                    EXTERNAL_EFFECT_ARMED,
-                    EXTERNAL_EFFECT_RUNNING
-                )
-            }
-            // Test adapters may deliver a callback synchronously from the external post. The
-            // post is already linearized, so keep the same permit counted for its callback body.
-            EXTERNAL_EFFECT_RUNNING -> {
-                if (!permit.externalInvocationInProgress) {
-                    false
-                } else {
-                    permit.postedCallbackInProgress = true
-                    true
-                }
-            }
-            else -> false
-        }
-    }
-
-    /** Cancels effects that have not crossed the final framework-call linearization point. */
-    private fun cancelPendingExternalEffectsLocked(): Int {
-        var cancelledCount = 0
-        pendingExternalEffects.toList().forEach { permit ->
-            val state = permit.state.get()
-            if (state == EXTERNAL_EFFECT_RESERVED ||
-                state == EXTERNAL_EFFECT_STARTING ||
-                state == EXTERNAL_EFFECT_ARMED
-            ) {
-                if (finishExternalEffectLocked(permit)) cancelledCount++
-            }
-        }
-        return cancelledCount
-    }
-
-    private fun finishDrainWork() {
-        inFlightCallbacks.decrementAndGet()
-        synchronized(drainMonitor) {
-            drainMonitor.notifyAll()
-        }
-    }
-
-    private fun drainWorkSnapshot(): AppRuleDrainWorkSnapshot = AppRuleDrainWorkSnapshot(
-        callbacks = inFlightCallbacks.get()
-    )
-
-    private fun awaitDrainWorkUntil(deadlineElapsedMs: Long): Boolean {
-        synchronized(drainMonitor) {
-            while (inFlightCallbacks.get() > 0) {
-                val remainingMs = deadlineElapsedMs - observationElapsedRealtimeMs()
-                if (remainingMs <= 0L) return false
-                try {
-                    drainMonitor.wait(remainingMs.coerceAtMost(50L))
-                } catch (error: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return false
-                }
-            }
-        }
-        return observationElapsedRealtimeMs() <= deadlineElapsedMs
-    }
-
-    private fun runCandidateCleanupStage(
-        deadline: TotalDrainDeadline,
-        cleanup: () -> Unit
-    ): Boolean {
-        val startedAtElapsedMs = observationElapsedRealtimeMs()
-        return try {
-            cleanup()
-            startedAtElapsedMs <= deadline.elapsedRealtimeMs &&
-                observationElapsedRealtimeMs() <= deadline.elapsedRealtimeMs
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            logNonFatal(error)
-            false
-        }
-    }
-
     @Suppress("DEPRECATION")
     private fun packageNameForWindow(
         window: AccessibilityWindowInfo
@@ -4988,13 +4625,6 @@ class AppRuleBlocker(
             }
         }
     }
-
-    private fun safeElapsedRealtimeAdd(baseMs: Long, deltaMs: Long): Long =
-        if (deltaMs > 0L && baseMs > Long.MAX_VALUE - deltaMs) {
-            Long.MAX_VALUE
-        } else {
-            (baseMs + deltaMs).coerceAtLeast(0L)
-        }
 
     private fun safeWallClockAdd(baseMs: Long, deltaMs: Long): Long =
         if (deltaMs > 0L && baseMs > Long.MAX_VALUE - deltaMs) {

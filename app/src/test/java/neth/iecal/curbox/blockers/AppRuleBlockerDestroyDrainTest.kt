@@ -7,7 +7,6 @@ import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
 import neth.iecal.curbox.domain.apprules.FakeWakeScheduler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -30,25 +29,6 @@ class AppRuleBlockerDestroyDrainTest {
         }
         method.isAccessible = true
         return method.invoke(target, *args)
-    }
-
-    // C1b에서 함께 삭제: `inFlightCallbacks` 읽기와 `workAtInvalidation.callbacks` assert만
-    // 지운다. deadline과 completed assert는 남긴다 (redesign/C1b-edge-check.md).
-    @Test
-    fun destroyDrainMeasurementTracksCallbacksAndDrainsCleanly() {
-        val blocker = AppRuleBlocker().apply {
-            elapsedRealtimeMsProvider = { 10_000L }
-            wakeScheduler = FakeWakeScheduler()
-        }
-        val inFlightCallbacks = getField(blocker, "inFlightCallbacks") as AtomicInteger
-        assertEquals(0, inFlightCallbacks.get())
-
-        val measurement = blocker.onDestroyForMeasurement(totalDrainBudgetMs = 100L)
-        assertEquals(10_000L, measurement.requestedAtElapsedMs)
-        assertEquals(10_100L, measurement.deadlineElapsedMs)
-        assertEquals(0, measurement.workAtInvalidation.callbacks)
-        assertEquals(0, measurement.workAtCompletion.callbacks)
-        assertTrue(measurement.completed)
     }
 
     @Test
@@ -82,25 +62,5 @@ class AppRuleBlockerDestroyDrainTest {
         assertFalse("destroy must cancel the pending recheck", fakeScheduler.hasScheduled(TEST_PACKAGE))
         staleWake(TEST_PACKAGE, scheduled.token)
         assertEquals("a wake delivered after destroy must not start a check", 0, visibleChecks.get())
-    }
-
-    // C1b에서 함께 삭제: permit과 inFlightCallbacks 불변식만 확인한다. C1b가 둘 다 지운다.
-    @Test
-    fun externalEffectPermitTracksInFlightCallbacksLifecycle() {
-        val blocker = AppRuleBlocker().apply {
-            wakeScheduler = FakeWakeScheduler()
-        }
-        setField(blocker, "setupReady", true)
-        val inFlightCallbacks = getField(blocker, "inFlightCallbacks") as AtomicInteger
-        assertEquals(0, inFlightCallbacks.get())
-
-        // Reserve an external effect
-        val isCurrent: () -> Boolean = { true }
-        val permit = invokePrivate(blocker, "reserveExternalEffectLocked", isCurrent)
-        assertEquals(1, inFlightCallbacks.get())
-
-        // Finish the external effect
-        invokePrivate(blocker, "finishExternalEffect", permit)
-        assertEquals(0, inFlightCallbacks.get())
     }
 }

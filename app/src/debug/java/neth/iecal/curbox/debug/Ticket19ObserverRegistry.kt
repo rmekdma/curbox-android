@@ -334,41 +334,33 @@ internal object Ticket19ObserverRegistry {
             ?: error("no current AppBlockerService")
         val blocker = synchronized(lock) { blockerRef?.get() }
             ?: error("no current AppRuleBlocker")
-        val completedWork = awaitRuleCleanupWork(blocker, 15_000L)
+        awaitRuleCleanupWork(blocker, 15_000L)
         val state = runBlocking(Dispatchers.IO) { inspectRuleState(service, token) }
         check(!state.effectivePresent && !state.pendingPresent && !state.editingPresent) {
             "temporary Calculator rule cleanup is not complete: $state"
         }
         runOnMainThread("temporary_rule_cleanup_main_queue_ack") { Unit }
-        val quiescentWork = awaitRuleCleanupWork(blocker, 15_000L)
-        check(completedWork.getValue("callbacks") == quiescentWork.getValue("callbacks")) {
-            "temporary rule lifecycle callback ownership changed after worker completion: " +
-                "$completedWork -> $quiescentWork"
-        }
+        awaitRuleCleanupWork(blocker, 15_000L)
         synchronized(lock) {
             updateTemporaryRuleStateLocked(state)
             ruleCleanupCompletionCount += 1L
             recordEventLocked(
                 "temporary_rule_cleanup_completed",
-                "token=$token count=$ruleCleanupCompletionCount " +
-                    "pendingLifecycleCallbacks=${quiescentWork.getValue("callbacks")}"
+                "token=$token count=$ruleCleanupCompletionCount"
             )
             recordEventLocked(
                 "temporary_rule_cleanup_scoped_quiescence",
-                "token=$token pendingLifecycleCallbacks=${quiescentWork.getValue("callbacks")}"
+                "token=$token"
             )
         }
     }
 
-    private fun awaitRuleCleanupWork(
-        blocker: AppRuleBlocker,
-        timeoutMs: Long
-    ): Map<String, Int> {
+    private fun awaitRuleCleanupWork(blocker: AppRuleBlocker, timeoutMs: Long) {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         var counts = appRuleWorkCounts(blocker)
         while (SystemClock.elapsedRealtime() < deadline) {
             counts = appRuleWorkCounts(blocker)
-            if (counts.filterKeys { it != "callbacks" }.values.all { it == 0 }) return counts
+            if (counts.values.all { it == 0 }) return
             Thread.sleep(10L)
         }
         error("AppRule removal refresh/worker work did not complete within ${timeoutMs}ms: $counts")
@@ -750,9 +742,7 @@ internal object Ticket19ObserverRegistry {
     }
 
     private fun appRuleWorkCounts(blocker: AppRuleBlocker): Map<String, Int> {
-        val counts = linkedMapOf(
-            "callbacks" to atomicIntField(blocker, "inFlightCallbacks")
-        )
+        val counts = linkedMapOf<String, Int>()
         val worker = readFieldOrNull(blocker, "decisionWorker")
         counts["workerQueued"] = worker?.let { atomicIntField(it, "queuedWorkCount") } ?: 0
         counts["workerInFlight"] = worker?.let { atomicIntField(it, "inFlightWorkCount") } ?: 0

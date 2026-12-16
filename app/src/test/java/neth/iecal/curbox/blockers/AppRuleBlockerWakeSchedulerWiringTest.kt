@@ -277,21 +277,6 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         assertEquals(0, ran.get())
     }
 
-    @Test
-    fun measuredDestroyDropsOwnerTasksThatHaveNotRunYet() {
-        val ownerQueue = QueueOwnerPost()
-        val blocker = AppRuleBlocker(ownerPost = ownerQueue).apply {
-            elapsedRealtimeMsProvider = { 10_000L }
-        }
-        val ran = AtomicInteger(0)
-        blocker.postToOwner("before destroy") { ran.incrementAndGet() }
-
-        blocker.onDestroyForMeasurement(totalDrainBudgetMs = 1_000L)
-        ownerQueue.runAll()
-
-        assertEquals(0, ran.get())
-    }
-
     /** Holds owner tasks until the test runs them, in post order, on the test thread. */
     private class QueueOwnerPost : OwnerPost {
         private val tasks = java.util.concurrent.LinkedBlockingQueue<Runnable>()
