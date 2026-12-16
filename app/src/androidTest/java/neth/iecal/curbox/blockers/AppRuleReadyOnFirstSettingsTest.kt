@@ -257,17 +257,18 @@ class AppRuleReadyOnFirstSettingsTest {
             awaitQuiescent(fixture.blocker)
 
             assertFalse(fixture.blocker.isReady)
-            assertEquals(
-                "the destroyed blocker accepted a visible check post",
-                0,
-                visibleCheckPosts.get()
-            )
             assertTrue("the destroyed blocker looked at the screen: ${fixture.kinds}", fixture.kinds.isEmpty())
             assertTrue(fixture.windows.shown.isEmpty())
             assertEquals(0, fixture.effects.homeCount.get())
             assertTrue(
                 "the destroyed blocker published a notification: ${fixture.publications}",
                 fixture.publications.isEmpty()
+            )
+            // Last, so an earlier failure shows what the accepted post did before this count does.
+            assertEquals(
+                "the destroyed blocker accepted a visible check post",
+                0,
+                visibleCheckPosts.get()
             )
         }
     }
