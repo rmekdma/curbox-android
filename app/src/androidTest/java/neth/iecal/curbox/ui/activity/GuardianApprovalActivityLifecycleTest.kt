@@ -1064,6 +1064,57 @@ class GuardianApprovalActivityLifecycleTest {
                     assertFalse("the stale ALLOWED result must not finish the reused screen", activity.isFinishing)
                     assertDenialReason(activity, "Current denial after reuse")
                 }
+
+                // The stale ALLOWED above is also rejected by the launch workflow, so it cannot show
+                // that the activity drops stale results. A stale REMAINING would visibly replace the
+                // current denial. Its matching counterpart is in
+                // skipUsesSharedConfirmationAndRetryDoesNotWriteAnotherSkip.
+                context.sendBroadcast(
+                    Intent(GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT)
+                        .setPackage(context.packageName)
+                        .putExtra(
+                            GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID,
+                            originalRequest.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)
+                        )
+                        .putExtra(
+                            GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID,
+                            originalRequest.getStringExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID)
+                        )
+                        .putExtra(
+                            GuardianApprovalActivity.EXTRA_OPERATION_ID,
+                            originalRequest.getStringExtra(GuardianApprovalActivity.EXTRA_OPERATION_ID)
+                        )
+                        .putExtra(
+                            GuardianApprovalActivity.EXTRA_CHECK_ID,
+                            originalRequest.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID)
+                        )
+                        .putExtra(
+                            GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS,
+                            GuardianApprovalActivity.CONFIRMATION_STATUS_REMAINING
+                        )
+                        .putExtra(
+                            GuardianApprovalActivity.EXTRA_CONFIRMATION_DENIALS,
+                            com.google.gson.Gson().toJson(
+                                listOf(
+                                    AppRuleGuardianDenial(
+                                        ruleId = "stale-rule",
+                                        ruleName = "Stale rule",
+                                        reason = "Stale denial from the old screen"
+                                    )
+                                )
+                            )
+                        )
+                )
+                awaitEarlierBroadcastsHandled(context)
+                scenario.onActivity { activity ->
+                    assertDenialReason(activity, "Current denial after reuse")
+                    assertEquals(1, activity.findViewById<RadioGroup>(R.id.approval_choices).childCount)
+                    assertFalse(
+                        "a stale REMAINING result must not replace the current denial",
+                        (activity.findViewById<RadioGroup>(R.id.approval_choices)
+                            .getChildAt(0) as RadioButton).text.contains("Stale denial")
+                    )
+                }
                 assertEquals(
                     "the committed approval remains after the current screen changes",
                     persistedBeforeReuse,
