@@ -358,6 +358,8 @@ class AppRuleBlocker(
     private var appliedSettings: Settings? = null
     private var notificationTickJob: kotlinx.coroutines.Job? = null
     private var liveNotificationJob: kotlinx.coroutines.Job? = null
+    /** Counts notification launches. The publish task on main drops a launch that is no longer the newest. */
+    private val liveNotificationLaunchSequence = AtomicLong(0L)
     private val guardianApprovalCoordinator = GuardianApprovalCoordinator()
     @Volatile private var guardianConfirmationTimeoutJob: Job? = null
     @Volatile private var guardianConfirmationDeadlineElapsedRealtimeMs = 0L
@@ -1779,6 +1781,7 @@ class AppRuleBlocker(
         val generation = runtime.generation
         val connectionGeneration = lifecycleGeneration.get()
         val notificationForeground = foregroundPackage ?: currentForegroundPackage
+        val launchId = liveNotificationLaunchSequence.incrementAndGet()
         liveNotificationJob?.cancel()
         liveNotificationJob = scope.launch(Dispatchers.IO) {
             try {
@@ -1789,8 +1792,9 @@ class AppRuleBlocker(
                 val now = wallClockMsProvider()
                 val calculator = ConfigurableUseDayCalculator(resetTime = runtime.resetTime)
                 val useDayId = calculator.idAt(now)
-                val evaluationEssentialPackages =
-                    readEssentialPackagesForEvaluation(connectionGeneration)
+                // IO only reads. Main stores the value in the publish task below.
+                val readEssentialPackages = readEssentialPackagesValue()
+                val evaluationEssentialPackages = readEssentialPackages ?: essentialPackages
 
                 val defaultTitle = service.getString(
                     R.string.blocking_service_notification_title,
@@ -1839,39 +1843,25 @@ class AppRuleBlocker(
                     }
                 )
 
-                val publicationCandidate = synchronized(runtimeLock) {
-                    if (isReadyForChecks(connectionGeneration) &&
-                        recheckGeneration.get() == generation &&
-                        model != lastPostedNotificationModel &&
-                        model != pendingNotificationPublication?.model
-                    ) {
-                        val candidate = PendingNotificationPublication(
-                            token = notificationPublicationSequence.incrementAndGet(),
-                            model = model
-                        )
-                        pendingNotificationPublication = candidate
-                        val permit = reserveExternalEffectLocked {
-                            isReadyForChecks(connectionGeneration) &&
-                                recheckGeneration.get() == generation &&
-                                pendingNotificationPublication == candidate
-                        }
-                        if (permit == null) {
-                            pendingNotificationPublication = null
-                            null
-                        } else {
-                            candidate to permit
-                        }
-                    } else {
-                        null
+                // Observers run here, before the post, because a test observer waits and must not
+                // hold the main looper. The latest posted model gate keeps an unchanged model from
+                // reaching them. The publish task decides again.
+                if (model != lastPostedNotificationModel) {
+                    notificationPostObserver?.let { postObserver ->
+                        runInterruptible { postObserver(model) }
                     }
+                    notificationUpdateObserver?.let { updateObserver ->
+                        runInterruptible { updateObserver(model) }
+                    }
+                    notificationBeforeFrameworkCallObserver?.invoke(model)
                 }
-                if (publicationCandidate != null) {
-                    publishLiveNotificationIfCurrent(
-                        candidate = publicationCandidate.first,
-                        publication = publicationCandidate.second,
+                postToOwner("live notification publish") {
+                    publishLiveNotificationOnOwner(
                         model = model,
+                        readEssentialPackages = readEssentialPackages,
                         connectionGeneration = connectionGeneration,
-                        generation = generation
+                        generation = generation,
+                        launchId = launchId
                     )
                 }
             } catch (error: CancellationException) {
@@ -1882,32 +1872,57 @@ class AppRuleBlocker(
         }
     }
 
-    private suspend fun publishLiveNotificationIfCurrent(
-        candidate: PendingNotificationPublication,
-        publication: ExternalEffectPermit,
+    /**
+     * Chooses the candidate, reserves the permit, calls the framework, and confirms, all in this
+     * one main task. A destroy cannot run between those steps, so no permit outlives it. The
+     * recheck generation and the newest launch are checked before the dedupe, so a stale job
+     * never registers a candidate or posts.
+     */
+    private fun publishLiveNotificationOnOwner(
         model: LiveRuleNotificationModel,
+        readEssentialPackages: Set<String>?,
         connectionGeneration: Long,
-        generation: Long
+        generation: Long,
+        launchId: Long
     ) {
+        checkOwner("publishLiveNotification")
+        if (readEssentialPackages != null) {
+            writeEssentialPackages(readEssentialPackages, connectionGeneration)
+        }
+        val reserved = synchronized(runtimeLock) {
+            if (isReadyForChecks(connectionGeneration) &&
+                recheckGeneration.get() == generation &&
+                liveNotificationLaunchSequence.get() == launchId &&
+                model != lastPostedNotificationModel &&
+                model != pendingNotificationPublication?.model
+            ) {
+                val candidate = PendingNotificationPublication(
+                    token = notificationPublicationSequence.incrementAndGet(),
+                    model = model
+                )
+                pendingNotificationPublication = candidate
+                val permit = reserveExternalEffectLocked {
+                    isReadyForChecks(connectionGeneration) &&
+                        recheckGeneration.get() == generation &&
+                        pendingNotificationPublication == candidate
+                }
+                if (permit == null) {
+                    pendingNotificationPublication = null
+                    null
+                } else {
+                    candidate to permit
+                }
+            } else {
+                null
+            }
+        } ?: return
+        val (candidate, permit) = reserved
         try {
-            if (!startExternalEffect(publication) {
+            if (!startExternalEffect(permit) {
                     isNotificationPublicationCurrentLocked(candidate, connectionGeneration, generation)
                 }
             ) return
-            notificationPostObserver?.let { postObserver ->
-                runInterruptible { postObserver(model) }
-            }
-            if (!isNotificationPublicationCurrent(candidate, connectionGeneration, generation)) {
-                return
-            }
-            notificationUpdateObserver?.let { updateObserver ->
-                runInterruptible { updateObserver(model) }
-            }
-            if (!isNotificationPublicationCurrent(candidate, connectionGeneration, generation)) {
-                return
-            }
-            notificationBeforeFrameworkCallObserver?.invoke(model)
-            if (!beginExternalEffectCall(publication) {
+            if (!beginExternalEffectCall(permit) {
                     isNotificationPublicationCurrentLocked(candidate, connectionGeneration, generation)
                 }
             ) return
@@ -1915,8 +1930,8 @@ class AppRuleBlocker(
             finalizeLiveNotificationSuccess(candidate, model, connectionGeneration, generation)
             notificationPublicationObserver?.invoke(model)
         } finally {
-            completeExternalEffectCall(publication)
-            finishExternalEffect(publication)
+            completeExternalEffectCall(permit)
+            finishExternalEffect(permit)
             cleanupPendingNotificationCandidate(candidate)
         }
     }
@@ -1929,16 +1944,6 @@ class AppRuleBlocker(
         return isReadyForChecks(connectionGeneration) &&
             recheckGeneration.get() == generation &&
             pendingNotificationPublication == candidate
-    }
-
-    private fun isNotificationPublicationCurrent(
-        candidate: PendingNotificationPublication,
-        connectionGeneration: Long,
-        generation: Long
-    ): Boolean {
-        return synchronized(runtimeLock) {
-            isNotificationPublicationCurrentLocked(candidate, connectionGeneration, generation)
-        }
     }
 
     private fun finalizeLiveNotificationSuccess(
@@ -3948,25 +3953,37 @@ class AppRuleBlocker(
         }
     }
 
-    private fun readEssentialPackagesForEvaluation(
-        expectedConnectionGeneration: Long? = null
-    ): Set<String> {
-        val reader = packageScopeReader ?: return essentialPackages
+    /** Reads the essential packages without touching state. Null means the read failed or has no reader. */
+    private fun readEssentialPackagesValue(): Set<String>? {
+        val reader = packageScopeReader ?: return null
         return try {
-            val packages = reader.readEssentialPackages()
-            synchronized(runtimeLock) {
-                if (expectedConnectionGeneration != null &&
-                    lifecycleGeneration.get() != expectedConnectionGeneration
-                ) return essentialPackages
-                essentialPackages = packages
-            }
-            packages
+            reader.readEssentialPackages()
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             logNonFatal(error)
-            essentialPackages
+            null
         }
+    }
+
+    /** Main thread only. False when the connection changed and nothing was stored. */
+    private fun writeEssentialPackages(packages: Set<String>, expectedConnectionGeneration: Long?): Boolean {
+        checkOwner("writeEssentialPackages")
+        return synchronized(runtimeLock) {
+            if (expectedConnectionGeneration != null &&
+                lifecycleGeneration.get() != expectedConnectionGeneration
+            ) return false
+            essentialPackages = packages
+            true
+        }
+    }
+
+    /** Main thread only: reads and stores in one step for callers that already run on main. */
+    private fun readEssentialPackagesForEvaluation(
+        expectedConnectionGeneration: Long? = null
+    ): Set<String> {
+        val packages = readEssentialPackagesValue() ?: return essentialPackages
+        return if (writeEssentialPackages(packages, expectedConnectionGeneration)) packages else essentialPackages
     }
 
     /**

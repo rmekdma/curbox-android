@@ -474,6 +474,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             check(!oldWorker.drainSnapshot().hasWork) { "old decision worker did not finish" }
             check(awaitAtomicZero(getField(blocker, "inFlightCallbacks") as AtomicInteger))
+            // The old notification job posts to main after it ends. Wait for that post.
+            awaitQuiescent(blocker)
 
             check(refreshHandoffs.isEmpty()) { "old refresh handed off a new revision" }
             check(postedCallbacks.get() == postCountBeforeDestroy) { "old work posted a new visible check" }
@@ -697,11 +699,13 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "notification did not reach its final framework-call barrier"
             }
 
+            val notificationJob = getField(blocker, "liveNotificationJob") as Job
             destroyOnMain(blocker)
+            // The observer waits on the IO job, so the post to main only arrives after destroy.
+            // The post is then stale, and it must not start the framework call.
             publicationRelease.countDown()
-            check(awaitAtomicZero(getField(blocker, "inFlightCallbacks") as AtomicInteger)) {
-                "notification did not drain after destroy"
-            }
+            check(awaitJobCompleted(notificationJob)) { "notification job did not finish after destroy" }
+            awaitQuiescent(blocker)
             check(publications.isEmpty()) {
                 "notification manager publication escaped destroy: $publications"
             }
@@ -745,10 +749,72 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(awaitNonEmpty(publications)) {
                 "identical notification model was not retried after cancellation"
             }
-            check(updateCount.get() == 2) {
-                "notification dedup state did not roll back for the identical retry"
+            awaitQuiescent(blocker)
+            check(publications.size == 1) {
+                "the identical model must be published exactly once after the cancellation: $publications"
             }
         } finally {
+            destroyOnMain(blocker)
+        }
+    }
+
+    @Test
+    fun staleNotificationLaunchCannotPublishWhileNewerLaunchIsPending() {
+        val repository = FaultRepository(FaultMode.HEALTHY)
+        val service = recordingService()
+        val calls = AtomicInteger(0)
+        val firstEntered = CountDownLatch(1)
+        val firstRelease = CountDownLatch(1)
+        val secondEntered = CountDownLatch(1)
+        val secondRelease = CountDownLatch(1)
+        val publications = CopyOnWriteArrayList<LiveRuleNotificationModel>()
+        val blocker = configureBlocker(
+            repository = repository,
+            service = service,
+            snapshot = snapshotWithGlobalDeny(),
+            observer = {}
+        ).apply {
+            // Direct waits that cancellation does not interrupt, so the older launch reaches its
+            // post to main after the newer launch exists.
+            notificationBeforeFrameworkCallObserver = { _ ->
+                when (calls.incrementAndGet()) {
+                    1 -> {
+                        firstEntered.countDown()
+                        firstRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    }
+                    2 -> {
+                        secondEntered.countDown()
+                        secondRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    }
+                }
+            }
+            notificationPublicationObserver = { publications += it }
+        }
+        try {
+            onMain { blocker.updateLiveNotification(TARGET_PACKAGE) }
+            check(firstEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                "the first launch did not reach its observer"
+            }
+            val olderJob = getField(blocker, "liveNotificationJob") as Job
+            onMain { blocker.updateLiveNotification(TARGET_PACKAGE) }
+            check(secondEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                "the newer launch did not reach its observer"
+            }
+
+            firstRelease.countDown()
+            check(awaitJobCompleted(olderJob)) { "the older launch did not finish" }
+            awaitQuiescent(blocker)
+            check(publications.isEmpty()) {
+                "an older launch published while a newer launch was pending: $publications"
+            }
+
+            secondRelease.countDown()
+            check(awaitNonEmpty(publications)) { "the newer launch did not publish" }
+            awaitQuiescent(blocker)
+            check(publications.size == 1) { "expected exactly one publication: $publications" }
+        } finally {
+            firstRelease.countDown()
+            secondRelease.countDown()
             destroyOnMain(blocker)
         }
     }
@@ -1397,6 +1463,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             onMain { visibleCallbacks.deliverPending() }
             check(visibleCallbacks.deliveredCount == 0) { "a removed visible callback was delivered" }
+            // The old notification job posts to main after it ends, so wait for that post.
+            awaitQuiescent(blocker)
             check(evaluations.isEmpty()) { "the old decision was published after destroy" }
             check(notifications.isEmpty()) { "old notification was published after destroy" }
             check(service.covers.isEmpty()) { "old warning was launched after destroy" }
