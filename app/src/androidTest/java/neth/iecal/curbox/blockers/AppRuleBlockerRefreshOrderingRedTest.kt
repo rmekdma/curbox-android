@@ -159,7 +159,6 @@ class AppRuleBlockerRefreshOrderingRedTest {
             val oldEvaluationRevision = AtomicReference<RuntimeRevision?>(null)
             val currentEvaluationOutcomes = AtomicInteger(0)
             val observerCalls = AtomicInteger(0)
-            val oldOutcomeReleased = AtomicBoolean(false)
             // This runs on the worker before the outcome is posted to main, so holding the
             // old evaluation here leaves main free for the publication below.
             blocker.decisionOutcomeSinkObserver = { outcome ->
@@ -168,7 +167,6 @@ class AppRuleBlockerRefreshOrderingRedTest {
                         oldEvaluationRevision.set(outcome.accepted.runtimeRevision)
                         oldEvaluationStarted.complete(Unit)
                         runBlocking { releaseOldEvaluation.await() }
-                        oldOutcomeReleased.set(true)
                     } else {
                         currentEvaluationOutcomes.incrementAndGet()
                     }
@@ -209,12 +207,15 @@ class AppRuleBlockerRefreshOrderingRedTest {
             timeline += "replacement visible reconciliation posted"
             releaseOldEvaluation.complete(Unit)
             timeline += "old visible evaluation released"
-            // The worker posts the old outcome right after it is released. Waiting for main to
-            // pass a marker after that post means a late delivery of it would already show in
-            // the calls. The remaining gap is narrow and can only miss a failure, never invent one.
+            // The worker handles one request at a time, so once it accepts the publication it has
+            // already posted the old outcome. After main passes a marker, a delivery of that
+            // outcome would show in the calls.
             assertTrue(
-                "the old evaluation was not released",
-                awaitCondition { oldOutcomeReleased.get() }
+                "the no-op runtime publication did not reach the serialized worker: " +
+                    "timeline=$timeline",
+                awaitCondition {
+                    acceptedRuntime(blocker).runtimeRevision == noOpRevision
+                }
             )
             onMain { }
             val callsAfterOldOutcome = observerCalls.get()
@@ -223,13 +224,6 @@ class AppRuleBlockerRefreshOrderingRedTest {
                     "calls=$callsAfterOldOutcome, current=${currentEvaluationOutcomes.get()}, " +
                     "timeline=$timeline",
                 callsAfterOldOutcome <= currentEvaluationOutcomes.get()
-            )
-            assertTrue(
-                "the no-op runtime publication did not reach the serialized worker: " +
-                    "timeline=$timeline",
-                awaitCondition {
-                    acceptedRuntime(blocker).runtimeRevision == noOpRevision
-                }
             )
             acceptReplacementEvaluation.set(true)
             postedChecks.runAll()
