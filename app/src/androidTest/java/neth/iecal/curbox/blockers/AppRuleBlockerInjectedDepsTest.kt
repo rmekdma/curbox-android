@@ -47,14 +47,14 @@ class AppRuleBlockerInjectedDepsTest {
         try {
             // Setup must keep serving captures from the injected source.
             val package_ = "com.example.injected.first"
-            blocker.setup(service)
+            onMain { blocker.setup(service) }
             awaitReady(blocker)
             val event = AccessibilityFrameworkTestObjects.createEvent(
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
             )
             try {
                 event.packageName = package_
-                blocker.doAppRuleCheck(event)
+                onMain { blocker.doAppRuleCheck(event) }
             } finally {
                 AccessibilityFrameworkTestObjects.releaseEvent(event)
             }
@@ -63,7 +63,7 @@ class AppRuleBlockerInjectedDepsTest {
                 triggers.any { it.eventPackage == package_ }
             )
         } finally {
-            blocker.onDestroy()
+            onMain { blocker.onDestroy() }
         }
     }
 }
