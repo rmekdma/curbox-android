@@ -465,6 +465,63 @@ class ForegroundEvidenceContractTest {
     }
 
     @Test
+    fun syntheticRecheckDoesNotExtendTheLastRealEventValidity() {
+        val targetPackage = "com.example.reader"
+        val module = ForegroundEvidenceModule()
+
+        fun emptyFacts(
+            signal: SignalFact,
+            capturedAtElapsedMs: Long
+        ) = ForegroundFacts(
+            capturedAtWallMs = capturedAtElapsedMs,
+            capturedAtElapsedMs = capturedAtElapsedMs,
+            signal = signal,
+            activeRoot = ActiveRootFact(readState = ForegroundReadState.EMPTY),
+            applicationWindows = ApplicationWindowsFact(readState = ForegroundReadState.EMPTY)
+        )
+
+        module.classify(
+            emptyFacts(
+                SignalFact(
+                    kind = ObservationKind.REAL_EVENT,
+                    eventPackage = targetPackage,
+                    eventWallMs = 1_000L,
+                    eventElapsedMs = 1_000L
+                ),
+                capturedAtElapsedMs = 1_000L
+            ),
+            ForegroundEvidencePolicySnapshot()
+        )
+        // Within 5s of the event: the pairing guard so the final assertion cannot pass vacuously.
+        val withinWindow = module.classify(
+            emptyFacts(SignalFact(kind = ObservationKind.SYNTHETIC_RECHECK), 4_000L),
+            ForegroundEvidencePolicySnapshot()
+        ).outcomes.single() as ForegroundEvidenceOutcome.Visible
+        assertEquals(EvidenceBasis.RECENT_REAL_EVENT, withinWindow.evidenceBasis)
+        assertEquals(DecisionPermission.EVALUATE, withinWindow.decisionPermission)
+
+        // 6s after the event but only 3s after the previous recheck.
+        val result = module.classify(
+            emptyFacts(SignalFact(kind = ObservationKind.SYNTHETIC_RECHECK), 7_000L),
+            ForegroundEvidencePolicySnapshot()
+        )
+
+        assertEquals(
+            listOf(
+                ForegroundEvidenceOutcome.Unknown(
+                    candidatePackage = targetPackage,
+                    evidenceBasis = EvidenceBasis.NO_RELIABLE_EVIDENCE,
+                    sessionEffect = SessionEvidenceEffect.PRESERVE,
+                    decisionPermission = DecisionPermission.EVALUATE_FAIL_CLOSED,
+                    evidenceValidity = EvidenceValidity.NotRenewed,
+                    followUp = FollowUpKind.RETRY_FOR_RELIABLE_EVIDENCE
+                )
+            ),
+            result.outcomes
+        )
+    }
+
+    @Test
     fun expiredEventWithFreshCompleteDifferentWindowEvaluatesOnlyKnownWindow() {
         val targetPackage = "com.example.reader"
         val otherPackage = "com.example.calendar"

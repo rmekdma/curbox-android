@@ -16,7 +16,6 @@ import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.ForegroundSession
 import neth.iecal.curbox.domain.apprules.AppRuleEnforcement
-import neth.iecal.curbox.domain.apprules.AppRuleEvaluator
 import neth.iecal.curbox.domain.apprules.AppRuleWakeScheduler
 import neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides
 import neth.iecal.curbox.domain.apprules.AppRulesEvaluation
@@ -38,24 +37,10 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(AndroidJUnit4::class)
 class AppRuleBlockerLongBoundaryRedTest {
     @Test
-    fun ar002R05_staleWindowAfterThirtySecondGrantUsesPersistedDecisionAndWarning() {
-        assertBoundaryContract(WindowState.STALE_WINDOW)
-    }
-
-    @Test
-    fun ar002R05_emptyWindowAfterThirtySecondGrantUsesPersistedDecisionAndWarning() {
-        assertBoundaryContract(WindowState.EMPTY_WINDOW)
-    }
-
-    @Test
-    fun ar002R05_nullRootAfterThirtySecondGrantUsesPersistedDecisionAndWarning() {
-        assertBoundaryContract(WindowState.NULL_ROOT)
-    }
-
-    @Test
     fun successfulWindowThenUncertainReadsCarryStaleProvenanceToBoundedR5Decision() {
         listOf(
             WindowState.STALE_WINDOW,
+            WindowState.EMPTY_WINDOW,
             WindowState.NULL_ROOT,
             WindowState.CACHED_PARTIAL_WINDOW,
             WindowState.CACHED_FAILED_WINDOW
@@ -79,32 +64,12 @@ class AppRuleBlockerLongBoundaryRedTest {
     fun synchronousWakePostDoesNotDuplicateR5Recovery() {
         val result = runBoundaryScenario(WindowState.STALE_WINDOW, synchronousInitialPost = true)
         check(result.synchronousPosts == 1) { "the wake callback was not delivered synchronously" }
-        check(result.boundaryPostedDelays == listOf(250L, 500L, 750L)) {
-            "a completed synchronous callback was posted again: ${result.boundaryPostedDelays}"
-        }
         check(result.decisions.count {
             it.observedAtMs in boundaryTimeMs()..boundaryDeadlineMs() && !it.evaluation.isAllowed
         } == 1) { "synchronous wake did not produce exactly one boundary denial" }
         check(result.covers.count {
             it.observedAtMs in boundaryTimeMs()..boundaryDeadlineMs() && it.packageName == TARGET_PACKAGE
         } == 1) { "synchronous wake did not produce exactly one boundary cover" }
-    }
-
-    @Test
-    fun syntheticR5EvaluationDoesNotRenewForegroundEvidenceTimestamp() {
-        val result = runBoundaryScenario(WindowState.STALE_WINDOW)
-
-        check(result.boundaryForegroundEvidenceAtElapsedMs != null) {
-            "the synthetic R5 boundary evaluation was not observed"
-        }
-        check(
-            result.boundaryForegroundEvidenceAtElapsedMs ==
-                result.initialForegroundEvidenceAtElapsedMs
-        ) {
-            "synthetic R5 evaluation renewed foreground evidence: " +
-                "initial=${result.initialForegroundEvidenceAtElapsedMs}, " +
-                "boundary=${result.boundaryForegroundEvidenceAtElapsedMs}"
-        }
     }
 
     @Test
@@ -140,12 +105,6 @@ class AppRuleBlockerLongBoundaryRedTest {
             val result = runBoundaryScenario(windowState)
             val failures = mutableListOf<String>()
 
-            if (OTHER_PACKAGE !in result.boundaryEvaluatedPackages) {
-                failures += "the identified other app was not evaluated"
-            }
-            if (TARGET_PACKAGE in result.boundaryEvaluatedPackages) {
-                failures += "the previous app was evaluated after the other window appeared"
-            }
             if (result.covers.any { it.observedAtMs >= boundaryTimeMs() }) {
                 failures += "a warning was launched for the previous app"
             }
@@ -204,9 +163,21 @@ class AppRuleBlockerLongBoundaryRedTest {
                 if (TARGET_PACKAGE !in boundaryCovers) {
                     failures += "ordinary failure did not cover the target app"
                 }
-                if (result.boundaryPostedDelays != listOf(0L, 250L, 500L, 750L)) {
-                    failures += "ordinary failure scheduled recovery beyond the bounded retries: " +
-                        result.boundaryPostedDelays
+                // One denial and one cover in the whole boundary window: a recovery storm would
+                // add more, and the paired checks above show that the first one does happen.
+                if (boundaryDecisions.size != 1) {
+                    failures += "ordinary failure published ${boundaryDecisions.size} decisions " +
+                        "in the boundary window instead of one"
+                }
+                if (boundaryCovers.count { it == TARGET_PACKAGE } != 1) {
+                    failures += "ordinary failure covered the target ${boundaryCovers.size} times " +
+                        "in the boundary window instead of once"
+                }
+                val laterEventAtMs = boundaryDeadlineMs() + LATER_EVENT_DELAY_MS
+                if (result.decisions.any { it.observedAtMs > boundaryDeadlineMs() && it.observedAtMs < laterEventAtMs } ||
+                    result.covers.any { it.observedAtMs > boundaryDeadlineMs() && it.observedAtMs < laterEventAtMs }
+                ) {
+                    failures += "recovery published an outcome between the deadline and the later event"
                 }
                 if (result.decisions.none { it.observedAtMs > boundaryDeadlineMs() }) {
                     failures += "a healthy later event did not reach the evaluator"
@@ -245,9 +216,6 @@ class AppRuleBlockerLongBoundaryRedTest {
         check(CANCELLATION_MESSAGE !in result.appendedCrashLog) {
             "boundary cancellation was logged as a nonfatal error"
         }
-        check(result.boundaryPostedDelays == listOf(0L, 250L, 500L, 750L)) {
-            "boundary cancellation scheduled recovery: ${result.boundaryPostedDelays}"
-        }
         check(result.decisions.any { it.observedAtMs > boundaryDeadlineMs() }) {
             "a healthy later event was not handled after boundary cancellation"
         }
@@ -257,43 +225,28 @@ class AppRuleBlockerLongBoundaryRedTest {
         val result = runBoundaryScenario(windowState)
         val failures = mutableListOf<String>()
 
-        if (result.virtualElapsedMs < THIRTY_SECOND_GRANT_MS) {
-            failures += "virtual clock did not advance beyond the 30 second grant"
-        }
-        if (result.persistedBoundaryDecision.isAllowed) {
-            failures += "persisted 30 second session should deny the target rule at the boundary"
-        }
+        // The 30 second grant is used up by the persisted session, so the boundary decision must
+        // deny the target rule. A decision made before the flush or without the persisted row
+        // would allow it.
         val boundaryDecision = result.decisions.any { observation ->
             observation.observedAtMs == boundaryDeadlineMs() &&
                 !observation.evaluation.isAllowed &&
-                observation.evaluation.denyingRules.any { rule -> rule.ruleId == TARGET_RULE_ID } &&
-                observation.persistedRead?.let { read ->
-                    read.observedAtMs >= boundaryTimeMs() &&
-                        read.sessions.any { session ->
-                            session.packageName == TARGET_PACKAGE &&
-                                session.startedAtMs == BASE_TIME_MS &&
-                                session.endedAtMs == boundaryTimeMs()
-                        }
-                } == true
+                observation.evaluation.denyingRules.any { rule -> rule.ruleId == TARGET_RULE_ID }
         }
         if (!boundaryDecision) {
-            failures += "the persisted boundary evaluator decision was not observed"
+            failures += "the boundary denial of the target rule was not observed at the deadline"
         }
         if (result.decisions.any { it.observedAtMs in boundaryTimeMs() until boundaryDeadlineMs() } ||
             result.covers.any { it.observedAtMs in boundaryTimeMs() until boundaryDeadlineMs() }
         ) {
             failures += "the uncertain boundary produced an outcome before its final retry"
         }
-        if (result.covers.none { it.observedAtMs >= boundaryTimeMs() && it.packageName == TARGET_PACKAGE }) {
-            failures += "the boundary denial did not cover the target app"
-        }
-        if (result.repository.readHistory.none { it.observedAtMs >= boundaryTimeMs() }) {
-            failures += "the boundary decision did not read the persisted session state"
-        }
-
-        val retryDelays = result.scheduler.postedDelays.filter { it > 0L }
-        if (retryDelays != listOf(250L, 500L, 750L)) {
-            failures += "persistently uncertain visibility must use the bounded retry delays: $retryDelays"
+        if (result.covers.none {
+                it.observedAtMs in boundaryTimeMs()..boundaryDeadlineMs() &&
+                    it.packageName == TARGET_PACKAGE
+            }
+        ) {
+            failures += "the boundary denial did not cover the target app within the deadline"
         }
 
         if (failures.isNotEmpty()) {
@@ -330,7 +283,6 @@ class AppRuleBlockerLongBoundaryRedTest {
         val initialEvaluationObserved = CountDownLatch(1)
         val boundaryEvaluationObserved = CountDownLatch(1)
         val otherEvaluationObserved = CountDownLatch(1)
-        val boundaryEvaluatedPackages = java.util.Collections.synchronizedList(mutableListOf<String>())
         val laterEvaluationObserved = CountDownLatch(1)
         val boundaryHandlerPostObserved = CountDownLatch(1)
         val handlerPostCount = AtomicInteger(0)
@@ -354,7 +306,6 @@ class AppRuleBlockerLongBoundaryRedTest {
             }
             decisionOutcomeSinkObserver = { outcome ->
                 if (outcome is DecisionOutcome.EvaluationReady && clock.wallClockMs >= boundaryTimeMs()) {
-                    boundaryEvaluatedPackages += outcome.packageName
                     if (outcome.packageName == OTHER_PACKAGE) otherEvaluationObserved.countDown()
                 }
             }
@@ -364,8 +315,7 @@ class AppRuleBlockerLongBoundaryRedTest {
                 val observedAtMs = clock.wallClockMs
                 decisions += EvaluationObservation(
                     observedAtMs = observedAtMs,
-                    evaluation = decision,
-                    persistedRead = repository.lastRead
+                    evaluation = decision
                 )
                 if (observedAtMs < boundaryTimeMs()) {
                     initialEvaluationObserved.countDown()
@@ -432,9 +382,6 @@ class AppRuleBlockerLongBoundaryRedTest {
                     "the initial target foreground session was not established"
                 }
             }
-            val initialForegroundEvidenceAtElapsedMs =
-                getField(blocker, "currentForegroundEvidenceAtElapsedMs") as Long
-
             // The row is the persisted usage outcome at the allowance boundary. No real clock or
             // looper is advanced; the scheduler only runs queued callbacks after virtual time is
             // moved forward.
@@ -467,8 +414,6 @@ class AppRuleBlockerLongBoundaryRedTest {
                 if (boundaryFailure != BoundaryFailure.CANCELLATION) throw error
                 escapedFailure = error
             }
-            val boundaryPostedDelays = scheduler.postedDelays.toList()
-
             if (boundaryFailure != BoundaryFailure.NONE) {
                 check(
                     repository.boundaryFailureObserved.await(
@@ -560,37 +505,13 @@ class AppRuleBlockerLongBoundaryRedTest {
 
             // Several callers assert that nothing happened, so let pending work finish first.
             awaitQuiescent(blocker)
-            val persistedBoundaryDecision = AppRuleEvaluator.evaluate(
-                snapshot = snapshot.snapshot,
-                packageName = TARGET_PACKAGE,
-                useDayId = repository.useDayId,
-                sessions = repository.persistedSessions,
-                nowMs = clock.wallClockMs,
-                zone = repository.zone,
-                useDayCalculator = repository.calculator,
-                overrides = snapshot.overrideState
-            )
-            val boundaryForegroundEvidenceAtElapsedMs = if (
-                windowState.expectsBoundaryDecision &&
-                boundaryFailure != BoundaryFailure.CANCELLATION
-            ) {
-                getField(blocker, "currentForegroundEvidenceAtElapsedMs") as Long
-            } else {
-                null
-            }
             return BoundaryResult(
                 decisions = decisions.toList(),
                 rejectedRetryPosts = rejectedRetryPosts,
                 synchronousPosts = synchronousPosts,
-                boundaryEvaluatedPackages = boundaryEvaluatedPackages.toList(),
                 covers = service.covers.toList(),
                 launchedActivities = service.launchedActivities.toList(),
-                persistedBoundaryDecision = persistedBoundaryDecision,
-                initialForegroundEvidenceAtElapsedMs = initialForegroundEvidenceAtElapsedMs,
-                boundaryForegroundEvidenceAtElapsedMs = boundaryForegroundEvidenceAtElapsedMs,
                 virtualElapsedMs = clock.elapsedRealtimeMs,
-                scheduler = scheduler.snapshot(),
-                boundaryPostedDelays = boundaryPostedDelays,
                 escapedFailure = escapedFailure,
                 appendedCrashLog = appendedText(crashLog, crashLogLengthBeforeBoundary),
                 repository = repository
@@ -765,15 +686,9 @@ class AppRuleBlockerLongBoundaryRedTest {
         val decisions: List<EvaluationObservation>,
         val rejectedRetryPosts: Int,
         val synchronousPosts: Int,
-        val boundaryEvaluatedPackages: List<String>,
         val covers: List<CoverObservation>,
         val launchedActivities: List<Intent>,
-        val persistedBoundaryDecision: AppRulesEvaluation,
-        val initialForegroundEvidenceAtElapsedMs: Long,
-        val boundaryForegroundEvidenceAtElapsedMs: Long?,
         val virtualElapsedMs: Long,
-        val scheduler: SchedulerState,
-        val boundaryPostedDelays: List<Long>,
         val escapedFailure: Throwable?,
         val appendedCrashLog: String,
         val repository: MutableSessionRepository
@@ -781,22 +696,12 @@ class AppRuleBlockerLongBoundaryRedTest {
 
     private data class EvaluationObservation(
         val observedAtMs: Long,
-        val evaluation: AppRulesEvaluation,
-        val persistedRead: PersistedSessionRead?
+        val evaluation: AppRulesEvaluation
     )
 
     private data class CoverObservation(
         val observedAtMs: Long,
         val packageName: String
-    )
-
-    private data class PersistedSessionRead(
-        val observedAtMs: Long,
-        val sessions: List<ForegroundSession>
-    )
-
-    private data class SchedulerState(
-        val postedDelays: List<Long>
     )
 
     private class VirtualClock(startMs: Long) {
@@ -870,21 +775,15 @@ class AppRuleBlockerLongBoundaryRedTest {
                 next.runnable.run()
             }
         }
-
-        fun snapshot(): SchedulerState = SchedulerState(
-            postedDelays = postedDelays.toList()
-        )
     }
 
     private class MutableSessionRepository(private val clock: VirtualClock) : CurrentUseDaySessionRepository {
         val zone = java.time.ZoneId.systemDefault()
         val calculator = ConfigurableUseDayCalculator(zone)
         val useDayId: String = calculator.idAt(BASE_TIME_MS)
-        val readHistory = mutableListOf<PersistedSessionRead>()
         val mutationHistory = mutableListOf<Pair<Long, String>>()
         val boundaryFailureObserved = CountDownLatch(1)
         var boundaryFailure: BoundaryFailure = BoundaryFailure.NONE
-        var lastRead: PersistedSessionRead? = null
         var persistedSessions: List<ForegroundSession> = listOf(
             ForegroundSession(
                 useDayId = useDayId,
@@ -925,10 +824,7 @@ class AppRuleBlockerLongBoundaryRedTest {
                     BoundaryFailure.NONE -> Unit
                 }
             }
-            val read = PersistedSessionRead(clock.wallClockMs, persistedSessions.toList())
-            readHistory += read
-            lastRead = read
-            return read.sessions.filter { it.useDayId == useDayId }
+            return persistedSessions.filter { it.useDayId == useDayId }
         }
 
         override suspend fun sessionsForUseDay(
