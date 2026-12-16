@@ -1119,12 +1119,11 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
         val fixture = createConfirmationHostFixture(includeRemainingRule = false)
         val checkA = fixture.checkId
         val checkB = "guardian-host-recovery-${java.util.UUID.randomUUID()}"
-        val timeoutAReachedBeforeLock = CountDownLatch(1)
-        // A's timeout waits here, before it asks for the runtime lock. The test never holds a
-        // production lock itself, because the calls below need the main looper and main takes
-        // that lock while it publishes worker outcomes.
+        val timeoutAReachedBeforePost = CountDownLatch(1)
+        // A's timeout waits here on IO, before it posts to main. The test never holds main or a
+        // production lock itself, because the calls below need the main looper.
         val releaseTimeoutA = CountDownLatch(1)
-        val timeoutBReachedBeforeLock = CountDownLatch(1)
+        val timeoutBReachedBeforePost = CountDownLatch(1)
         val handledByCheck = ConcurrentHashMap<String, CountDownLatch>()
         val bOutcomeAtSink = CountDownLatch(1)
         val releaseBOutcomeAtSink = CountDownLatch(1)
@@ -1133,10 +1132,10 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
         val timeoutObserver: (GuardianApprovalCoordinator.CheckIdentity) -> Unit = { identity ->
             when (identity.checkId) {
                 checkA -> {
-                    timeoutAReachedBeforeLock.countDown()
+                    timeoutAReachedBeforePost.countDown()
                     releaseTimeoutA.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 }
-                checkB -> timeoutBReachedBeforeLock.countDown()
+                checkB -> timeoutBReachedBeforePost.countDown()
             }
         }
         val outcomeHandledObserver: (GuardianApprovalCoordinator.CheckIdentity) -> Unit = { identity ->
@@ -1194,8 +1193,8 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 assertTrue("A must remain gated before its timeout", outcomeA.evaluation?.isAllowed == true)
 
                 assertTrue(
-                    "A's production delay did not reach the pre-lock boundary",
-                    timeoutAReachedBeforeLock.await(30_000L, TimeUnit.MILLISECONDS)
+                    "A's production delay did not reach the pre-post boundary",
+                    timeoutAReachedBeforePost.await(30_000L, TimeUnit.MILLISECONDS)
                 )
                 fixture.receiveCheckSynchronously(
                     action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
@@ -1240,8 +1239,8 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 assertTimeoutIdentity(fixture, timeoutResult, checkB)
                 assertArrivedAfterFullTimeout(timeoutResult, recoveryRequestedAtMs)
                 assertTrue(
-                    "B's timeout delay did not reach its pre-lock signal",
-                    timeoutBReachedBeforeLock.await(5_000L, TimeUnit.MILLISECONDS)
+                    "B's timeout delay did not reach its pre-post signal",
+                    timeoutBReachedBeforePost.await(5_000L, TimeUnit.MILLISECONDS)
                 )
                 fixture.releaseOutcomeGate(gateBId)
                 assertTrue(
@@ -1267,13 +1266,10 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
     }
 
     @Test
-    fun timedOutASendMayArriveAfterRetryBWithoutChangingItsDeadline() {
+    fun timedOutAIsDeliveredBeforeRetryBWhichKeepsItsOwnDeadline() {
         val fixture = createConfirmationHostFixture(includeRemainingRule = false)
         val checkA = fixture.checkId
         val checkB = "guardian-host-retry-after-timeout-${java.util.UUID.randomUUID()}"
-        val timeoutSendEntered = CountDownLatch(1)
-        val releaseTimeoutSend = CountDownLatch(1)
-        val timeoutASendCompleted = CountDownLatch(1)
         val bOutcomeAtSink = CountDownLatch(1)
         val releaseBOutcomeAtSink = CountDownLatch(1)
         val bOutcomeSinkTimedOut = AtomicBoolean(false)
@@ -1301,25 +1297,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
         val gateBReached = fixture.service.expectBroadcast {
             it.action == AppRuleBlocker.INTENT_ACTION_TEST_GUARDIAN_EVALUATION_GATE_REACHED &&
                 it.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID) == checkB
-        }
-        fixture.service.sendBroadcastObserver = { intent ->
-            if (intent.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT &&
-                intent.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == checkA &&
-                intent.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
-                GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT
-            ) {
-                timeoutSendEntered.countDown()
-                releaseTimeoutSend.await(30_000L, TimeUnit.MILLISECONDS)
-            }
-        }
-        fixture.service.sendBroadcastCompletionObserver = { intent ->
-            if (intent.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT &&
-                intent.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == checkA &&
-                intent.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
-                GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT
-            ) {
-                timeoutASendCompleted.countDown()
-            }
         }
         fixture.use {
             try {
@@ -1354,13 +1331,11 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 assertEquals(checkA, reachedA.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID))
                 assertTrue(fixture.awaitWorkerOutcome(checkA).evaluation?.isAllowed == true)
 
-                assertTrue(
-                    "A's timeout did not reach the recording service outside the lock",
-                    timeoutSendEntered.await(30_000L, TimeUnit.MILLISECONDS)
-                )
+                // The timeout transition and its send run as one main task, so the send can not be
+                // held open here while B is accepted. A's timeout is delivered first.
                 assertTimeoutIdentity(
                     fixture,
-                    timeoutAResult.awaitBroadcast("A timeout send entered"),
+                    timeoutAResult.awaitBroadcast("A timeout", timeoutMs = 25_000L),
                     checkA
                 )
 
@@ -1397,11 +1372,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 assertTrue(reachedB.getBooleanExtra("guardian_test_gate_accepted", false))
                 assertEquals(checkB, reachedB.getStringExtra(AppRuleBlocker.EXTRA_TEST_CHECK_ID))
 
-                releaseTimeoutSend.countDown()
-                assertTrue(
-                    "A's delayed timeout send did not complete after B became current",
-                    timeoutASendCompleted.await(GUARDIAN_WORKER_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                )
                 val lateTimeoutA = fixture.confirmationResults().single {
                     it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == checkA &&
                         it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
@@ -1433,15 +1403,9 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                             it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) }
                 )
             } finally {
-                releaseTimeoutSend.countDown()
                 releaseBOutcomeAtSink.countDown()
-                try {
-                    fixture.blocker.decisionOutcomeSinkObserver = originalOutcomeSinkObserver
-                    setField(fixture.blocker, "guardianOutcomeHandlerFinishedObserverForTest", null)
-                } finally {
-                    fixture.service.sendBroadcastObserver = null
-                    fixture.service.sendBroadcastCompletionObserver = null
-                }
+                fixture.blocker.decisionOutcomeSinkObserver = originalOutcomeSinkObserver
+                setField(fixture.blocker, "guardianOutcomeHandlerFinishedObserverForTest", null)
             }
         }
     }
