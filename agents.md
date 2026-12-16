@@ -107,6 +107,7 @@ Use debug builds for development. Build release APKs only when the user explicit
 ```
 
 - Build full after changing shared source, source sets, manifests, BuildConfig gates, or optional feature wiring.
+- The JVM suite has no Robolectric. Behavior that goes through a main `Handler`, a system service, or the accessibility service needs an instrumented test on a device.
 - `testFullDebugUnitTest` includes `CryptoBoxTest` and UI hider `ScriptLanguageTest`.
 - Use the install task only when an emulator or device is available (installs, grants accessibility through adb, and launches Debug Curbox).
 - Lint does not abort builds; inspect relevant warnings rather than treating a successful build as proof that lint is clean.
@@ -124,6 +125,7 @@ $env:JAVA_HOME = 'C:\Users\DELL\.jdks\jbr-21.0.11'
 - Run commands directly in the shell. Do not wrap commands in `powershell -Command "<command>"`.
 - If a path contains whitespace, quote the path and invoke it with `&` (e.g. `& "$env:JAVA_HOME\bin\java.exe" -version`).
 - On Windows PowerShell, execute Gradle tasks using `.\gradlew.bat <task>`.
+- Build output paths exceed the Windows limit. Remove a worktree with `git -c core.longpaths=true worktree remove <path>`.
 
 ## Context-specific guides
 
@@ -139,6 +141,8 @@ Consult these targeted guides when working in corresponding areas:
 | Understanding system design choices, trade-offs, or historical rationale | [`docs/adr/`](docs/adr/) |
 | Working on multi-device sync, encryption, Supabase REST, Firebase/FCM, or cleanup | [`docs/sync.md`](docs/sync.md) |
 | Building release APKs, verifying signatures, or publishing artifacts to GitHub | [`docs/release.md`](docs/release.md) |
+| Changing app rule setup, the settings collector, refresh triggers, or the guardian gate | [`formal-app-rule-ready` skill](.claude/skills/formal-app-rule-ready/SKILL.md) (TLA+ checks) |
+| Continuing earlier work, when the untracked `.scratch/` exists in the main checkout | `.scratch/AGENTS.md` |
 | Running or authoring ADB-based device automation and Pester tests | [`device-tests/AGENTS.md`](device-tests/AGENTS.md) |
 | Integrating with or modifying the exported AIDL service | [`docs/CURBOX_API.md`](docs/CURBOX_API.md) |
 | Contributor workflows, translations, and repository conventions | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
