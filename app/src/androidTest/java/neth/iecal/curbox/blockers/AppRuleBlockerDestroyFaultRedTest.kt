@@ -1169,7 +1169,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         )
     }
 
-    /** Broadcasts the held completion post sent when it ran on main, after earlier posts ran. */
+    /** Broadcasts the held completion post sent when it ran on main, with every other post settled. */
     private fun heldUsageResetCompletion(destroyBeforeRun: Boolean): List<Intent> {
         val repository = DestroyRaceRepository()
         val service = recordingService()
@@ -1199,8 +1199,8 @@ class AppRuleBlockerDestroyFaultRedTest {
                 "usage reset was not accepted by the serialized worker"
             }
             val held = ownerPost.awaitHeld()
-            // The posts the worker made before the held one are queued ahead of this marker.
-            onMain { }
+            // Settle every other post first, so that only the held one is left to run.
+            awaitQuiescent(blocker)
             val sentBefore = service.sentBroadcasts.size
             if (destroyBeforeRun) destroyOnMain(blocker)
             onMain { held.run() }
@@ -1225,7 +1225,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         assertTrue("the held recheck plan registered no wake", registered > 0)
     }
 
-    /** Wake registrations made by the held recheck plan post, after earlier posts ran. */
+    /** Registrations of the target's wake made by the held recheck plan post, with every other post settled. */
     private fun heldRecheckPlanRegistrations(destroyBeforeRun: Boolean): Int {
         val repository = DestroyRaceRepository()
         val service = recordingService()
@@ -1256,7 +1256,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             val delegate = FakeWakeScheduler()
             wakeScheduler = object : AppRuleWakeScheduler by delegate {
                 override fun schedule(key: String, dueAtWallClockMs: Long, token: Long) {
-                    registrations.incrementAndGet()
+                    if (key == TARGET_PACKAGE) registrations.incrementAndGet()
                     delegate.schedule(key, dueAtWallClockMs, token)
                 }
             }
@@ -1275,8 +1275,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             repository.releaseNotificationRead()
             repository.releaseDecisionRead()
             val held = ownerPost.awaitHeld()
-            // The posts the worker made before the held one are queued ahead of this marker.
-            onMain { }
+            // Settle every other post first, so that only the held one is left to run.
+            awaitQuiescent(blocker)
             val registeredBefore = registrations.get()
             if (destroyBeforeRun) destroyOnMain(blocker)
             onMain { held.run() }
@@ -2162,15 +2162,6 @@ class AppRuleBlockerDestroyFaultRedTest {
             Thread.yield()
         }
         return getField(target, name) != null
-    }
-
-    private fun awaitAtomicZero(counter: AtomicInteger): Boolean {
-        val deadlineMs = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-        while (android.os.SystemClock.elapsedRealtime() < deadlineMs) {
-            if (counter.get() == 0) return true
-            Thread.yield()
-        }
-        return counter.get() == 0
     }
 
     private fun awaitJobCompleted(job: kotlinx.coroutines.Job?): Boolean {
