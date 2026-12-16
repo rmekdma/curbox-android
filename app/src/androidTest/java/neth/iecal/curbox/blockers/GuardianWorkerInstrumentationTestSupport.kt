@@ -1,7 +1,10 @@
 package neth.iecal.curbox.blockers
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Handler
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.first
@@ -18,6 +21,7 @@ import neth.iecal.curbox.data.models.GuardianApprovalGrantOrigin
 import neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.AppRuleReceiverLifecycle
 import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
 import neth.iecal.curbox.domain.apprules.BlockOverlayWindows
@@ -86,6 +90,7 @@ internal fun createConfirmationHostFixture(
     fixtureGrantMillis: Long = 60L * 60_000L,
     wrapSettingsInput: ((AppRuleSettingsInput) -> AppRuleSettingsInput)? = null,
     ownerPost: OwnerPost = MainHandlerOwnerPost(),
+    packageScopeReader: AppRulePackageScopeReader? = null,
     beforeBlockerSetup: ((AppRuleBlocker) -> Unit)? = null
 ): ConfirmationHostFixture {
     val context = InstrumentationContext.context
@@ -206,7 +211,8 @@ internal fun createConfirmationHostFixture(
                 val deps = DefaultAppRuleDepsFactory.create(host, depsContext)
                 deps.copy(
                     foregroundObservationSource = observation.source,
-                    settingsInput = wrapSettingsInput?.invoke(deps.settingsInput) ?: deps.settingsInput
+                    settingsInput = wrapSettingsInput?.invoke(deps.settingsInput) ?: deps.settingsInput,
+                    packageScopeReader = packageScopeReader ?: deps.packageScopeReader
                 )
             },
             ownerPost = ownerPost
@@ -416,8 +422,61 @@ internal class RecordingService : BaseBlockingService() {
     @Volatile var failNextConfirmationStatus: String? = null
     private val broadcastExpectations = CopyOnWriteArrayList<BroadcastExpectation>()
 
+    /**
+     * Every receiver registered through this service with its filter. The system's package
+     * broadcasts are protected, so a test cannot send them. It calls the receiver found here.
+     */
+    val registeredReceivers = CopyOnWriteArrayList<Pair<BroadcastReceiver, IntentFilter>>()
+
     fun attach(context: Context) {
         attachBaseContext(context)
+    }
+
+    // ContextCompat reaches one of these by API level, so all of them record.
+    private fun recordRegistration(receiver: BroadcastReceiver?, filter: IntentFilter?) {
+        if (receiver != null && filter != null) registeredReceivers += receiver to filter
+    }
+
+    override fun registerReceiver(receiver: BroadcastReceiver?, filter: IntentFilter?): Intent? {
+        recordRegistration(receiver, filter)
+        return super.registerReceiver(receiver, filter)
+    }
+
+    override fun registerReceiver(receiver: BroadcastReceiver?, filter: IntentFilter?, flags: Int): Intent? {
+        recordRegistration(receiver, filter)
+        return super.registerReceiver(receiver, filter, flags)
+    }
+
+    override fun registerReceiver(
+        receiver: BroadcastReceiver?,
+        filter: IntentFilter?,
+        broadcastPermission: String?,
+        scheduler: Handler?
+    ): Intent? {
+        recordRegistration(receiver, filter)
+        return super.registerReceiver(receiver, filter, broadcastPermission, scheduler)
+    }
+
+    override fun registerReceiver(
+        receiver: BroadcastReceiver?,
+        filter: IntentFilter?,
+        broadcastPermission: String?,
+        scheduler: Handler?,
+        flags: Int
+    ): Intent? {
+        recordRegistration(receiver, filter)
+        return super.registerReceiver(receiver, filter, broadcastPermission, scheduler, flags)
+    }
+
+    /**
+     * Calls the package receiver the blocker registered, on main, as the system does when an
+     * app is installed. Fails when none was registered, so a test never passes without it.
+     */
+    fun deliverPackageAdded() {
+        val receiver = checkNotNull(
+            registeredReceivers.firstOrNull { (_, filter) -> filter.hasAction(Intent.ACTION_PACKAGE_ADDED) }
+        ) { "no receiver for ACTION_PACKAGE_ADDED was registered: ${registeredReceivers.map { it.second.actionsIterator().asSequence().toList() }}" }.first
+        onMain { receiver.onReceive(baseContext, Intent(Intent.ACTION_PACKAGE_ADDED)) }
     }
 
     override fun startActivity(intent: Intent) {

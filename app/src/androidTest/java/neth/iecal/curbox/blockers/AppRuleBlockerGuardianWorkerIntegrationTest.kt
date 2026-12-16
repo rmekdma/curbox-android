@@ -11,6 +11,8 @@ import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleTimeRange
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.Constants
+import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.GuardianApprovalCoordinator
 import neth.iecal.curbox.domain.apprules.GuardianApprovalEvaluationStatus
@@ -33,6 +35,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -269,6 +272,46 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
 
             assertFalse("a store read the blocker did not apply must not open the app", allowed.isSatisfied)
             assertFalse("the check never matched, so it has no denial rows", remaining.isSatisfied)
+        }
+    }
+
+    @Test
+    fun aGuardianRefreshPublishesOnlyAfterAnEarlierPackageReadHasWritten() {
+        // A package change reads the app list and writes it on main, and publishes nothing. The
+        // check's trigger is what hands the worker that list, so its publication must come after
+        // the write of a read that started first. Here that read is held while the check starts.
+        val read = BlockedPackageReads(setOf(GUARDIAN_WORKER_TARGET_PACKAGE))
+        val events = CopyOnWriteArrayList<String>()
+        read.afterRelease = { events += "package read returned" }
+        val context = InstrumentationContext.context
+        val fixture = createConfirmationHostFixture(
+            includeRemainingRule = false,
+            packageScopeReader = AppRulePackageScopeReader(
+                launchableReader = read.reader,
+                essentialReader = { setOf(context.packageName, Constants.SYSTEM_UI_PACKAGE_NAME) }
+            )
+        )
+        fixture.use {
+            awaitQuiescent(fixture.blocker)
+            fixture.blocker.runtimePublicationBeforeWorkerHandoff = { events += "publication" }
+
+            try {
+                read.blockNext()
+                fixture.service.deliverPackageAdded()
+                read.awaitBlocked()
+                fixture.openScreenAndSubmitCheck()
+                Thread.sleep(300L) // a trigger that overtakes publishes within this time
+            } finally {
+                read.release()
+            }
+            awaitCount("publications", 1) { events.count { it == "publication" } }
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(
+                "the check's publication came before the package read it must follow",
+                listOf("package read returned", "publication"),
+                events.take(2)
+            )
         }
     }
 
