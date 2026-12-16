@@ -493,35 +493,35 @@ class AppRuleBlockerDestroyFaultRedTest {
     }
 
     /**
-     * A provider read released after destroy leaves the user no cover and no live notification. A
-     * recorded foreground package would be internal state, so the outcome is read from the
-     * recording service and the notification publication seam. The destroy-free run below is the
-     * pair: the same read covers the target when the blocker is still alive.
+     * A provider read released after destroy leaves the user no cover. A recorded foreground
+     * package would be internal state, so the outcome is read from the recording service. The
+     * destroy-free run below is the pair: the same read covers the target when the blocker is
+     * still alive. This path posts no live notification, so that property belongs to
+     * notificationFinalFrameworkCallCannotStartAfterDestroy.
      */
     @Test
-    fun providerReadReleasedAfterDestroyLeavesNoCoverOrNotification() {
-        val outcome = providerReadReleaseOutcome(destroyBeforeRelease = true)
-        check(outcome.covers.isEmpty()) { "provider read covered an app after destroy: ${outcome.covers}" }
-        check(outcome.publishedNotifications == 0) {
-            "provider read published a notification after destroy: ${outcome.publishedNotifications}"
-        }
+    fun providerReadReleasedAfterDestroyLeavesNoCover() {
+        val covers = providerReadReleaseCovers(destroyBeforeRelease = true)
+        check(covers.isEmpty()) { "provider read covered an app after destroy: $covers" }
     }
 
     @Test
     fun providerReadReleasedWithoutDestroyCoversTarget() {
-        val outcome = providerReadReleaseOutcome(destroyBeforeRelease = false)
-        check(outcome.covers.isNotEmpty()) { "provider read did not cover the denied target" }
+        val covers = providerReadReleaseCovers(destroyBeforeRelease = false)
+        check(covers.isNotEmpty()) { "provider read did not cover the denied target" }
     }
 
-    private class ProviderReleaseOutcome(val covers: List<String>, val publishedNotifications: Int)
-
-    private fun providerReadReleaseOutcome(destroyBeforeRelease: Boolean): ProviderReleaseOutcome {
-        val repository = DestroyRaceRepository()
+    private fun providerReadReleaseCovers(destroyBeforeRelease: Boolean): List<String> {
+        // Both store reads are open from the start. A closed read holds the worker forever, so
+        // the destroy variant could not cover anything and would pass without testing destroy.
+        val repository = DestroyRaceRepository().apply {
+            releaseNotificationRead()
+            releaseDecisionRead()
+        }
         val service = recordingService()
         val providerEntered = CountDownLatch(1)
         val providerRelease = CountDownLatch(1)
         val postedCallbacks = CopyOnWriteArrayList<Runnable>()
-        val publishedNotifications = AtomicInteger(0)
         val blocker = configureBlocker(
             repository = repository,
             service = service,
@@ -547,7 +547,6 @@ class AppRuleBlockerDestroyFaultRedTest {
                 true
             }
             visibleApplicationCheckRemoveCallbacks = {}
-            notificationPublicationObserver = { publishedNotifications.incrementAndGet() }
         }
         try {
             onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) }
@@ -573,7 +572,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                     Thread.sleep(5L)
                 }
             }
-            return ProviderReleaseOutcome(service.covers.toList(), publishedNotifications.get())
+            return service.covers.toList()
         } finally {
             providerRelease.countDown()
             destroyOnMain(blocker)

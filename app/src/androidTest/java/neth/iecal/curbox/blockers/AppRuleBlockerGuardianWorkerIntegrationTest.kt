@@ -670,6 +670,77 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
         }
     }
 
+    @Test
+    fun aStoreReadThatFailsWhileHandlingTheResultFailsTheCheckExactlyOnce() {
+        // The first result reaches the sink, then the handler's read of the store throws. The
+        // user must hear FAILED once now, not wait for the timeout and not be let through. The
+        // same input without the throw ends in ALLOWED
+        // (actualGuardianWorkerSendsAllowedOfferForAcceptedRequest).
+        val failing = ThrowingStoreRead()
+        val fixture = createConfirmationHostFixture(
+            includeRemainingRule = false,
+            wrapSettingsInput = failing::wrap
+        )
+        fixture.use {
+            val failed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_FAILED)
+            val allowed = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED)
+            val timeout = confirmationResult(fixture, GuardianApprovalActivity.CONFIRMATION_STATUS_TIMEOUT)
+            awaitQuiescent(fixture.blocker)
+            failing.armAtTheFirstEvaluationOf(fixture)
+
+            fixture.openScreenAndSubmitCheck()
+            failed.awaitBroadcast("FAILED after the store read threw")
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals("the injected store read must have thrown once", 1, failing.thrown.get())
+            assertFalse("a failed read must not open the app", allowed.isSatisfied)
+            assertFalse("a failed read must not wait for the timeout", timeout.isSatisfied)
+            assertEquals(
+                "the user hears FAILED exactly once",
+                1,
+                fixture.confirmationResults().count {
+                    it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) == fixture.checkId &&
+                        it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
+                        GuardianApprovalActivity.CONFIRMATION_STATUS_FAILED
+                }
+            )
+        }
+    }
+
+    /**
+     * Makes the guardian handler's store read throw an ordinary exception once. The first read
+     * after [armAtTheFirstEvaluationOf] sees an evaluation result is the one that throws.
+     */
+    private class ThrowingStoreRead {
+        private val armed = AtomicBoolean(false)
+        val thrown = AtomicInteger(0)
+
+        fun wrap(real: AppRuleSettingsInput): AppRuleSettingsInput =
+            object : AppRuleSettingsInput by real {
+                override suspend fun readCurrent(): Settings {
+                    if (armed.compareAndSet(true, false)) {
+                        thrown.incrementAndGet()
+                        throw IllegalStateException("Injected store read failure")
+                    }
+                    return real.readCurrent()
+                }
+            }
+
+        fun armAtTheFirstEvaluationOf(fixture: ConfirmationHostFixture) {
+            val seen = AtomicBoolean(false)
+            val previous = fixture.blocker.decisionOutcomeSinkObserver
+            fixture.blocker.decisionOutcomeSinkObserver = { outcome ->
+                if (outcome is DecisionOutcome.GuardianApprovalEvaluationReady &&
+                    outcome.request.operationId == fixture.operationId &&
+                    seen.compareAndSet(false, true)
+                ) {
+                    armed.set(true)
+                }
+                previous?.invoke(outcome)
+            }
+        }
+    }
+
     /**
      * Holds the guardian handler's store read on IO, after the read has returned its value, so a
      * test can change the runtime while a result waits. It holds one read, the first one after
