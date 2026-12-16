@@ -106,7 +106,7 @@ class AppRuleDepsContext(
 
 /**
  * The ports [AppRuleBlocker.setup] connects to the outside world. One instance belongs to one
- * service connection; setup builds a new one on every reconnect.
+ * service connection. setup builds it once, and a new connection gets a new blocker.
  *
  * The blocker keeps [foregroundObservationSource] as given. It never replaces an injected one.
  */
