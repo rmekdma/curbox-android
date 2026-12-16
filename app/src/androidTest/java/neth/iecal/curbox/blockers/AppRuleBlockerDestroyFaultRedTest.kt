@@ -496,35 +496,36 @@ class AppRuleBlockerDestroyFaultRedTest {
     }
 
     /**
-     * A provider read released after destroy leaves the user no cover. A recorded foreground
-     * package would be internal state, so the outcome is read from the recording service. The
-     * destroy-free run below is the pair: the same read covers the target when the blocker is
-     * still alive. This path posts no live notification, so that property belongs to
-     * notificationFinalFrameworkCallCannotStartAfterDestroy.
+     * The worker's enforcement result is posted to main, and destroy runs on main too, so the one
+     * order production can make is a result already waiting when destroy runs. The user must be
+     * left no cover then. The pair below runs the same held result without destroy and must cover
+     * the target, so "no cover" cannot come from a result that never ran.
      */
     @Test
-    fun providerReadReleasedAfterDestroyLeavesNoCover() {
-        val covers = providerReadReleaseCovers(destroyBeforeRelease = true)
-        check(covers.isEmpty()) { "provider read covered an app after destroy: $covers" }
+    fun enforcementPostPendingAtDestroyLeavesNoCover() {
+        val covers = heldEnforcementCovers(destroyBeforeRun = true)
+
+        assertTrue("a destroyed blocker covered an app: $covers", covers.isEmpty())
     }
 
     @Test
-    fun providerReadReleasedWithoutDestroyCoversTarget() {
-        val covers = providerReadReleaseCovers(destroyBeforeRelease = false)
-        check(covers.isNotEmpty()) { "provider read did not cover the denied target" }
+    fun aHeldEnforcementPostCoversTheTargetWhenNothingDestroysIt() {
+        val covers = heldEnforcementCovers(destroyBeforeRun = false)
+
+        assertEquals(listOf(TARGET_PACKAGE), covers)
     }
 
-    private fun providerReadReleaseCovers(destroyBeforeRelease: Boolean): List<String> {
+    /** Covers made by the held enforcement post when it ran on main, after earlier posts ran. */
+    private fun heldEnforcementCovers(destroyBeforeRun: Boolean): List<String> {
         // Both store reads are open from the start. A closed read holds the worker forever, so
-        // the destroy variant could not cover anything and would pass without testing destroy.
+        // no result would reach its post and awaitHeld would time out.
         val repository = DestroyRaceRepository().apply {
             releaseNotificationRead()
             releaseDecisionRead()
         }
         val service = recordingService()
-        val providerEntered = CountDownLatch(1)
-        val providerRelease = CountDownLatch(1)
-        val postedCallbacks = CopyOnWriteArrayList<Runnable>()
+        val ownerPost = HoldingOwnerPost()
+        val armed = AtomicBoolean(true)
         val blocker = configureBlocker(
             repository = repository,
             service = service,
@@ -532,9 +533,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             observer = {},
             observationOf = { _ ->
                 scriptedObservation(
+                    active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
                     windows = {
-                        providerEntered.countDown()
-                        providerRelease.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                         AppRuleBlocker.ApplicationWindowSnapshot(
                             packages = setOf(TARGET_PACKAGE),
                             hasApplicationWindow = true,
@@ -543,41 +543,30 @@ class AppRuleBlockerDestroyFaultRedTest {
                         )
                     }
                 ).source
-            }
+            },
+            ownerPost = ownerPost
         ).apply {
-            visibleApplicationCheckPostDelayed = { runnable, _ ->
-                postedCallbacks += runnable
-                true
-            }
-            visibleApplicationCheckRemoveCallbacks = {}
-        }
-        try {
-            onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) }
-            val callback = checkNotNull(postedCallbacks.singleOrNull()) {
-                "provider-backed handler callback was not posted"
-            }
-            // Off main on purpose: the provider blocks inside this callback, so running it on
-            // main would hold the looper that the destroy below needs.
-            val callbackThread = Thread(callback, "ticket15-provider-release")
-            callbackThread.start()
-            check(providerEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "provider read did not reach its deterministic barrier"
-            }
-
-            if (destroyBeforeRelease) destroyOnMain(blocker)
-            providerRelease.countDown()
-            callbackThread.join(WAIT_TIMEOUT_MS)
-            check(!callbackThread.isAlive) { "provider callback remained blocked after release" }
-            awaitQuiescent(blocker)
-            if (!destroyBeforeRelease) {
-                val deadline = android.os.SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
-                while (service.covers.isEmpty() && android.os.SystemClock.elapsedRealtime() < deadline) {
-                    Thread.sleep(5L)
+            // Runs on the worker right before its post, so the next post of this thread is held.
+            decisionOutcomeSinkObserver = { outcome ->
+                if (outcome is DecisionOutcome.EnforcementOutcome &&
+                    outcome.packageDecisions.any { it.packageName == TARGET_PACKAGE && !it.isAllowed } &&
+                    armed.compareAndSet(true, false)
+                ) {
+                    ownerPost.holdNextPostOf(Thread.currentThread())
                 }
             }
-            return service.covers.toList()
+        }
+        try {
+            sendWindowEvent(blocker, TARGET_PACKAGE)
+            val held = ownerPost.awaitHeld()
+            // The posts the worker made before the held one are queued ahead of this marker.
+            onMain { }
+            val coversBefore = service.covers.size
+            if (destroyBeforeRun) destroyOnMain(blocker)
+            onMain { held.run() }
+            awaitQuiescent(blocker)
+            return service.covers.drop(coversBefore)
         } finally {
-            providerRelease.countDown()
             destroyOnMain(blocker)
         }
     }
