@@ -2,6 +2,8 @@ package neth.iecal.curbox.blockers
 
 import android.content.BroadcastReceiver
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -51,8 +53,12 @@ import java.util.concurrent.atomic.AtomicReference
  * A newer update for the target, applied first, would refuse the held post on its source order
  * and hide the checks under test. So before the held post runs, each test checks that no update
  * for the target was delivered since the hold. The screen off result of the worker cannot come
- * back inside the one main task. A runtime publication carries no window facts, so the worker
- * answers it with no evaluable package and no plan.
+ * back inside the one main task. A runtime publication does make a newer update for the target:
+ * its request has no window facts, but the evidence module keeps the last real event of the
+ * target and treats it as recent, so the worker evaluates the target again. That update is
+ * posted after the publication, so the old plan post always runs first. The publication test
+ * therefore runs the held post as the very next main task after the one that raised the
+ * revision, queued at the front, before any worker result can arrive.
  */
 @RunWith(AndroidJUnit4::class)
 class AppRuleBlockerStaleRecheckPlanTest {
@@ -85,9 +91,8 @@ class AppRuleBlockerStaleRecheckPlanTest {
     fun recheckPlanPostPendingAtRuntimePublicationRegistersNoWake() {
         Fixture().use { fixture ->
             val held = fixture.connectAndHoldPlanPost()
-            fixture.publishChangedSettings()
 
-            val registered = fixture.registrationsWhileRunning(held)
+            val registered = fixture.registrationsRightAfterPublication(held)
 
             assertEquals("a plan made for the old rules registered a wake", 0, registered)
         }
@@ -136,7 +141,7 @@ class AppRuleBlockerStaleRecheckPlanTest {
         private val ownerPost = HoldingOwnerPost()
         private val input = PushedSettings(settings(allowedMinutes = 60L))
         private val registrations = AtomicInteger(0)
-        private val publicationApplied = AtomicReference(CountDownLatch(1))
+        private val afterPublication = AtomicReference<Runnable?>(null)
         private val deliveredPlans = AtomicInteger(0)
         val service = RecordingService().also {
             it.attach(InstrumentationRegistry.getInstrumentation().targetContext)
@@ -177,7 +182,13 @@ class AppRuleBlockerStaleRecheckPlanTest {
                 keyguardLockedProvider = { false }
                 visibleApplicationCheckPostDelayed = { _, _ -> true }
                 visibleApplicationCheckRemoveCallbacks = {}
-                runtimePublicationBeforeWorkerHandoff = { publicationApplied.get().countDown() }
+                runtimePublicationBeforeWorkerHandoff = {
+                    // Still inside the main task that raised the revision. A task queued at the
+                    // front runs right after it and before anything the worker posts later.
+                    afterPublication.getAndSet(null)?.let {
+                        Handler(Looper.getMainLooper()).postAtFrontOfQueue(it)
+                    }
+                }
                 recheckPlanDeliveryObserver = { update ->
                     if (update.packageName == TARGET) deliveredPlans.incrementAndGet()
                 }
@@ -216,16 +227,28 @@ class AppRuleBlockerStaleRecheckPlanTest {
         }
 
         /**
-         * Pushes a changed rule set through the real settings collector and waits until the
-         * blocker applied it as a new runtime revision and handed it to the worker. The visible
-         * check that applying posts is swallowed, so no new plan follows.
+         * Pushes a changed rule set through the real settings collector. The task that applies it
+         * raises the revision and hands it to the worker. The next main task is [held], counted
+         * like in [registrationsWhileRunning]. Waits for that task and rethrows what it threw,
+         * because a throw on main would end the test process.
          */
-        fun publishChangedSettings() {
-            val applied = CountDownLatch(1)
-            publicationApplied.set(applied)
+        fun registrationsRightAfterPublication(held: Runnable): Int {
+            val result = AtomicInteger(-1)
+            val failure = AtomicReference<Throwable?>(null)
+            val done = CountDownLatch(1)
+            afterPublication.set(Runnable {
+                try {
+                    result.set(registrationsWhileRunningOnMain(held))
+                } catch (error: Throwable) {
+                    failure.set(error)
+                } finally {
+                    done.countDown()
+                }
+            })
             check(input.emit(settings(allowedMinutes = 30L))) { "settings were not accepted" }
-            check(applied.await(WAIT_MS, TimeUnit.MILLISECONDS)) { "the new settings were not applied" }
-            awaitQuiescent(blocker)
+            check(done.await(WAIT_MS, TimeUnit.MILLISECONDS)) { "the new settings were not applied" }
+            failure.get()?.let { throw it }
+            return result.get()
         }
 
         /**
@@ -234,13 +257,17 @@ class AppRuleBlockerStaleRecheckPlanTest {
          */
         fun registrationsWhileRunning(held: Runnable, beforeHeld: () -> Unit = {}): Int = onMain {
             beforeHeld()
+            registrationsWhileRunningOnMain(held)
+        }
+
+        private fun registrationsWhileRunningOnMain(held: Runnable): Int {
             check(deliveredPlans.get() == 0) {
                 "an update for the target was applied before the held post, so its source order " +
                     "would refuse the held post instead of the checks under test"
             }
             val before = registrations.get()
             held.run()
-            registrations.get() - before
+            return registrations.get() - before
         }
 
         private fun sendWindowEvent() {
