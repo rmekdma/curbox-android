@@ -1559,9 +1559,10 @@ class AppRuleBlockerDestroyFaultRedTest {
     )
 
     /**
-     * [observationOf] null keeps the blocker's own window reads. Otherwise `connection` 0 is the
-     * source this fixture installs, because the fixture skips `setup`, and each real `setup` after
-     * that gets the next one.
+     * `connection` 0 is the source this fixture installs, because the fixture skips `setup`, and
+     * each real `setup` after that gets the next one. [observationOf] null installs a source
+     * that reads an unconnected service, which is what the blocker's own window reads used to
+     * return.
      */
     private fun configureBlocker(
         repository: CurrentUseDaySessionRepository,
@@ -1577,9 +1578,11 @@ class AppRuleBlockerDestroyFaultRedTest {
             depsFactoryFor(observationOf = observationOf)
         }
         return AppRuleBlocker(depsFactory = deps, ownerPost = ownerPost).apply {
-            if (observationOf != null) {
-                setField(this, "foregroundObservationSource", observationOf(0))
-            }
+            setField(
+                this,
+                "foregroundObservationSource",
+                observationOf?.invoke(0) ?: scriptedObservation().source
+            )
             wakeScheduler = FakeWakeScheduler()
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
