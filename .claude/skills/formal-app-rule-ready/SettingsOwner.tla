@@ -8,8 +8,10 @@
 \* logs. So when prepare succeeds the first collector value already sees the compacted store;
 \* compaction itself is not a step here and the store simply starts at version 1.
 \* The model describes the code since 508928c1..5a68144b, checked at c09fccd6 (C1a 2b, 2c, 2d, 04d, c1b-a to c1b-f, A2, ticket 10, SC3 and SC4 are in), one
-\* connection only. ARB = AppRuleBlocker.kt at c09fccd6. c1b-c..e removed every lock and the external
-\* effect permits; that changed no step here, because every step below is one main task (checkOwner).
+\* connection only. ARB = AppRuleBlocker.kt at c09fccd6. c1b-c..e removed runtimeLock, decisionWorkerLock,
+\* wakeSchedulerLock, the coordinator lock and the external effect permits; that changed no step here,
+\* because each main step (Observe/CollPost, RunTask, GateDecide, Timeout task, ...) is one posted owner task and
+\* the IO steps (GateRead, the Timeout delay) only read or wait and then post. checkOwner is debug only.
 \* This is the only SettingsOwner.tla in git. An older, untracked draft of the same name in the
 \* author's scratch notes (cited by ADR 4) is a different model.
 \*

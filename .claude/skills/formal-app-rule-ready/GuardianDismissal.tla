@@ -2,7 +2,7 @@
 \* Guardian auto-dismiss freshness (ticket R1, .scratch/architecture-test-cleanup/issues/R1-*.md).
 \* One connection, steady state: the connection is ready (ARB isReadyForChecks assumed TRUE), a
 \* guardian screen is OPEN (owner exists, ARB:2748-2757) and its confirmation is CHECKING or has
-\* timed out. ARB and SDW line numbers = c09fccd6 (c1b-c..e removed every lock; no step changed). DS: and BootReceiver: line numbers are f461393e: 40912b72 removed those broadcasts, so they describe only the PairBcast=TRUE rows (Current, cur-*). Config B is publishGuardianDismissal + guardianDismissalIntent (ba355401). ARB = blockers/AppRuleBlocker.kt, SDW =
+\* timed out. ARB and SDW line numbers = c09fccd6 (c1b-c..e removed runtimeLock, decisionWorkerLock, wakeSchedulerLock and the coordinator lock; no step changed). DS: and BootReceiver: line numbers are f461393e: 40912b72 removed those broadcasts, so they describe only the PairBcast=TRUE rows (Current, cur-*). Config B is publishGuardianDismissal + guardianDismissalIntent (ba355401). ARB = blockers/AppRuleBlocker.kt, SDW =
 \* domain/apprules/SerializedDecisionWorker.kt, DS = utils/DataStore.kt.
 \*
 \* Question: can the service send the auto-dismiss broadcast (ARB:2792) for an evaluation that ran
@@ -57,14 +57,14 @@ CONSTANTS MaxVer,
           PairBcast,   \* TRUE: each store write is followed by a refresh broadcast
                        \*      (DS:381 updateAppRuleSnapshot, DS:1044, DS:1272, BootReceiver:138)
           Bs,          \* ids of write-paired broadcasts (one per possible write)
-          Us,          \* ids of usage-reset refresh broadcasts (ARB:1488, AppUsageTracker:436)
+          Us,          \* ids of usage-reset refresh broadcasts (ARB:1490, AppUsageTracker:436)
           Ws,          \* ids of dismissal wakes (ARB:2097, 2099, 2360, 3535)
           Gs,          \* ids of guardian refreshes (refreshRuntimeForGuardianCheck ARB:2723-2746)
           StoreCheck,  \* TRUE: config B, dismissal reads the store then compares (ARB:2782 readCurrent, 2851 settingsMatchRuntime in
                        \*       guardianDismissalIntent; the ALLOWED gate analogue is ARB:2916 read, 3012-3077 handler, 3321-3364); FALSE: the code before ba355401 (config B is HEAD)
           SplitSend,   \* TRUE: the code before e0f48565 (config B only): the second pass (`d24e307e`
-                       \*       ARB:3087-3092, check under runtimeLock on IO) and the send (`d24e307e`
-                       \*       ARB:3093) are two steps and the send rechecks nothing.
+                       \*       ARB:3071-3076, check under runtimeLock on IO) and the send (`d24e307e`
+                       \*       ARB:3077) are two steps and the send rechecks nothing.
                        \*       FALSE: the code now, one owner task (ARB:2785-2793).
           DropGuard    \* "none"
                        \* "noRevCheck"  drop ARB:2818 (outcome.runtimeRevision == latest)
@@ -113,7 +113,7 @@ WriteSend ==
     /\ UNCHANGED <<store, seen, coll, wk, gr, phase, scr, queue, wq, ap, wacc, rd,
                    sent, badStrict, badCause, badCur, misDropped, trigOk>>
 
-\* Usage reset refresh broadcast (ARB:1488 publishBroadcast, AppUsageTracker:436): Room only,
+\* Usage reset refresh broadcast (ARB:1490 publishBroadcast, AppUsageTracker:436): Room only,
 \* no store write, so it is never paired with one.
 USend(j) ==
     /\ bc[j].st = "none"
