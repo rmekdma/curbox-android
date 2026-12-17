@@ -8,7 +8,8 @@ import org.junit.Test
  * ADR 0004: main looper가 앱 규칙 집행 상태의 유일한 소유자다.
  * 반복해서 brief에 적던 규칙을 build 검사로 옮긴 ratchet이다.
  *
- * 1. 대기/lock 사용 횟수는 ceiling을 넘을 수 없다. ceiling보다 줄면 ceiling도 따라 내려야 한다.
+ * 1. lock과 대기(`synchronized`, `@Synchronized`, `.await()`, `.join()`, `.wait(`, `Thread.sleep` 등) 횟수는 ceiling을 넘을 수 없다.
+ *    ceiling은 이유와 함께 둔다. ceiling보다 줄면 ceiling도 따라 내려야 한다.
  * 2. production의 test 전용 hook(nullable 함수 type의 mutable property)도 같은 규칙을 따른다.
  * 3. test는 reflection으로 production lock/mutex를 읽지 않는다. 지금 남은 위반은 baseline으로 묶는다.
  *
@@ -22,18 +23,51 @@ class AppRuleOwnershipRatchetTest {
 
     private val blockingKinds: Map<String, Regex> = mapOf(
         "synchronized(" to Regex("""\bsynchronized\s*\("""),
+        "@Synchronized" to Regex("""@Synchronized\b"""),
         "runBlocking" to Regex("""\brunBlocking\b"""),
         "Mutex" to Regex("""Mutex\b"""),
         ".lock()" to Regex("""\.lock\(\)"""),
         "ReentrantLock" to Regex("""\bReentrantLock\b"""),
+        ".await()" to Regex("""\.await\(\)"""),
+        ".join()" to Regex("""\.join\(\)"""),
+        ".wait(" to Regex("""\.wait\("""),
+        "Thread.sleep" to Regex("""\bThread\.sleep\b"""),
     )
 
-    // 2026-12-05 tip(arch-test-cleanup) 기준 실측값. 줄이면 같이 내린다.
-    private val blockingCeilings: Map<String, Map<String, Int>> = mapOf(
-        "blockers/AppRuleBlocker.kt" to mapOf("synchronized(" to 4),
-        "domain/apprules/AndroidAppRuleWakeScheduler.kt" to mapOf("synchronized(" to 4),
-        "domain/apprules/ForegroundEvidenceContract.kt" to mapOf("synchronized(" to 1),
-        "domain/apprules/SerializedDecisionWorker.kt" to mapOf("synchronized(" to 18),
+    /** 허용하는 횟수와 이유. 이유 없이 ceiling을 올리지 못하게 둘을 한 값으로 묶는다. */
+    private class Allowed(val count: Int, val reason: String)
+
+    // 2026-12-17 tip(work-c1b-f) 기준 실측값. 줄이면 같이 내린다. 목록에 없는 file과 kind는 0이다.
+    private val blockingCeilings: Map<String, Map<String, Allowed>> = mapOf(
+        "blockers/AppRuleBlocker.kt" to mapOf(
+            "synchronized(" to Allowed(
+                4,
+                "GuardianApprovalEvaluationTestGates의 DEBUG test gate. 상태 하나만 감싸고 안에서 기다리거나 다른 lock을 잡지 않는다. " +
+                    "gate는 broadcast로 arm, release하고 AppRuleBlockerGuardianWorkerIntegrationTest가 쓴다. " +
+                    "생성자 주입(wrapSettingsInput)으로 바꾸면 순서가 달라지고 test를 대부분 다시 써야 해서 두었다.",
+            ),
+            ".await()" to Allowed(
+                1,
+                "gate.released.await(). CompletableDeferred를 코루틴에서 suspend로 기다리므로 thread를 막지 않는다. DEBUG test gate 안이다.",
+            ),
+        ),
+        "domain/apprules/AndroidAppRuleWakeScheduler.kt" to mapOf(
+            "synchronized(" to Allowed(4, "wake 등록을 지키는 leaf lock. 안에서 기다리거나 다른 lock을 잡지 않는다."),
+        ),
+        "domain/apprules/ApplicationWindowProvenanceCache.kt" to mapOf(
+            "@Synchronized" to Allowed(3, "필드 하나(cached)만 지키는 leaf lock. 안에서 기다리거나 다른 lock을 잡지 않는다."),
+        ),
+        "domain/apprules/ForegroundEvidenceContract.kt" to mapOf(
+            "synchronized(" to Allowed(1, "allocationLock. source order 증가 한 줄을 지키는 leaf lock."),
+        ),
+        "domain/apprules/SerializedDecisionWorker.kt" to mapOf(
+            "synchronized(" to Allowed(18, "worker 안쪽 상태(stateLock, drainMonitor). ADR 0004가 worker를 IO에 남긴다. main은 이 lock을 잡지 않는다."),
+            ".await()" to Allowed(1, "async { }.await()는 worker 코루틴 안의 suspend이다. thread를 막지 않는다."),
+            ".wait(" to Allowed(
+                1,
+                "drainMonitor.wait. stop(DeadlineDrainStop)의 측정 경로이고 production 생명주기는 부르지 않는다. 쓰는 곳은 SerializedDecisionWorkerTest뿐이다(ticket 14에서 정한다).",
+            ),
+        ),
     )
 
     private val hookCeilings: Map<String, Int> = mapOf(
@@ -76,10 +110,12 @@ class AppRuleOwnershipRatchetTest {
             val text = code(file)
             for ((kind, regex) in blockingKinds) {
                 val actual = regex.findAll(text).count()
-                val ceiling = blockingCeilings[path]?.get(kind) ?: 0
+                val allowed = blockingCeilings[path]?.get(kind)
+                val ceiling = allowed?.count ?: 0
                 if (actual > ceiling) {
                     problems += "$path: `$kind` ${actual}회 > ceiling $ceiling. " +
-                        "ADR 0004는 새 대기/lock을 금지한다. main looper가 상태를 소유하게 고쳐라."
+                        "ADR 0004는 새 대기/lock을 금지한다. main looper가 상태를 소유하게 고쳐라." +
+                        (allowed?.let { " (이미 허용한 이유: ${it.reason})" } ?: "")
                 } else if (actual < ceiling) {
                     problems += "$path: `$kind` ${actual}회 < ceiling $ceiling. " +
                         "줄어든 만큼 이 test의 blockingCeilings를 $actual 로 낮춰라. 진전이 되돌아가면 안 된다."
