@@ -549,10 +549,6 @@ class AppRuleBlocker(
         val readFailed: Boolean = false
     )
 
-    /** Test seams model framework snapshots that cannot be constructed with public setters. */
-    internal var applicationWindowSnapshotProvider: (() -> ApplicationWindowSnapshot)? = null
-    internal var activeWindowSnapshotProvider: (() -> ActiveWindowSnapshot)? = null
-
     internal var wallClockMsProvider: () -> Long = { System.currentTimeMillis() }
     internal var elapsedRealtimeMsProvider: () -> Long = { SystemClock.elapsedRealtime() }
     /** Temporary seam for deterministic wake-reconciliation contract tests. */
@@ -1516,7 +1512,7 @@ class AppRuleBlocker(
                 captureForegroundObservation(
                     event = event,
                     kind = kind
-                )
+                ) ?: return
             }
             latestPresenceEvidence = latestPresenceEvidence.after(captured.facts)
             val request = DecisionRequest(
@@ -1924,7 +1920,7 @@ class AppRuleBlocker(
             val facts = captureForegroundFacts(
                 event = null,
                 kind = observationKind
-            )
+            ) ?: return
             val result = foregroundEvidenceModule.classify(facts, policy)
             val moduleVisiblePackages = result.outcomes
                 .filterIsInstance<ForegroundEvidenceOutcome.Visible>()
@@ -3193,6 +3189,7 @@ class AppRuleBlocker(
     // request identity and resumed window state before it launches the target.
     private fun isCurboxRootForeground(): Boolean {
         val facts = captureForegroundFacts(null, ObservationKind.SYNTHETIC_RECHECK)
+            ?: return false
         return facts.activeRoot.readState == ForegroundReadState.AVAILABLE &&
             facts.activeRoot.packageName == servicePackageName &&
             facts.displayState == DisplayState.UNLOCKED
@@ -3738,12 +3735,18 @@ class AppRuleBlocker(
     private fun captureForegroundFacts(
         event: AccessibilityEvent?,
         kind: ObservationKind
-    ): ForegroundFacts = captureForegroundObservation(event, kind).facts
+    ): ForegroundFacts? = captureForegroundObservation(event, kind)?.facts
 
+    /**
+     * Null when setup has not given this blocker an observation source. Every caller is gated by
+     * [isReadyForChecks], which needs setup, so production never sees null. Nothing is captured
+     * then, because facts built without the source would be classified as fail-closed (R5).
+     */
     private fun captureForegroundObservation(
         event: AccessibilityEvent?,
         kind: ObservationKind
-    ): CapturedForegroundObservation {
+    ): CapturedForegroundObservation? {
+        val source = foregroundObservationSource ?: return null
         val trigger = ObservationTrigger(
             sourceOrderIdentity = sourceOrderSequencer.nextSourceOrderIdentity(),
             kind = kind,
@@ -3755,12 +3758,7 @@ class AppRuleBlocker(
             requestedAtElapsedMs = observationElapsedRealtimeMs(),
             eventElapsedMs = event?.eventTime?.takeIf { it > 0L }
         )
-        val source = foregroundObservationSource
-        val facts = if (source != null) {
-            source.capture(trigger)
-        } else {
-            captureLegacyForegroundFacts(event, trigger)
-        }
+        val facts = source.capture(trigger)
         val normalizedFacts = if (screenOnAwaitingUserPresent &&
             facts.displayState == DisplayState.UNLOCKED
         ) {
@@ -3808,54 +3806,6 @@ class AppRuleBlocker(
             )
         )
     }
-
-    private fun captureLegacyForegroundFacts(
-        event: AccessibilityEvent?,
-        trigger: ObservationTrigger
-    ): ForegroundFacts {
-        val eventPackage = event?.packageName
-            ?.toString()
-            ?.trim()
-            ?.takeIf(String::isNotEmpty)
-        val eventElapsedMs = event?.eventTime?.takeIf { it > 0L }
-        val activeWindow = readActiveWindowSnapshot()
-        val applicationWindows = readApplicationWindowSnapshot()
-        return ForegroundFacts(
-            capturedAtWallMs = trigger.requestedAtWallMs,
-            capturedAtElapsedMs = trigger.requestedAtElapsedMs,
-            signal = SignalFact(
-                kind = trigger.kind,
-                eventPackage = eventPackage,
-                eventWallMs = eventPackage?.let { trigger.requestedAtWallMs },
-                eventElapsedMs = eventPackage?.let {
-                    eventElapsedMs ?: trigger.requestedAtElapsedMs
-                }
-            ),
-            activeRoot = ActiveRootFact(
-                packageName = activeWindow.packageName,
-                readState = when {
-                    activeWindow.readFailed -> ForegroundReadState.FAILED
-                    activeWindow.packageName == null -> ForegroundReadState.EMPTY
-                    else -> ForegroundReadState.AVAILABLE
-                }
-            ),
-            applicationWindows = applicationWindows.toForegroundFact(),
-            displayState = legacyDisplayState()
-        )
-    }
-
-    private fun ApplicationWindowSnapshot.toForegroundFact(): ApplicationWindowsFact =
-        ApplicationWindowsFact(
-            packages = packages,
-            unknownSlotCount = unknownSlotCount,
-            readState = when {
-                providerFailed -> ForegroundReadState.FAILED
-                !hasApplicationWindow -> ForegroundReadState.EMPTY
-                else -> ForegroundReadState.AVAILABLE
-            },
-            freshness = freshness,
-            stalePackages = stalePackages
-        )
 
     private fun legacyDisplayState(): DisplayState {
         val interactive = isScreenInteractive() ?: return DisplayState.UNKNOWN
@@ -4202,134 +4152,6 @@ class AppRuleBlocker(
                 logNonFatal(error)
             }
         }
-    }
-
-    private fun readApplicationWindowSnapshot(): ApplicationWindowSnapshot {
-        applicationWindowSnapshotProvider?.let { provider ->
-            return try {
-                provider()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                logNonFatal(error)
-                ApplicationWindowSnapshot(
-                    packages = emptySet(),
-                    hasApplicationWindow = false,
-                    hasUnknownApplicationWindow = true,
-                    providerFailed = true
-                )
-            }
-        }
-        val windows = try {
-            service.windows
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            logNonFatal(error)
-            return ApplicationWindowSnapshot(
-                packages = emptySet(),
-                hasApplicationWindow = false,
-                hasUnknownApplicationWindow = true,
-                providerFailed = true
-            )
-        }
-        if (windows.isNullOrEmpty()) {
-            return ApplicationWindowSnapshot(
-                packages = emptySet(),
-                hasApplicationWindow = false,
-                hasUnknownApplicationWindow = true,
-                providerFailed = false
-            )
-        }
-
-        val packages = linkedSetOf<String>()
-        var hasApplicationWindow = false
-        var hasUnknownPackage = false
-        var unknownSlotCount = 0
-        var applicationWindowCount = 0
-        var providerFailed = false
-        try {
-            for (window in windows) {
-                val isApplicationWindow = try {
-                    window.type == AccessibilityWindowInfo.TYPE_APPLICATION
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    logNonFatal(error)
-                    hasUnknownPackage = true
-                    unknownSlotCount++
-                    providerFailed = true
-                    false
-                }
-                if (!isApplicationWindow) continue
-                hasApplicationWindow = true
-                applicationWindowCount++
-                val packageName = packageNameForWindow(window)
-                if (packageName.isNullOrBlank()) {
-                    hasUnknownPackage = true
-                    unknownSlotCount++
-                } else {
-                    packages += packageName
-                }
-            }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            logNonFatal(error)
-            providerFailed = true
-            hasUnknownPackage = true
-            unknownSlotCount++
-        }
-        return ApplicationWindowSnapshot(
-            packages = packages,
-            hasApplicationWindow = hasApplicationWindow || applicationWindowCount > 0,
-            hasUnknownApplicationWindow = !hasApplicationWindow || hasUnknownPackage,
-            providerFailed = providerFailed,
-            applicationWindowCount = applicationWindowCount,
-            unknownSlotCount = unknownSlotCount
-        )
-    }
-
-    @Suppress("DEPRECATION")
-    private fun readActiveWindowSnapshot(): ActiveWindowSnapshot {
-        activeWindowSnapshotProvider?.let { provider ->
-            return try {
-                provider()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                logNonFatal(error)
-                ActiveWindowSnapshot(packageName = null, readFailed = true)
-            }
-        }
-        val root = try {
-            service.rootInActiveWindow
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            logNonFatal(error)
-            return ActiveWindowSnapshot(packageName = null, readFailed = true)
-        } ?: return ActiveWindowSnapshot(packageName = null)
-        var readFailed = false
-        val packageName = try {
-            root.packageName?.toString()?.trim()?.takeIf(String::isNotEmpty)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            logNonFatal(error)
-            readFailed = true
-            null
-        } finally {
-            try {
-                root.recycle()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                logNonFatal(error)
-                readFailed = true
-            }
-        }
-        return ActiveWindowSnapshot(packageName = packageName, readFailed = readFailed)
     }
 
     private fun recordForegroundEvidence(packageName: String) {

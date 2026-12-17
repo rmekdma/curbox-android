@@ -76,7 +76,7 @@ class AppRuleOwnershipRatchetTest {
     )
 
     private val hookCeilings: Map<String, Int> = mapOf(
-        "blockers/AppRuleBlocker.kt" to 20,
+        "blockers/AppRuleBlocker.kt" to 18,
         "domain/apprules/AndroidAppRuleWakeScheduler.kt" to 1, // onWake: wake port callback, not a test hook
         "domain/apprules/AppRuleWakeScheduler.kt" to 1, // onWake
     )
