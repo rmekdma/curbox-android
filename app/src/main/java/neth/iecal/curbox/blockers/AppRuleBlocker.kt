@@ -301,24 +301,25 @@ class AppRuleBlocker(
     }
 
     /**
-     * Debug only. Warns when an access to main thread state runs off the main looper: wake
-     * scheduling, the decision worker handle, and the guardian coordinator. It only logs
-     * because reflection tests still call these paths from the test thread.
+     * Debug only. An access to main thread state (wake scheduling, the decision worker handle,
+     * the guardian coordinator) that runs off the main looper logs `W AppRuleOwner` and throws
+     * [IllegalStateException]. A release build returns at once, so this check can never take the
+     * service down. If the owner cannot be asked at all, as in a JVM unit test without a Looper,
+     * the check passes.
+     *
+     * A device run judges by the log, not by the throw: [postToOwner] and the catch blocks around
+     * the callers swallow what a task throws, so a violation inside one leaves only the log.
      */
     private fun checkOwner(site: String) {
         if (!BuildConfig.DEBUG) return
-        // A check must never break the caller. JVM unit tests have no Looper at all.
-        runCatching {
-            if (!ownerPost.isOwnerThread()) {
-                // The stack tells a test driven call from a production one, because IO and
-                // Default coroutine threads share their names.
-                Log.w(
-                    OWNER_VIOLATION_TAG,
-                    "$site off main thread=${Thread.currentThread().name}",
-                    Throwable()
-                )
-            }
-        }
+        val onOwner = runCatching { ownerPost.isOwnerThread() }.getOrDefault(true)
+        if (onOwner) return
+        val message = "$site off main thread=${Thread.currentThread().name}"
+        // The stack tells a test driven call from a production one, because IO and Default
+        // coroutine threads share their names. Log is not mocked in JVM tests, and the throw
+        // below must not depend on it.
+        runCatching { Log.w(OWNER_VIOLATION_TAG, message, Throwable()) }
+        throw IllegalStateException(message)
     }
 
     /** Main thread only. Created in [setup] and cleared in [onDestroy]. */
