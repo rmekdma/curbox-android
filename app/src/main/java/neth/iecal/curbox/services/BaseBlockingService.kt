@@ -115,10 +115,19 @@ open class BaseBlockingService : AccessibilityService() {
         }
     }
 
-    fun updateForegroundNotification(model: LiveRuleNotificationModel) {
-        try {
+    /**
+     * Posts [model] and returns whether the framework took it. It never throws. The caller must
+     * not remember a model as posted when this returns false.
+     *
+     * A failure is written to the crash log once, when a streak of failures begins. The next
+     * success ends the streak. The caller retries on every refresh, so logging each failure would
+     * push older entries out of the capped log file for nothing.
+     */
+    fun updateForegroundNotification(model: LiveRuleNotificationModel): Boolean {
+        return try {
             val channelId = "blocking_service_channel"
-            val notificationManager = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val notificationManager = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return recordNotificationFailure(IllegalStateException("NotificationManager is unavailable"))
 
             val intent = Intent(this, neth.iecal.curbox.ui.activity.FragmentActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
@@ -148,9 +157,22 @@ open class BaseBlockingService : AccessibilityService() {
             val notification = builder.build()
             val notificationId = this.javaClass.simpleName.hashCode()
             notificationManager.notify(notificationId, notification)
+            notificationFailureLogged = false
+            true
         } catch (error: Exception) {
+            recordNotificationFailure(error)
+        }
+    }
+
+    // Only the owner thread posts, so this needs no lock.
+    private var notificationFailureLogged = false
+
+    private fun recordNotificationFailure(error: Exception): Boolean {
+        if (!notificationFailureLogged) {
+            notificationFailureLogged = true
             CrashLogger(this).logNonFatalError(error)
         }
+        return false
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
