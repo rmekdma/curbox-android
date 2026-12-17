@@ -33,6 +33,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -137,6 +138,39 @@ class AppRuleEnforcementThroughPortsTest {
         }
     }
 
+    @Test
+    fun screenOffLiftsTheCoverAtOnce() {
+        assertScreenOffLiftsTheCoverWithNoTimePassing(sessionWritesFail = false)
+    }
+
+    /** A cover left behind would still be there when the screen wakes into the keyguard. */
+    @Test
+    fun screenOffLiftsTheCoverEvenWhenUsageCannotBeSaved() {
+        assertScreenOffLiftsTheCoverWithNoTimePassing(sessionWritesFail = true)
+    }
+
+    private fun assertScreenOffLiftsTheCoverWithNoTimePassing(sessionWritesFail: Boolean) {
+        val clock = VirtualTimeOwnerPost()
+        Fixture(clock = clock).use { fixture ->
+            clock.advance(0L)
+            fixture.bringToFront(DENIED)
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+            assertTrue("the app was never covered", fixture.windows.isCovered(DENIED))
+
+            fixture.sessions.writesFail = sessionWritesFail
+            fixture.turnScreenOff()
+            awaitQuiescent(fixture.blocker)
+
+            assertFalse("the cover outlived the screen", fixture.windows.isCovered(DENIED))
+            assertEquals(
+                "the test must reach the failing write it is about",
+                sessionWritesFail,
+                fixture.sessions.failedWrites.get() > 0
+            )
+        }
+    }
+
     /**
      * Owner port with a virtual clock. Plain posts go to the main looper as in production.
      * Delayed posts wait until [advance] reaches them, then run on the main looper in due order.
@@ -235,9 +269,19 @@ class AppRuleEnforcementThroughPortsTest {
             )
         )
 
+        @Volatile var writesFail = false
+        val failedWrites = AtomicInteger()
+
+        private fun write() {
+            if (writesFail) {
+                failedWrites.incrementAndGet()
+                throw IOException("the session store is full")
+            }
+        }
+
         override suspend fun startSession(useDayId: String, packageName: String, startedAtMs: Long) = 2L
-        override suspend fun finishSession(id: Long, endedAtMs: Long) = Unit
-        override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) = Unit
+        override suspend fun finishSession(id: Long, endedAtMs: Long) = write()
+        override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) = write()
         override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> =
             sessions.map { it.copy(useDayId = useDayId) }
         override suspend fun sessionsForUseDay(
@@ -266,11 +310,13 @@ class AppRuleEnforcementThroughPortsTest {
             service.dataStoreManager.settings.first().appRuleSnapshot
         }
 
+        @Volatile private var screenOn = true
         @Volatile private var front: String? = if (clock != null) ALLOWED else null
         val askedAbout = CopyOnWriteArrayList<String>()
         val kinds = CopyOnWriteArrayList<ObservationKind>()
         val windows = RecordingBlockOverlayWindows()
         val effects = RecordingEffects()
+        val sessions: SpentSessions
         val blocker: AppRuleBlocker
 
         init {
@@ -281,7 +327,7 @@ class AppRuleEnforcementThroughPortsTest {
                     }
                 }
             }
-            val now = System.currentTimeMillis()
+            sessions = SpentSessions(System.currentTimeMillis())
             val source = DeterministicForegroundObservationSource { trigger ->
                 trigger.eventPackage?.let(askedAbout::add)
                 kinds += trigger.kind
@@ -290,7 +336,8 @@ class AppRuleEnforcementThroughPortsTest {
                     trigger.requestedAtElapsedMs,
                     trigger.kind,
                     front,
-                    unknownSlots = if (firstLookIsUnsure && trigger.kind == ObservationKind.RECONNECT) 1 else 0
+                    unknownSlots = if (firstLookIsUnsure && trigger.kind == ObservationKind.RECONNECT) 1 else 0,
+                    displayState = if (screenOn) DisplayState.UNLOCKED else DisplayState.SCREEN_OFF
                 )
             }
             blocker = AppRuleBlocker(
@@ -298,7 +345,7 @@ class AppRuleEnforcementThroughPortsTest {
                 depsFactory = { host, context ->
                     DefaultAppRuleDepsFactory.create(host, context).copy(
                         settingsInput = fakeSettings ?: DataStoreAppRuleSettingsInput(host.dataStoreManager),
-                        sessionRepository = SpentSessions(now),
+                        sessionRepository = sessions,
                         packageScopeReader = AppRulePackageScopeReader(
                             launchableReader = { setOf(DENIED, ALLOWED) },
                             essentialReader = { emptySet() }
@@ -313,7 +360,7 @@ class AppRuleEnforcementThroughPortsTest {
             if (clock != null) {
                 // The cover lifts by elapsed time, so that clock moves with the virtual one.
                 blocker.elapsedRealtimeMsProvider = { SystemClock.elapsedRealtime() + clock.nowMs }
-                blocker.screenInteractiveProvider = { true }
+                blocker.screenInteractiveProvider = { screenOn }
                 blocker.keyguardLockedProvider = { false }
             }
             instrumentation.runOnMainSync { blocker.setup(service) }
@@ -333,6 +380,16 @@ class AppRuleEnforcementThroughPortsTest {
                     AccessibilityFrameworkTestObjects.releaseEvent(event)
                 }
             }
+        }
+
+        /** The system's screen broadcast is protected, so this calls the receiver the blocker registered. */
+        fun turnScreenOff() {
+            instrumentation.runOnMainSync { blocker.setupReceivers() }
+            val receiver = service.registeredReceivers
+                .first { (_, filter) -> filter.hasAction(Intent.ACTION_SCREEN_OFF) }
+                .first
+            screenOn = false
+            instrumentation.runOnMainSync { receiver.onReceive(service, Intent(Intent.ACTION_SCREEN_OFF)) }
         }
 
         fun awaitHome() {
@@ -381,7 +438,8 @@ class AppRuleEnforcementThroughPortsTest {
             elapsedMs: Long,
             kind: ObservationKind,
             front: String?,
-            unknownSlots: Int = 0
+            unknownSlots: Int = 0,
+            displayState: DisplayState = DisplayState.UNLOCKED
         ): ForegroundFacts {
             val eventPackage = front.takeIf { kind == ObservationKind.REAL_EVENT }
             val readState = if (front == null) ForegroundReadState.EMPTY else ForegroundReadState.AVAILABLE
@@ -400,7 +458,7 @@ class AppRuleEnforcementThroughPortsTest {
                     unknownSlotCount = unknownSlots,
                     readState = readState
                 ),
-                displayState = DisplayState.UNLOCKED
+                displayState = displayState
             )
         }
     }
