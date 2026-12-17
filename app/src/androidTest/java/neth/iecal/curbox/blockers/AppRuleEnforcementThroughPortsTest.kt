@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
+import neth.iecal.curbox.data.models.AppRuleGuardianSkip
+import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.ForegroundSession
@@ -28,6 +30,7 @@ import neth.iecal.curbox.domain.apprules.ForegroundReadState
 import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
+import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -75,6 +78,31 @@ class AppRuleEnforcementThroughPortsTest {
             fixture.bringToFront(DENIED)
             awaitQuiescent(fixture.blocker)
             assertTrue("no rule yet, so nothing is covered", fixture.windows.shown.isEmpty())
+            assertEquals(0, fixture.effects.homeCount.get())
+
+            input.change(Settings(appRuleSnapshot = deniedAppRule()))
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+            assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
+    /**
+     * The temporary allow is the only thing that changes. The rule, the usage, and the front app
+     * stay the same, so the cover must follow the allow and nothing else.
+     */
+    @Test
+    fun settingsChangeThatTakesBackTheTemporaryAllowCoversTheFrontAppAndSendsHomeOnce() {
+        val input = ChangingSettings(
+            Settings(appRuleSnapshot = deniedAppRule(), appRuleOverrideState = temporaryAllow())
+        )
+        Fixture(input, fixedNowMs = FIXED_NOW_MS).use { fixture ->
+            fixture.bringToFront(DENIED)
+            awaitQuiescent(fixture.blocker)
+            assertTrue("the source was never asked about $DENIED", DENIED in fixture.askedAbout)
+            assertTrue("the temporary allow did not keep the app open", fixture.windows.shown.isEmpty())
             assertEquals(0, fixture.effects.homeCount.get())
 
             input.change(Settings(appRuleSnapshot = deniedAppRule()))
@@ -296,7 +324,9 @@ class AppRuleEnforcementThroughPortsTest {
     /** With [fakeSettings] the blocker reads no DataStore and the rule is not written to it. */
     private class Fixture(
         private val fakeSettings: AppRuleSettingsInput? = null,
-        clock: VirtualTimeOwnerPost? = null
+        clock: VirtualTimeOwnerPost? = null,
+        /** Fixes the blocker's wall clock and the session times, which the 04:00 use day boundary would move. */
+        private val fixedNowMs: Long? = null
     ) : AutoCloseable {
         /** With a clock, the first look at the screen reads one unknown window slot, so it is rechecked. */
         private val firstLookIsUnsure = clock != null
@@ -327,7 +357,7 @@ class AppRuleEnforcementThroughPortsTest {
                     }
                 }
             }
-            sessions = SpentSessions(System.currentTimeMillis())
+            sessions = SpentSessions(fixedNowMs ?: System.currentTimeMillis())
             val source = DeterministicForegroundObservationSource { trigger ->
                 trigger.eventPackage?.let(askedAbout::add)
                 kinds += trigger.kind
@@ -357,6 +387,7 @@ class AppRuleEnforcementThroughPortsTest {
                     )
                 }
             )
+            fixedNowMs?.let { blocker.wallClockMsProvider = { it } }
             if (clock != null) {
                 // The cover lifts by elapsed time, so that clock moves with the virtual one.
                 blocker.elapsedRealtimeMsProvider = { SystemClock.elapsedRealtime() + clock.nowMs }
@@ -417,12 +448,32 @@ class AppRuleEnforcementThroughPortsTest {
         const val DENIED = "com.example.denied"
         const val ALLOWED = "com.example.allowed"
         const val GROUP = "denied-group"
+        const val RULE = "denied-rule"
+
+        /** 12:07:30 UTC. That is 7.5 minutes or more from a 04:00 reset in any time zone. */
+        const val FIXED_NOW_MS = 1_756_642_050_000L
+
+        /** Skips [RULE] for the use day of [FIXED_NOW_MS], which is the one the blocker computes. */
+        fun temporaryAllow(): AppRuleOverrideState {
+            val useDayId = ConfigurableUseDayCalculator().idAt(FIXED_NOW_MS)
+            return AppRuleOverrideState(
+                useDayId = useDayId,
+                skips = listOf(
+                    AppRuleGuardianSkip(
+                        ruleId = RULE,
+                        useDayId = useDayId,
+                        skipUntilMs = FIXED_NOW_MS + 60 * 60_000L,
+                        skipFromMs = FIXED_NOW_MS - 5 * 60_000L
+                    )
+                )
+            )
+        }
 
         fun deniedAppRule() = AppRuleSnapshot(
             appGroups = listOf(AppRuleAppGroup(id = GROUP, name = "Denied", selectedPackages = listOf(DENIED))),
             appRules = listOf(
                 AppRule(
-                    id = "denied-rule",
+                    id = RULE,
                     name = "Denied rule",
                     weekdays = (0..6).toSet(),
                     startMinute = 0,
