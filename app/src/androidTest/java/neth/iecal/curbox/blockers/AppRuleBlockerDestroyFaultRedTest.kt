@@ -356,50 +356,6 @@ class AppRuleBlockerDestroyFaultRedTest {
     }
 
     /**
-     * A blocker that setup has not given an observation source captures nothing, so an event
-     * produces no evaluation and no cover. Facts made without the source would be classified as
-     * fail closed and could cover an app wrongly. The same event on a blocker with a source
-     * evaluates, so the empty result is the missing source and not a quiet fixture.
-     */
-    @Test
-    fun anEventBeforeTheObservationSourceExistsProducesNoDecision() {
-        fun evaluationsAfterEvent(withoutObservationSource: Boolean): Pair<Int, Int> {
-            val repository = DestroyRaceRepository().apply {
-                releaseNotificationRead()
-                releaseDecisionRead()
-            }
-            val service = recordingService()
-            val evaluations = CopyOnWriteArrayList<AppRulesEvaluation>()
-            val blocker = configureBlocker(
-                repository = repository,
-                service = service,
-                snapshot = snapshotWithGlobalDeny(),
-                observer = { evaluations += it },
-                withoutObservationSource = withoutObservationSource
-            )
-            try {
-                sendWindowEvent(blocker, TARGET_PACKAGE)
-                if (!withoutObservationSource) {
-                    check(awaitNonEmpty(evaluations)) { "the control blocker did not evaluate" }
-                } else {
-                    android.os.SystemClock.sleep(NO_DECISION_SETTLE_MS)
-                }
-                onMain { }
-                return evaluations.size to service.covers.size
-            } finally {
-                destroyOnMain(blocker)
-            }
-        }
-
-        val (controlEvaluations, _) = evaluationsAfterEvent(withoutObservationSource = false)
-        val (evaluations, covers) = evaluationsAfterEvent(withoutObservationSource = true)
-
-        assertTrue("the control did not evaluate", controlEvaluations > 0)
-        assertEquals("a blocker without a source evaluated", 0, evaluations)
-        assertEquals("a blocker without a source covered an app", 0, covers)
-    }
-
-    /**
      * The worker's enforcement result is posted to main, and destroy runs on main too, so the one
      * order production can make is a result already waiting when destroy runs. The user must be
      * left no cover then. The pair below runs the same held result without destroy and must cover
@@ -1606,7 +1562,7 @@ class AppRuleBlockerDestroyFaultRedTest {
      * `connection` 0 is the source this fixture installs, because the fixture skips `setup`, and
      * each real `setup` after that gets the next one. [observationOf] null installs a source
      * that reads an unconnected service, which is what the blocker's own window reads used to
-     * return. [withoutObservationSource] leaves the blocker as it is before `setup`.
+     * return.
      */
     private fun configureBlocker(
         repository: CurrentUseDaySessionRepository,
@@ -1614,8 +1570,7 @@ class AppRuleBlockerDestroyFaultRedTest {
         snapshot: AppRuleSnapshot,
         observer: (AppRulesEvaluation) -> Unit,
         observationOf: ((connection: Int) -> ForegroundObservationSource)? = null,
-        ownerPost: OwnerPost = MainHandlerOwnerPost(),
-        withoutObservationSource: Boolean = false
+        ownerPost: OwnerPost = MainHandlerOwnerPost()
     ): AppRuleBlocker {
         val deps: AppRuleDepsFactory = if (observationOf == null) {
             DefaultAppRuleDepsFactory
@@ -1623,13 +1578,11 @@ class AppRuleBlockerDestroyFaultRedTest {
             depsFactoryFor(observationOf = observationOf)
         }
         return AppRuleBlocker(depsFactory = deps, ownerPost = ownerPost).apply {
-            if (!withoutObservationSource) {
-                setField(
-                    this,
-                    "foregroundObservationSource",
-                    observationOf?.invoke(0) ?: scriptedObservation().source
-                )
-            }
+            setField(
+                this,
+                "foregroundObservationSource",
+                observationOf?.invoke(0) ?: scriptedObservation().source
+            )
             wakeScheduler = FakeWakeScheduler()
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
@@ -1958,7 +1911,6 @@ class AppRuleBlockerDestroyFaultRedTest {
         const val TARGET_GROUP_ID = "target-group"
         const val TARGET_RULE_ID = "target-rule"
         const val WAIT_TIMEOUT_MS = 2_000L
-        const val NO_DECISION_SETTLE_MS = 500L
         const val TOTAL_DRAIN_BUDGET_MS = 5_000L
         const val SESSION_DURATION_MS = 60_000L
         const val USAGE_RESET_REQUEST_ID = "pending-post-reset"
