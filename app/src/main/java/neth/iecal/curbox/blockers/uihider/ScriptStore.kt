@@ -2,13 +2,12 @@ package neth.iecal.curbox.blockers.uihider
 
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.featureScope
 import java.io.File
 
 /**
@@ -25,7 +24,7 @@ class ScriptStore(private val file: File) {
     private val lock = Any()
     private val data: HashMap<String, HashMap<String, Any?>> = load()
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scope = featureScope(Dispatchers.IO)
     private var flushJob: Job? = null
 
     private fun load(): HashMap<String, HashMap<String, Any?>> {

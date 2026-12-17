@@ -11,9 +11,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import androidx.core.app.NotificationCompat
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -31,7 +29,7 @@ open class BaseBlockingService : AccessibilityService() {
         DataStoreManager(this)
     }
 
-    private val protectionScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val protectionScope = featureScope(Dispatchers.IO)
     private var lastHeartbeatMs = 0L
 
     var lastBackPressTimeStamp: Long =

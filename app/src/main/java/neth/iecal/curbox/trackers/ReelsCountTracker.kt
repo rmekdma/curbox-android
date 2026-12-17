@@ -14,11 +14,10 @@ import android.provider.Settings
 import android.util.LruCache
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.ReelStatsDao
@@ -42,7 +41,7 @@ class ReelsCountTracker {
     private lateinit var reelStatsDao: ReelStatsDao
     private lateinit var crashLogger: CrashLogger
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = featureScope(Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var isOnDisplayCounter = true
@@ -73,7 +72,7 @@ class ReelsCountTracker {
         this.reelStatsDao = db.reelStatsDao()
 
         scope.launch {
-            service.dataStoreManager.settings.collectLatest { settings ->
+            collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 isOnDisplayCounter = settings.isReelCounterOn
                 overlayConfig = settings.reelCounterOverlayConfig
             }

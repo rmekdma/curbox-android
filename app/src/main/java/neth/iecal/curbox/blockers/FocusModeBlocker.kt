@@ -10,11 +10,11 @@ import android.content.IntentFilter
 import android.os.Build
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.featureScope
 import kotlinx.coroutines.withContext
 import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.FocusBlockMode
@@ -56,6 +56,7 @@ class FocusModeBlocker : BaseBlocker() {
 
     // Tracks the active settings-watching coroutine so it can be cancelled on re-setup
     private var settingsJob: kotlinx.coroutines.Job? = null
+    private val scope = featureScope(Dispatchers.IO)
 
     @Synchronized
     private fun updateSuspendedPackages(serviceContext: Context) {
@@ -91,7 +92,7 @@ class FocusModeBlocker : BaseBlocker() {
     private fun turnOffFocusMode() {
         val groupId = focusModeData?.focusGroupData?.groupId
         focusModeData = null
-        CoroutineScope(Dispatchers.IO).launch {
+        scope.launch {
             if (groupId != null) {
                 val db = neth.iecal.curbox.data.db.AppDatabase.getInstance(service)
                 val statsDao = db.focusStatsDao()
@@ -189,7 +190,7 @@ class FocusModeBlocker : BaseBlocker() {
         essentialPackages = essential
 
         AppLog.d("essential package", essentialPackages.toString())
-        CoroutineScope(Dispatchers.IO).launch {
+        scope.launch {
             val db = neth.iecal.curbox.data.db.AppDatabase.getInstance(service)
             val statsDao = db.focusStatsDao()
             val runningSessions = statsDao.getRunningSessions()
@@ -201,8 +202,8 @@ class FocusModeBlocker : BaseBlocker() {
         }
 
         settingsJob?.cancel()
-        settingsJob = CoroutineScope(Dispatchers.IO).launch {
-            service.dataStoreManager.settings.collectLatest { settings ->
+        settingsJob = scope.launch {
+            collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 applySettings(settings)
             }
         }
@@ -254,7 +255,7 @@ class FocusModeBlocker : BaseBlocker() {
             if (intent == null) return
             when (intent.action) {
                 INTENT_ACTION_REFRESH_FOCUS_MODE -> {
-                    CoroutineScope(Dispatchers.IO).launch {
+                    scope.launch {
                         val settings = service.dataStoreManager.settings.first()
                         applySettings(settings)
                     }

@@ -13,6 +13,8 @@ import android.widget.TextView
 import kotlinx.coroutines.*
 import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.MindfulMessageConfig
+import neth.iecal.curbox.services.containFeatureStep
+import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.UsageStatsHelper
 
@@ -23,7 +25,7 @@ class MindfulMessageOverlayManager(private val context: Context) {
     private var windowManager: WindowManager? = null
     private var layoutParams: WindowManager.LayoutParams? = null
 
-    private val scope = CoroutineScope(Dispatchers.Main + Job())
+    private val scope = featureScope(Dispatchers.Main)
     private var updateJob: Job? = null
 
     private var sessionStartTime = 0L
@@ -100,24 +102,27 @@ class MindfulMessageOverlayManager(private val context: Context) {
         updateJob?.cancel()
         updateJob = scope.launch {
             while (isActive) {
-                val todayStats = withContext(Dispatchers.IO) { usageHelper.getForegroundStatsByRelativeDay(0) }
-                val appStat = todayStats.find { it.packageName == pkgName }
+                // A failed round (a settings or Room read) keeps the old text for one second.
+                containFeatureStep {
+                    val todayStats = withContext(Dispatchers.IO) { usageHelper.getForegroundStatsByRelativeDay(0) }
+                    val appStat = todayStats.find { it.packageName == pkgName }
 
-                val appUsageToday = TimeTools.formatTime(appStat?.totalTime ?: 0, false)
-                val totalScreenTime = TimeTools.formatTime(todayStats.sumOf { it.totalTime }, false)
+                    val appUsageToday = TimeTools.formatTime(appStat?.totalTime ?: 0, false)
+                    val totalScreenTime = TimeTools.formatTime(todayStats.sumOf { it.totalTime }, false)
 
-                val liveSessionMs = System.currentTimeMillis() - sessionStartTime
-                val totalSeconds = liveSessionMs / 1000
-                val mins = totalSeconds / 60
-                val secs = totalSeconds % 60
-                val liveSessionStr = if (mins > 0) "${mins}m ${secs}s" else "${secs}s"
+                    val liveSessionMs = System.currentTimeMillis() - sessionStartTime
+                    val totalSeconds = liveSessionMs / 1000
+                    val mins = totalSeconds / 60
+                    val secs = totalSeconds % 60
+                    val liveSessionStr = if (mins > 0) "${mins}m ${secs}s" else "${secs}s"
 
-                val formatted = config.messages
-                    .replace("{app_usage_today}", appUsageToday)
-                    .replace("{screentime_today}", totalScreenTime)
-                    .replace("{live_session_duration}", liveSessionStr)
+                    val formatted = config.messages
+                        .replace("{app_usage_today}", appUsageToday)
+                        .replace("{screentime_today}", totalScreenTime)
+                        .replace("{live_session_duration}", liveSessionStr)
 
-                textView?.text = formatted
+                    textView?.text = formatted
+                }
 
                 delay(1000)
             }

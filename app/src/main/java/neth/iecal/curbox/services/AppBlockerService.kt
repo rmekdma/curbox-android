@@ -8,9 +8,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -70,7 +68,7 @@ class AppBlockerService : BaseBlockingService() {
     private var pluginHost: neth.iecal.curbox.plugins.PluginServiceHost? = null
     private var pluginJob: kotlinx.coroutines.Job? = null
 
-    private val serviceScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val serviceScope = featureScope(Dispatchers.Default)
 
     private val eventChannel = Channel<AccessibilityEvent>(Channel.CONFLATED) { droppedEvent ->
         droppedEvent.recycle()
@@ -88,6 +86,7 @@ class AppBlockerService : BaseBlockingService() {
     override fun onCreate() {
         super.onCreate()
         crashLogger = CrashLogger(this)
+        FeatureFailures.install(crashLogger::logNonFatalError)
         try {
             rikka.shizuku.ShizukuProvider.requestBinderForNonProviderProcess(this)
         } catch (e: Exception) {

@@ -4,10 +4,10 @@ import android.accessibilityservice.AccessibilityService
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.R
 import neth.iecal.curbox.blockers.uihider.NodeFinder
 import neth.iecal.curbox.data.models.AntiUninstallConfig
@@ -37,14 +37,15 @@ class AntiUninstallBlocker : BaseBlocker() {
     private var lastScreenScan = 0L
     private lateinit var service: AppBlockerService
     private var settingsJob: kotlinx.coroutines.Job? = null
+    private val scope = featureScope(Dispatchers.IO)
 
     private var foundCount = 0
     fun setupBlocker(service: BaseBlockingService) {
         if (service !is AppBlockerService) return
         this.service = service
         settingsJob?.cancel()
-        settingsJob = CoroutineScope(Dispatchers.IO).launch {
-            service.dataStoreManager.settings.collectLatest { config = it.antiUninstallConfig2 }
+        settingsJob = scope.launch {
+            collectLatestFeatureSettings(service.dataStoreManager.settings) { config = it.antiUninstallConfig2 }
         }
     }
 
@@ -150,7 +151,7 @@ class AntiUninstallBlocker : BaseBlocker() {
 
     private fun finishUnlock() {
         AntiUninstallManager.removeProtection(service)
-        CoroutineScope(Dispatchers.IO).launch {
+        scope.launch {
             service.dataStoreManager.updateAntiUninstallConfig {
                 it.copy(isEnabled = false, unlockRequestedAtMs = 0L)
             }

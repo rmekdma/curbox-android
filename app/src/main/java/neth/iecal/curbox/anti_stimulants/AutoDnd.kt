@@ -1,15 +1,16 @@
 package neth.iecal.curbox.anti_stimulants
 
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.data.models.AutoDndGroup
 import neth.iecal.curbox.data.models.TimeInterval
 import neth.iecal.curbox.services.AppBlockerService
 import neth.iecal.curbox.services.BaseBlockingService
+import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.containFeatureStep
+import neth.iecal.curbox.services.featureScope
 import java.util.Calendar
 
 class AutoDnd {
@@ -17,6 +18,7 @@ class AutoDnd {
     private var autoDndGroups: List<AutoDndGroup> = emptyList()
     private var settingsJob: Job? = null
     private var tickerJob: Job? = null
+    private val scope = featureScope(Dispatchers.IO)
 
     @Volatile private var isDndRequested = false
 
@@ -24,8 +26,8 @@ class AutoDnd {
         if (service !is AppBlockerService) return
         this.service = service
         settingsJob?.cancel()
-        settingsJob = CoroutineScope(Dispatchers.IO).launch {
-            service.dataStoreManager.settings.collectLatest { settings ->
+        settingsJob = scope.launch {
+            collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 autoDndGroups = settings.autoDndGroups
                 updateDndRequest()
             }
@@ -33,9 +35,9 @@ class AutoDnd {
 
         // Periodic check every minute to handle schedule transitions
         tickerJob?.cancel()
-        tickerJob = CoroutineScope(Dispatchers.Default).launch {
+        tickerJob = scope.launch(Dispatchers.Default) {
             while (true) {
-                updateDndRequest()
+                containFeatureStep { updateDndRequest() }
                 delay(60000)
             }
         }

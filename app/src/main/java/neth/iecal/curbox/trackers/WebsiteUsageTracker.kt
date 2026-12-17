@@ -7,11 +7,11 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.collectFeatureSettings
+import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.WebsiteStatsDao
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
@@ -35,7 +35,7 @@ class WebsiteUsageTracker {
 
     private lateinit var service: BaseBlockingService
     private lateinit var websiteStatsDao: WebsiteStatsDao
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = featureScope(Dispatchers.IO)
 
     // All timing state is read and written on the main thread (accessibility
     // events, the heartbeat and rechecks all post here) so it never races.
@@ -71,7 +71,7 @@ class WebsiteUsageTracker {
 
     private fun startObservingRecheckTime() {
         scope.launch {
-            service.dataStoreManager.settings.collect { settings ->
+            collectFeatureSettings(service.dataStoreManager.settings) { settings ->
                 val enabled = settings.isWebsiteUsageTrackingEnabled
                 val wasEnabled = trackingEnabled
                 trackingEnabled = enabled

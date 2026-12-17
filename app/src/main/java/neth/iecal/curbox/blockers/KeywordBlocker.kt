@@ -17,13 +17,14 @@ import androidx.core.content.edit
 import androidx.room.InvalidationTracker
 import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.containFeatureStep
+import neth.iecal.curbox.services.featureScope
 import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.Constants
 import neth.iecal.curbox.R
@@ -74,6 +75,7 @@ class KeywordBlocker : BaseBlocker() {
     private lateinit var notificationManager: TimerNotification
     private var notifiedCooldownGroupId: String? = null
     private var observationJob: Job? = null
+    private val scope = featureScope(Dispatchers.IO)
     private val observationGuard = Any()
     private var lastObservedSnapshot: WebsiteStatsEntity? = null
     private val blockGuard = Any()
@@ -151,7 +153,7 @@ class KeywordBlocker : BaseBlocker() {
     private fun startObservingDatabase() {
         if (observationJob?.isActive == true) return
 
-        observationJob = CoroutineScope(Dispatchers.IO).launch {
+        observationJob = scope.launch {
             val db = AppDatabase.getInstance(service)
             val dao = db.websiteStatsDao()
             callbackFlow {
@@ -161,14 +163,17 @@ class KeywordBlocker : BaseBlocker() {
                 db.invalidationTracker.addObserver(observer)
                 awaitClose { db.invalidationTracker.removeObserver(observer) }
             }.collect {
-                val date = TimeTools.getCurrentDate()
-                val latest = dao.getStatsForDate(date).maxByOrNull { it.lastVisited }
-                if (latest != null &&
-                    latest.lastVisited > (System.currentTimeMillis() - 2500) &&
-                    markSnapshotAsObserved(latest)
-                ) {
-                    evaluateAndBlock(latest.packageName, latest.urlIdentifier)
-                    AppLog.d("KeywordBlocker", "Evaluated $latest")
+                // A failed round loses one evaluation, not the observation.
+                containFeatureStep {
+                    val date = TimeTools.getCurrentDate()
+                    val latest = dao.getStatsForDate(date).maxByOrNull { it.lastVisited }
+                    if (latest != null &&
+                        latest.lastVisited > (System.currentTimeMillis() - 2500) &&
+                        markSnapshotAsObserved(latest)
+                    ) {
+                        evaluateAndBlock(latest.packageName, latest.urlIdentifier)
+                        AppLog.d("KeywordBlocker", "Evaluated $latest")
+                    }
                 }
             }
         }
@@ -229,7 +234,7 @@ class KeywordBlocker : BaseBlocker() {
             if (recheck > now && (soonest == 0L || recheck < soonest)) soonest = recheck
         }
         if (soonest > now) {
-            CoroutineScope(Dispatchers.IO).launch {
+            scope.launch {
                 service.dataStoreManager.updateNextWebsiteRecheckTime(soonest)
             }
         }
@@ -358,8 +363,8 @@ class KeywordBlocker : BaseBlocker() {
         if (!watchSettings) return
 
         configJob?.cancel()
-        configJob = CoroutineScope(Dispatchers.IO).launch {
-            service.dataStoreManager.settings.collectLatest { settings ->
+        configJob = scope.launch {
+            collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 val keywordConfig =
                     settings.keywordBlockerConfig.upgradeLegacyKeywordGroupConfigs()
                 isTurnedOn = keywordConfig.isActive
@@ -461,7 +466,7 @@ class KeywordBlocker : BaseBlocker() {
         showCooldownNotification(groupId, cooldownEnd)
 
         val date = TimeTools.getCurrentDate()
-        CoroutineScope(Dispatchers.IO).launch {
+        scope.launch {
             val latest = AppDatabase.getInstance(service).websiteStatsDao()
                 .getStatsForDate(date).maxByOrNull { it.lastVisited }
             if (latest != null && latest.lastVisited > (System.currentTimeMillis() - 5000)) {

@@ -11,16 +11,15 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.collectFeatureSettings
+import neth.iecal.curbox.services.featureScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.Constants
@@ -74,7 +73,7 @@ class AppUsageTracker {
     internal var sessionRepositoryOverrideForTesting:
         ((AppDatabase) -> CurrentUseDaySessionRepository)? = null
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = featureScope(Dispatchers.IO)
     private val usageResetCommands = Channel<UsageResetCommand>(Channel.UNLIMITED)
     private var usageResetJob: Job? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -194,26 +193,21 @@ class AppUsageTracker {
         startCleanupHeartbeat()
         settingsJob?.cancel()
         settingsJob = scope.launch {
-            try {
-                service.dataStoreManager.settings.collect { settings ->
-                    mainHandler.post {
-                        try {
-                            if (activeUsageResetCommands > 0) {
-                                // Reset owns the service writer. Keep the latest complete
-                                // settings snapshot and apply it when the barrier opens.
-                                pendingSettingsSnapshot = settings
-                            } else {
-                                applySettingsSnapshot(settings)
-                            }
-                        } catch (error: Exception) {
-                            logNonFatal(error)
+            // A read failure is retried. The old catch ended the collector for good.
+            collectFeatureSettings(service.dataStoreManager.settings) { settings ->
+                mainHandler.post {
+                    try {
+                        if (activeUsageResetCommands > 0) {
+                            // Reset owns the service writer. Keep the latest complete
+                            // settings snapshot and apply it when the barrier opens.
+                            pendingSettingsSnapshot = settings
+                        } else {
+                            applySettingsSnapshot(settings)
                         }
+                    } catch (error: Exception) {
+                        logNonFatal(error)
                     }
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                logNonFatal(error)
             }
         }
     }

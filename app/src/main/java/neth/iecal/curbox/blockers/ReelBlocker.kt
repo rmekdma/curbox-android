@@ -10,11 +10,12 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import com.google.gson.Gson
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.featureScope
 import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.Constants
 import neth.iecal.curbox.R
@@ -51,6 +52,7 @@ class ReelBlocker : BaseBlocker() {
     private var currentDailyCount: Int = 0
     private var currentCountDate: String? = null
     private var settingsJob: Job? = null
+    private val scope = featureScope(Dispatchers.IO)
     private var countJob: Job? = null
     
     private val cooldownViewIdsList = mutableMapOf<String, Long>()
@@ -133,8 +135,8 @@ class ReelBlocker : BaseBlocker() {
         settingsJob?.cancel()
         countJob?.cancel()
 
-        settingsJob = CoroutineScope(Dispatchers.IO).launch {
-            service.dataStoreManager.settings.collectLatest { settings ->
+        settingsJob = scope.launch {
+            collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 reelBlockerConfig = settings.reelBlockerConfig.upgradeLegacyConfig()
                 val config = reelBlockerConfig.config
                 timeBAsedConfig = config?.schedule
@@ -162,7 +164,7 @@ class ReelBlocker : BaseBlocker() {
         countJob?.cancel()
         currentCountDate = date
         val db = AppDatabase.getInstance(service)
-        countJob = CoroutineScope(Dispatchers.IO).launch {
+        countJob = scope.launch {
             db.reelStatsDao().getCountFlow(date).collectLatest { count ->
                 currentDailyCount = count ?: 0
             }

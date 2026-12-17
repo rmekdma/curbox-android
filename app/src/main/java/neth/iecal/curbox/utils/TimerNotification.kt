@@ -42,7 +42,7 @@ class TimerNotification(
     }
 
     private val timerDispatcher = Dispatchers.Default
-    private val scope = CoroutineScope(SupervisorJob() + timerDispatcher)
+    private val scope = neth.iecal.curbox.services.featureScope(timerDispatcher)
     private var timerJob: Job? = null
 
     private var currentTimerId = ""
