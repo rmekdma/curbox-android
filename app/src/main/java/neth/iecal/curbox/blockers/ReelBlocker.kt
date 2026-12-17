@@ -14,7 +14,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.FeatureFailures
 import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.services.featureScope
 import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.Constants
@@ -50,7 +52,7 @@ class ReelBlocker : BaseBlocker() {
     private var timeBAsedConfig : ReelTimeConfig? = null
     private var countBasedConfig : ReelCountConfig? = null
     private var currentDailyCount: Int = 0
-    private var currentCountDate: String? = null
+    @Volatile private var currentCountDate: String? = null
     private var settingsJob: Job? = null
     private val scope = featureScope(Dispatchers.IO)
     private var countJob: Job? = null
@@ -165,8 +167,14 @@ class ReelBlocker : BaseBlocker() {
         currentCountDate = date
         val db = AppDatabase.getInstance(service)
         countJob = scope.launch {
-            db.reelStatsDao().getCountFlow(date).collectLatest { count ->
-                currentDailyCount = count ?: 0
+            containFeatureStep(report = {
+                FeatureFailures.report(it)
+                // The count would stay frozen until midnight, so the next check subscribes again.
+                currentCountDate = null
+            }) {
+                db.reelStatsDao().getCountFlow(date).collectLatest { count ->
+                    currentDailyCount = count ?: 0
+                }
             }
         }
     }

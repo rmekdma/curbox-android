@@ -37,8 +37,18 @@ object FeatureFailures {
         this.sink = sink
     }
 
-    /** Records [error]. Recording must never be the thing that fails, so it swallows its own errors. */
+    @Volatile
+    private var lastReported: Pair<Class<*>, String?>? = null
+
+    /**
+     * Records [error] unless it repeats the previous one. The crash log is small, and a ticker
+     * that fails every second would push every other entry out. Recording must never be the thing
+     * that fails, so it swallows its own errors.
+     */
     fun report(error: Exception) {
+        val kind = error.javaClass to error.message
+        if (kind == lastReported) return
+        lastReported = kind
         try {
             sink(error)
         } catch (_: Throwable) {

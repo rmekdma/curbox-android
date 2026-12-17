@@ -157,6 +157,21 @@ class FeatureScopeTest {
         assertTrue(reported.isEmpty())
     }
 
+    // ---- 기록 ----
+
+    @Test
+    fun aFailureThatRepeatsEveryRoundIsRecordedOnceAndADifferentOneIsStillRecorded() {
+        FeatureFailures.install { reported += it }
+        try {
+            repeat(3) { FeatureFailures.report(IllegalStateException("same")) }
+            FeatureFailures.report(IllegalStateException("other"))
+
+            assertEquals(listOf("same", "other"), reported.map { it.message })
+        } finally {
+            FeatureFailures.install { }
+        }
+    }
+
     // ---- scope와 handler ----
 
     @Test

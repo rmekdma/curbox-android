@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.data.db.AppDatabase
+import neth.iecal.curbox.services.featureScope
 
 /**
  * Deletes usage stats (app usage, website stats, reel counts) older than four
@@ -19,7 +20,7 @@ object UsageStatsCleaner {
     private const val PREFS = "usage_cleanup"
     private const val KEY_LAST_RUN_DAY = "last_run_day"
 
-    private val scope = neth.iecal.curbox.services.featureScope(Dispatchers.IO)
+    private val scope = featureScope(Dispatchers.IO)
     private val watching = AtomicBoolean(false)
 
     /** Keeps a long lived process (the accessibility service) cleaning across midnights. */
