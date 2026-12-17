@@ -43,8 +43,10 @@ class AppRuleOwnershipRatchetTest {
             "synchronized(" to Allowed(
                 4,
                 "GuardianApprovalEvaluationTestGates의 DEBUG test gate. 상태 하나만 감싸고 안에서 기다리거나 다른 lock을 잡지 않는다. " +
-                    "gate는 broadcast로 arm, release하고 AppRuleBlockerGuardianWorkerIntegrationTest가 쓴다. " +
-                    "생성자 주입(wrapSettingsInput)으로 바꾸면 순서가 달라지고 test를 대부분 다시 써야 해서 두었다.",
+                    "AppRuleBlockerGuardianWorkerIntegrationTest의 test 14개가 arm/release broadcast와 GATE_REACHED ack로 쓴다. " +
+                    "wrapSettingsInput으로 바꿔도 같은 지점이 되지 않는다. readCurrent 호출자가 둘(보호자 결과, dismissal)이라 " +
+                    "같은 지점만 잡으려면 추가 상태가 필요하고, arm 거절, 같은 check 재진입, ack 횟수 단언도 다시 만들어야 한다. " +
+                    "그래서 2026-12-17 C1b-F에서 두기로 했다.",
             ),
             ".await()" to Allowed(
                 1,
