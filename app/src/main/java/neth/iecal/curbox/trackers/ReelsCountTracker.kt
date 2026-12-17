@@ -16,6 +16,7 @@ import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.FeatureFailures
 import neth.iecal.curbox.services.collectLatestFeatureSettings
 import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.CrashLogger
@@ -235,7 +236,8 @@ class ReelsCountTracker {
             try {
                 block()
             } catch (error: Exception) {
-                crashLogger.logNonFatalError(error)
+                // onDestroy can post this before setup ran, when crashLogger does not exist yet.
+                FeatureFailures.report(error)
             }
         }
     }
