@@ -127,6 +127,8 @@ class AppRuleEnforcementThroughPortsTest {
      * - the settings flow posts the change; the accessibility service delivers the other app.
      * A worker result is one message here: all the posts of one step, run together. A post the
      * blocker makes to itself runs right after the message that made it.
+     * Orders where another message lands inside such a step, or between a message and the post it
+     * caused, are possible on a device and are not visited here.
      *
      * Two things must hold in every order, seen only through the cover and Home:
      * - a denial that reaches main while the denied app is still the newest app seen covers it,
