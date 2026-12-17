@@ -1620,6 +1620,7 @@ class AppRuleBlocker(
     }
 
     fun updateLiveNotification(foregroundPackage: String? = null) {
+        checkOwner("updateLiveNotification")
         if (!isReadyForChecks()) return
         val runtime = captureRuleRuntime()
         val generation = runtime.generation
