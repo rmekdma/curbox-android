@@ -1749,9 +1749,11 @@ class AppRuleBlocker(
         pendingNotificationPublication = candidate
         // The check above and the framework call below are one main task with no call between.
         try {
-            service.updateForegroundNotification(model)
-            finalizeLiveNotificationSuccess(candidate, model, connectionGeneration, generation)
-            notificationPublicationObserver?.invoke(model)
+            // A failed post is not recorded, so the next refresh with the same content posts again.
+            if (service.updateForegroundNotification(model)) {
+                finalizeLiveNotificationSuccess(candidate, model, connectionGeneration, generation)
+                notificationPublicationObserver?.invoke(model)
+            }
         } finally {
             cleanupPendingNotificationCandidate(candidate)
         }
