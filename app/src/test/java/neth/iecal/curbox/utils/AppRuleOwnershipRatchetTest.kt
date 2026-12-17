@@ -54,17 +54,20 @@ class AppRuleOwnershipRatchetTest {
             ),
         ),
         "domain/apprules/AndroidAppRuleWakeScheduler.kt" to mapOf(
-            "synchronized(" to Allowed(4, "wake 등록을 지키는 leaf lock. 안에서 기다리거나 다른 lock을 잡지 않는다."),
+            "synchronized(" to Allowed(4, "wake 등록 map을 지키는 lock. 알람 해제와 onWake callback은 lock 밖에서 한다."),
         ),
         "domain/apprules/ApplicationWindowProvenanceCache.kt" to mapOf(
-            "@Synchronized" to Allowed(3, "필드 하나(cached)만 지키는 leaf lock. 안에서 기다리거나 다른 lock을 잡지 않는다."),
+            "@Synchronized" to Allowed(3, "필드 하나(cached)만 지키는 lock이다."),
         ),
         "domain/apprules/ForegroundEvidenceContract.kt" to mapOf(
-            "synchronized(" to Allowed(1, "allocationLock. source order 증가 한 줄을 지키는 leaf lock."),
+            "synchronized(" to Allowed(1, "allocationLock. source order 증가 한 줄만 감싼다."),
         ),
         "domain/apprules/SerializedDecisionWorker.kt" to mapOf(
-            "synchronized(" to Allowed(18, "worker 안쪽 상태(stateLock, drainMonitor). ADR 0004가 worker를 IO에 남긴다. main은 이 lock을 잡지 않는다."),
-            ".await()" to Allowed(1, "async { }.await()는 worker 코루틴 안의 suspend이다. thread를 막지 않는다."),
+            "synchronized(" to Allowed(
+                18,
+                "worker 안쪽 상태를 지키는 stateLock(짧은 상태 갱신이고 main의 submit과 stop도 잡는다)과 drain 대기용 drainMonitor. ADR 0004가 worker를 IO에 남긴다.",
+            ),
+            ".await()" to Allowed(1, "evaluateRequestSafely의 async { }.await()는 suspend 함수 안이라 thread를 막지 않는다."),
             ".wait(" to Allowed(
                 1,
                 "drainMonitor.wait. stop(DeadlineDrainStop)의 측정 경로이고 production 생명주기는 부르지 않는다. 쓰는 곳은 SerializedDecisionWorkerTest뿐이다(ticket 14에서 정한다).",
