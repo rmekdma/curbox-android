@@ -156,6 +156,15 @@ internal class HoldingOwnerPost : OwnerPost {
     private val main = MainHandlerOwnerPost()
     private val holdThread = AtomicReference<Thread?>(null)
     private val held = LinkedBlockingQueue<Runnable>()
+    private val frozen = java.util.concurrent.CopyOnWriteArrayList<Runnable>()
+
+    /**
+     * While true, a delayed post (delay above zero) is accepted and never runs, as if the clock
+     * stood still. A post with no delay still goes to main. Use it when a real timer would race
+     * the asserts of a test that moves no time.
+     */
+    @Volatile
+    var freezeDelayedPosts = false
 
     fun holdNextPostOf(thread: Thread) = holdThread.set(thread)
 
@@ -179,14 +188,24 @@ internal class HoldingOwnerPost : OwnerPost {
             held.add(task)
             return true
         }
+        if (freezeDelayedPosts && delayMs > 0L) {
+            frozen += task
+            return true
+        }
         return main.postDelayed(task, delayMs)
     }
 
-    override fun remove(task: Runnable) = main.remove(task)
+    override fun remove(task: Runnable) {
+        frozen.remove(task)
+        main.remove(task)
+    }
 
     override fun isOwnerThread(): Boolean = main.isOwnerThread()
 
-    override fun removeAll() = main.removeAll()
+    override fun removeAll() {
+        frozen.clear()
+        main.removeAll()
+    }
 
     private companion object {
         const val HOLD_WAIT_MS = 10_000L

@@ -30,6 +30,8 @@ import neth.iecal.curbox.domain.apprules.ForegroundReadState
 import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
+import neth.iecal.curbox.testing.ArrivalChooser
+import neth.iecal.curbox.testing.exploreArrivalOrders
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,6 +40,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -111,6 +115,114 @@ class AppRuleEnforcementThroughPortsTest {
 
             assertEquals(listOf(DENIED), fixture.windows.shown.toList())
             assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
+    /**
+     * The settings change that takes the temporary allow away races two more messages: the result
+     * of an evaluation that was still in flight before the change, and the user opening another
+     * app. Each message is delivered by hand, so the test visits every order they can reach main
+     * in. Messages from one thread keep their post order, which is why the order is not free:
+     * - the worker posts the old result, then whatever the change and the other app make it post;
+     * - the settings flow posts the change; the accessibility service delivers the other app.
+     * A worker result is one message here: all the posts of one step, run together. A post the
+     * blocker makes to itself runs right after the message that made it.
+     *
+     * Two things must hold in every order, seen only through the cover and Home:
+     * - a denial that reaches main while the denied app is still the newest app seen covers it,
+     *   once, and sends Home once;
+     * - a denial that reaches main after the user left for the other app does nothing.
+     * A result of the old settings, which allows the app, may arrive at any point before the new
+     * result, because it was posted first. It can never be the last word, so no cover can be lost
+     * to it in this direction. The opposite change (an allow granted while a denial is in flight)
+     * is where a stale result shows, and is a separate scenario.
+     */
+    @Test
+    fun takingBackTheTemporaryAllowIsRightInEveryOrderTheRaceCanArriveIn() {
+        // Derived by hand: with the settings change S, the other app E, and the old result A,
+        // S before E gives 5 orders (the result of S waits behind A) and E before S gives 5
+        // (the result of E is posted first, so it comes before the result of S). 10 in all.
+        exploreArrivalOrders(expectedOrders = 10, ::settingsChangeRacesInFlightResultAndOtherApp)
+    }
+
+    private fun settingsChangeRacesInFlightResultAndOtherApp(chooser: ArrivalChooser) {
+        val port = HoldingOwnerPost()
+        val input = ChangingSettings(
+            Settings(appRuleSnapshot = deniedAppRule(), appRuleOverrideState = temporaryAllow())
+        )
+        Fixture(input, fixedNowMs = FIXED_NOW_MS, owner = port).use { fixture ->
+            val blocker = fixture.blocker
+            // From here the worker's posts wait, and no timer runs, so only the test moves time.
+            port.freezeDelayedPosts = true
+            blocker.decisionOutcomeSinkObserver = { port.holdNextPostOf(Thread.currentThread()) }
+            // The worker is one thread, so what it posted first is delivered first.
+            val workerPosts = ArrayDeque<Pair<String, List<Runnable>>>()
+            fun collectWorkerPosts(label: String) {
+                awaitQuiescent(blocker)
+                port.drainHeld().takeIf { it.isNotEmpty() }?.let { workerPosts += label to it }
+            }
+
+            fixture.bringToFront(DENIED)
+            collectWorkerPosts(OLD_RESULT)
+            assertTrue("the evaluation in flight posted nothing", workerPosts.isNotEmpty())
+            assertTrue("the temporary allow did not keep the app open", fixture.windows.shown.isEmpty())
+
+            var changePending = true
+            var otherAppPending = true
+            var shownWhenOtherAppSeen = -1
+            val ran = ArrayList<String>()
+            while (true) {
+                val options = buildList {
+                    workerPosts.firstOrNull()?.let { add(it.first) }
+                    if (changePending) add(CHANGE)
+                    if (otherAppPending) add(OTHER_APP)
+                }
+                if (options.isEmpty()) break
+                val pick = chooser.choose(options)
+                ran += pick
+                when (pick) {
+                    CHANGE -> {
+                        changePending = false
+                        val published = CountDownLatch(1)
+                        blocker.runtimePublicationBeforeWorkerHandoff = { published.countDown() }
+                        input.change(Settings(appRuleSnapshot = deniedAppRule()))
+                        assertTrue("the change never reached main", published.await(10, TimeUnit.SECONDS))
+                        collectWorkerPosts("result-of-$pick")
+                    }
+                    OTHER_APP -> {
+                        otherAppPending = false
+                        fixture.bringToFront(ALLOWED)
+                        collectWorkerPosts("result-of-$pick")
+                        shownWhenOtherAppSeen = fixture.windows.shown.size
+                    }
+                    else -> {
+                        val (_, posts) = workerPosts.removeFirst()
+                        onMain { posts.forEach(Runnable::run) }
+                        collectWorkerPosts("result-of-$pick")
+                    }
+                }
+            }
+            awaitQuiescent(blocker)
+
+            val deniedResultSeenInTime = ran.indexOf("result-of-$CHANGE").let {
+                assertTrue("the change produced no result", it >= 0)
+                it < ran.indexOf(OTHER_APP)
+            }
+            val shown = fixture.windows.shown.toList()
+            val homeCount = fixture.effects.homeCount.get()
+            assertEquals(
+                "a denial reached the cover after the user had left $DENIED",
+                shownWhenOtherAppSeen,
+                shown.size
+            )
+            if (deniedResultSeenInTime) {
+                assertEquals("the denial was lost", listOf(DENIED), shown)
+                assertTrue("the cover is gone", fixture.windows.isCovered(DENIED))
+                assertEquals("Home was not sent exactly once", 1, homeCount)
+            } else {
+                assertTrue("covered after the user left: $shown", shown.isEmpty())
+                assertEquals("Home was sent for an app the user had left", 0, homeCount)
+            }
         }
     }
 
@@ -326,7 +438,9 @@ class AppRuleEnforcementThroughPortsTest {
         private val fakeSettings: AppRuleSettingsInput? = null,
         clock: VirtualTimeOwnerPost? = null,
         /** Fixes the blocker's wall clock and the session times, which the 04:00 use day boundary would move. */
-        private val fixedNowMs: Long? = null
+        private val fixedNowMs: Long? = null,
+        /** Where the blocker posts. Ignored when [clock] is given. */
+        owner: OwnerPost? = null
     ) : AutoCloseable {
         /** With a clock, the first look at the screen reads one unknown window slot, so it is rechecked. */
         private val firstLookIsUnsure = clock != null
@@ -371,7 +485,7 @@ class AppRuleEnforcementThroughPortsTest {
                 )
             }
             blocker = AppRuleBlocker(
-                ownerPost = clock ?: MainHandlerOwnerPost(),
+                ownerPost = clock ?: owner ?: MainHandlerOwnerPost(),
                 depsFactory = { host, context ->
                     DefaultAppRuleDepsFactory.create(host, context).copy(
                         settingsInput = fakeSettings ?: DataStoreAppRuleSettingsInput(host.dataStoreManager),
@@ -449,6 +563,9 @@ class AppRuleEnforcementThroughPortsTest {
         const val ALLOWED = "com.example.allowed"
         const val GROUP = "denied-group"
         const val RULE = "denied-rule"
+        const val CHANGE = "settings-change"
+        const val OTHER_APP = "other-app-seen"
+        const val OLD_RESULT = "old-result"
 
         /** 12:07:30 UTC. That is 7.5 minutes or more from a 04:00 reset in any time zone. */
         const val FIXED_NOW_MS = 1_756_642_050_000L
