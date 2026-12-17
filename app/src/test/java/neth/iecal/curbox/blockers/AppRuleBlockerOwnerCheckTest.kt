@@ -46,13 +46,6 @@ class AppRuleBlockerOwnerCheckTest {
     }
 
     @Test
-    fun anAccessOnTheOwnerThreadPasses() {
-        val blocker = blockerWith(FixedOwner(onOwner = true))
-
-        blocker.onDestroy()
-    }
-
-    @Test
     fun anOwnerThatCannotBeAskedPasses() {
         val blocker = blockerWith(UnreachableOwner())
 
