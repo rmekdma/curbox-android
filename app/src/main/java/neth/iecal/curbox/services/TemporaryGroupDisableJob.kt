@@ -19,12 +19,16 @@ class TemporaryGroupDisableJob : JobService() {
 
     override fun onStartJob(params: JobParameters?): Boolean {
         scope.launch {
+            var restored = false
             try {
                 containFeatureStep {
                     DataStoreManager(applicationContext).restoreDueTemporaryAppGroups()
+                    restored = true
                 }
             } finally {
-                jobFinished(params, false)
+                // Nothing else restores these groups until the next main process start, so a
+                // failed run asks the system to try again or the restriction would stay off.
+                jobFinished(params, !restored)
             }
         }
         return true
