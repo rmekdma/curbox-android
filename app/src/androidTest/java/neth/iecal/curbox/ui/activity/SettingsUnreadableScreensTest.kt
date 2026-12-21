@@ -96,7 +96,10 @@ class SettingsUnreadableScreensTest {
                 assertNotNull(it.findViewById<View>(R.id.settings_unreadable_retry))
             }
             settingsFile.writeText("{}")
-            scenario.recreate()
+            // Not scenario.recreate(): it waits for RESUMED, and the usage tab opens the
+            // onboarding screen on top while accessibility is off, as it is in a test run.
+            scenario.onActivity { it.recreate() }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             awaitTabs(scenario)
         }
     }
