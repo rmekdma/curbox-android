@@ -6,6 +6,7 @@ import android.os.Build
 import com.google.android.material.color.DynamicColors
 import neth.iecal.curbox.data.sync.SyncGateway
 import neth.iecal.curbox.plugins.PluginRuntime
+import neth.iecal.curbox.services.FeatureFailures
 import neth.iecal.curbox.utils.GuardianSessionRegistry
 
 class Curbox: Application() {
@@ -20,6 +21,8 @@ class Curbox: Application() {
     super.onCreate()
     if (isMainProcess()) {
       GuardianSessionRegistry.initLifecycleCallbacks(this)
+      // Before sync starts, so a failure it contains reaches the crash log and not only logcat.
+      FeatureFailures.install(CrashLogger(this)::logNonFatalError)
       try {
         SyncGateway.init(this)
         if (SyncGateway.provider.isAvailable) SyncGateway.provider.start()
