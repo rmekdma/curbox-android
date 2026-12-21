@@ -12,4 +12,10 @@ interface AppRuleEffects {
 
     /** Starts a separate screen, for example the guardian approval screen. */
     fun startActivity(intent: Intent)
+
+    /**
+     * Shows or removes the notice that app rules are off because the settings cannot be read.
+     * Removing it also removes a notice that an earlier process left showing.
+     */
+    fun setRulesOffNotice(shown: Boolean) {}
 }

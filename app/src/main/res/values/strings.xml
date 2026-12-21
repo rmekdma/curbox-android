@@ -1249,6 +1249,8 @@
     <string name="service_protection_continue">Continue</string>
     <string name="service_protection_help_popup">Phones often stop background apps to save battery. This screen helps Curbox stay active with battery access, auto start, regular checks, and optional recovery through Shizuku. These options make Curbox harder to stop, but cannot guarantee that it will always run.</string>
     <string name="service_protection_channel_name">Service protection</string>
+    <string name="app_rules_off_title">Curbox app rules are off</string>
+    <string name="app_rules_off_text">Curbox cannot read your settings, so your app rules are not working.</string>
     <string name="service_protection_down_title">Curbox blockers stopped</string>
     <string name="service_protection_down_text">Tap to turn them back on so your blocks keep working.</string>
 

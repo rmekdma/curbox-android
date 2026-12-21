@@ -22,6 +22,7 @@ class SettingsCollectorRetryTest {
     private val delays = mutableListOf<Long>()
     private val logged = mutableListOf<Throwable>()
     private val received = mutableListOf<Settings>()
+    private var readFailures = 0
 
     private suspend fun collect(input: ScriptedInput, pause: suspend (Long) -> Unit = { delays += it }) =
         collectSettingsWithRetry(
@@ -29,6 +30,7 @@ class SettingsCollectorRetryTest {
             baseDelayMs = BASE,
             ceilingDelayMs = CEILING,
             onFailure = { logged += it },
+            onReadFailure = { readFailures++ },
             pause = pause
         ) { received += it }
 
@@ -69,6 +71,29 @@ class SettingsCollectorRetryTest {
         collect(input)
 
         assertEquals(listOf("unreadable", "corrupt"), logged.map { it.message })
+    }
+
+    /** The notice hangs on this: a failed cleanup write is not "the settings cannot be read". */
+    @Test
+    fun aFailedPrepareIsNotReportedAsAReadFailure() = runBlocking {
+        val input = ScriptedInput(Attempt.Emit(SETTINGS), prepareFailure = IOException("disk full"))
+
+        collect(input)
+
+        assertEquals(1, logged.size)
+        assertEquals(0, readFailures)
+    }
+
+    @Test
+    fun aFailedReadIsReportedOnceWhileItKeepsFailingTheSameWay() = runBlocking {
+        val input = ScriptedInput(
+            *Array(3) { Attempt.Fail(IOException("unreadable")) },
+            Attempt.Emit(SETTINGS)
+        )
+
+        collect(input)
+
+        assertEquals(1, readFailures)
     }
 
     @Test
