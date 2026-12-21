@@ -44,17 +44,13 @@ object TestSettingsPatch {
         val merged: JsonObject = gson.toJsonTree(current).asJsonObject
         patchObject.entrySet().forEach { (key, value) -> merged.add(key, value) }
 
-        // The sentinel identity distinguishes "parsed" from the serializer's silent fallback to its default.
-        val sentinel = Settings()
-        val result = try {
-            GsonSerializer(gson, Settings::class.java, sentinel)
+        return try {
+            GsonSerializer(gson, Settings::class.java, Settings())
                 .readFrom(ByteArrayInputStream(gson.toJson(merged).toByteArray()))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            throw TestSettingsPatchRejected("production read path failed: ${e.message}")
+            throw TestSettingsPatchRejected("production read path failed: ${e.cause?.message ?: e.message}")
         }
-        if (result === sentinel) throw TestSettingsPatchRejected("production read path rejected the merged settings")
-        return result
     }
 }

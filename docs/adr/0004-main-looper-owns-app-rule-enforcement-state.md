@@ -24,3 +24,7 @@ ready는 collector의 첫 emission에서만 만든다. 별도의 초기 읽기�
 
 - 재연결 정리는 없다. `AppRuleBlocker`는 한 연결만 맡는다(`setup`은 객체마다 한 번, `onDestroy` 뒤에는 거부한다). 서비스 연결이 새로 생기면 서비스 객체가 새 `AppRuleBlocker`와 새 가림막을 만들고, 옛 객체는 `onDestroy`에서 가림막을 제거한다. 위 "재연결의 동기 정리"는 `onDestroy`의 정리를 뜻한다.
 - gate가 쓸 수 없는 결과는 이유별로 끝난다. gate와 전송 직전이 같은 분류(`classifyGuardianOutcome`)를 쓰고, 전송 시점에 어긋나도 마찬가지다. trigger를 post하는 것은 worker가 교체된 경우와 평가 window가 만료된 경우뿐이다(`refreshAfterUnusableGuardianOutcome`과 전송 뒤 `finally`). 확인이 이미 현재가 아닌 경우는 끝낼 확인이 없다. 결과의 runtime revision이 최신보다 낡은 경우(SUPERSEDED)는 새 revision의 publication이 이미 자기 평가를 보냈기 때문에 조용히 끝난다. 설정이 적용된 설정과 다른 경우(SETTINGS_DIFFER)는 collector의 다음 값을 기다리며 조용히 끝난다. 둘 다 확인 timeout이 아직 걸려 있다. 일치(MATCH)한 뒤의 실패와 예외는 FAILED다. 위 gate 문단의 "맞지 않는 결과는 trigger를 post한다"와 "전송 시점의 비교가 어긋나도 trigger다"는 이 규칙으로 대체한다.
+
+## 2026-12-22 추가: parse 실패는 예외가 된다
+
+위 "설정 값의 순서"의 "현재 코드는 parse 실패를 빈 규칙으로 읽는다(fail-open)"는 더 이상 맞지 않는다. serializer는 읽을 수 없는 내용(0 byte, 공백, `null` 문서, 실패한 plugin migration 포함)에 `CorruptionException`을 던지고, corruption handler를 두지 않으므로 파일은 그대로 남고 그 위의 쓰기도 실패한다. 파일이 없으면 지금처럼 기본값이다. 같은 곳에서 "따로 정한다"고 미룬 것은 이렇게 정했다. 서비스가 ready 전에 읽지 못하면 앱 규칙이 꺼졌다는 알림을 띄운다. UI process는 설정을 읽을 수 없다는 화면을 보이고 편집을 막는다. 앱 안의 설정 초기화와 마지막 정상 사본은 만들지 않는다.

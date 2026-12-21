@@ -65,7 +65,7 @@ class DataStoreAppRuleSettingsInput(
 
 /**
  * Collects [AppRuleSettingsInput.updates] until cancelled. A read failure ([IOException], which
- * includes the plugin migration failure) is retried after a backoff that doubles from
+ * includes unreadable settings content) is retried after a backoff that doubles from
  * [baseDelayMs] up to [ceilingDelayMs]. A delivered value resets the backoff.
  *
  * [AppRuleSettingsInput.prepare] runs once first, never again on a retry. If it throws,
