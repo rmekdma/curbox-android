@@ -14,6 +14,7 @@ import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.R
 import neth.iecal.curbox.blockers.AppRuleBlocker
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
+import neth.iecal.curbox.testing.AwakeScreenRule
 import neth.iecal.curbox.ui.fragments.main.usage.AllAppsUsageFragment
 import neth.iecal.curbox.utils.DataStoreManager
 import org.junit.Assert.assertArrayEquals
@@ -24,6 +25,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -34,7 +36,9 @@ import org.junit.runner.RunWith
  * process starts. A run without `-e brokenSettings true` skips. Run ONE method per process:
  *
  * ```
- * adb shell "run-as neth.iecal.curbox.debug sh -c 'echo {\"todoAwardLedger\":5} > files/datastore/settings.json'"
+ * printf '{"todoAwardLedger":5}' > broken.json
+ * adb push broken.json /data/local/tmp/broken.json
+ * adb shell run-as neth.iecal.curbox.debug cp /data/local/tmp/broken.json files/datastore/settings.json
  * adb shell am instrument -w -e brokenSettings true \
  *   -e class neth.iecal.curbox.ui.activity.SettingsUnreadableScreensTest#<method> \
  *   neth.iecal.curbox.debug.test/neth.iecal.curbox.testing.CurboxTestRunner
@@ -44,6 +48,9 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class SettingsUnreadableScreensTest {
+    @get:Rule
+    val awakeScreen = AwakeScreenRule()
+
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val settingsFile = File(context.filesDir, "datastore/settings.json")
 
