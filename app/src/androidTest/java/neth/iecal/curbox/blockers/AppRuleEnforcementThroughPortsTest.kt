@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Enforcement seen only through its ports. Facts come in through the observation source and
  * settings through the real DataStore. What goes out is a cover on the windows port and Home on
  * the effects port. Nothing here reaches into the blocker.
+ * The screen race also reads the wake port and the waits the owner port holds.
  */
 @RunWith(AndroidJUnit4::class)
 class AppRuleEnforcementThroughPortsTest {
@@ -136,8 +137,8 @@ class AppRuleEnforcementThroughPortsTest {
      * - a denial that reaches main after the user left for the other app does nothing.
      * A result of the old settings, which allows the app, may arrive at any point before the new
      * result, because it was posted first. It can never be the last word, so no cover can be lost
-     * to it in this direction. The opposite change (an allow granted while a denial is in flight)
-     * is where a stale result shows, and is a separate scenario.
+     * to it in this direction. A stale result shows in the opposite change, which is
+     * [grantingTheTemporaryAllowIsRightInEveryOrderTheRaceCanArriveIn].
      */
     @Test
     fun takingBackTheTemporaryAllowIsRightInEveryOrderTheRaceCanArriveIn() {
@@ -148,64 +149,11 @@ class AppRuleEnforcementThroughPortsTest {
     }
 
     private fun settingsChangeRacesInFlightResultAndOtherApp(chooser: ArrivalChooser) {
-        val port = HoldingOwnerPost()
-        val input = ChangingSettings(
-            Settings(appRuleSnapshot = deniedAppRule(), appRuleOverrideState = temporaryAllow())
-        )
-        Fixture(input, fixedNowMs = FIXED_NOW_MS, owner = port).use { fixture ->
-            val blocker = fixture.blocker
-            // From here the worker's posts wait, and no timer runs, so only the test moves time.
-            port.freezeDelayedPosts = true
-            blocker.decisionOutcomeSinkObserver = { port.holdNextPostOf(Thread.currentThread()) }
-            // The worker is one thread, so what it posted first is delivered first.
-            val workerPosts = ArrayDeque<Pair<String, List<Runnable>>>()
-            fun collectWorkerPosts(label: String) {
-                awaitQuiescent(blocker)
-                port.drainHeld().takeIf { it.isNotEmpty() }?.let { workerPosts += label to it }
-            }
-
-            fixture.bringToFront(DENIED)
-            collectWorkerPosts(OLD_RESULT)
-            assertTrue("the evaluation in flight posted nothing", workerPosts.isNotEmpty())
-            assertTrue("the temporary allow did not keep the app open", fixture.windows.shown.isEmpty())
-
-            var changePending = true
-            var otherAppPending = true
-            var shownWhenOtherAppSeen = -1
-            val ran = ArrayList<String>()
-            while (true) {
-                val options = buildList {
-                    workerPosts.firstOrNull()?.let { add(it.first) }
-                    if (changePending) add(CHANGE)
-                    if (otherAppPending) add(OTHER_APP)
-                }
-                if (options.isEmpty()) break
-                val pick = chooser.choose(options)
-                ran += pick
-                when (pick) {
-                    CHANGE -> {
-                        changePending = false
-                        val published = CountDownLatch(1)
-                        blocker.runtimePublicationBeforeWorkerHandoff = { published.countDown() }
-                        input.change(Settings(appRuleSnapshot = deniedAppRule()))
-                        assertTrue("the change never reached main", published.await(10, TimeUnit.SECONDS))
-                        collectWorkerPosts("result-of-$pick")
-                    }
-                    OTHER_APP -> {
-                        otherAppPending = false
-                        fixture.bringToFront(ALLOWED)
-                        collectWorkerPosts("result-of-$pick")
-                        shownWhenOtherAppSeen = fixture.windows.shown.size
-                    }
-                    else -> {
-                        val (_, posts) = workerPosts.removeFirst()
-                        onMain { posts.forEach(Runnable::run) }
-                        collectWorkerPosts("result-of-$pick")
-                    }
-                }
-            }
-            awaitQuiescent(blocker)
-
+        raceSettingsChangeWithResultInFlight(
+            chooser,
+            before = Settings(appRuleSnapshot = deniedAppRule(), appRuleOverrideState = temporaryAllow()),
+            after = Settings(appRuleSnapshot = deniedAppRule())
+        ) { fixture, ran, shownWhenOtherAppSeen ->
             val deniedResultSeenInTime = ran.indexOf("result-of-$CHANGE").let {
                 assertTrue("the change produced no result", it >= 0)
                 it < ran.indexOf(OTHER_APP)
@@ -225,6 +173,240 @@ class AppRuleEnforcementThroughPortsTest {
                 assertTrue("covered after the user left: $shown", shown.isEmpty())
                 assertEquals("Home was sent for an app the user had left", 0, homeCount)
             }
+        }
+    }
+
+    /**
+     * The other direction: the temporary allow is granted while the denial of the front app is
+     * still in flight. The messages, their sources, and the orders not visited are those of
+     * [takingBackTheTemporaryAllowIsRightInEveryOrderTheRaceCanArriveIn], so there are 10 orders
+     * again: the grant before the other app gives 5, the other app before the grant gives 5.
+     *
+     * The old result now denies the app, so it must count only while nothing newer reached main:
+     * - before the grant and before the other app, it covers once and sends Home once;
+     * - after either of them, it shows no cover and sends no Home.
+     * A grant that reaches main while the user is still on the app also leaves it uncovered. When
+     * the user left first, the cover waits for the lift grace, a timer that never runs here.
+     */
+    @Test
+    fun grantingTheTemporaryAllowIsRightInEveryOrderTheRaceCanArriveIn() {
+        exploreArrivalOrders(expectedOrders = 10, ::grantRacesInFlightDenialAndOtherApp)
+    }
+
+    private fun grantRacesInFlightDenialAndOtherApp(chooser: ArrivalChooser) {
+        raceSettingsChangeWithResultInFlight(
+            chooser,
+            before = Settings(appRuleSnapshot = deniedAppRule()),
+            after = Settings(appRuleSnapshot = deniedAppRule(), appRuleOverrideState = temporaryAllow())
+        ) { fixture, ran, _ ->
+            val oldResultAt = ran.indexOf(OLD_RESULT)
+            val shown = fixture.windows.shown.toList()
+            val homeCount = fixture.effects.homeCount.get()
+            if (oldResultAt < ran.indexOf(CHANGE) && oldResultAt < ran.indexOf(OTHER_APP)) {
+                assertEquals("the denial was lost", listOf(DENIED), shown)
+                assertEquals("Home was not sent exactly once", 1, homeCount)
+            } else {
+                assertTrue("covered by a denial that was out of date: $shown", shown.isEmpty())
+                assertEquals("Home was sent by a denial that was out of date", 0, homeCount)
+            }
+            if (ran.indexOf(CHANGE) < ran.indexOf(OTHER_APP)) {
+                assertFalse("the allowed app stayed covered", fixture.windows.isCovered(DENIED))
+            }
+        }
+    }
+
+    /**
+     * The denied app comes to the front under [before]. While its result is still in flight, the
+     * settings become [after] and the user opens another app. [verify] runs after every message
+     * was delivered, with the messages in the order they ran.
+     */
+    private fun raceSettingsChangeWithResultInFlight(
+        chooser: ArrivalChooser,
+        before: Settings,
+        after: Settings,
+        verify: (fixture: Fixture, ran: List<String>, shownWhenOtherAppSeen: Int) -> Unit
+    ) {
+        val port = HoldingOwnerPost()
+        val input = ChangingSettings(before)
+        Fixture(input, fixedNowMs = FIXED_NOW_MS, owner = port).use { fixture ->
+            val blocker = fixture.blocker
+            val worker = HeldWorker(port, blocker)
+
+            fixture.bringToFront(DENIED)
+            worker.collect(OLD_RESULT)
+            assertTrue("the evaluation in flight posted nothing", worker.next != null)
+            assertTrue("covered before any result reached main", fixture.windows.shown.isEmpty())
+
+            var changePending = true
+            var otherAppPending = true
+            var shownWhenOtherAppSeen = -1
+            val ran = ArrayList<String>()
+            while (true) {
+                val options = buildList {
+                    worker.next?.let(::add)
+                    if (changePending) add(CHANGE)
+                    if (otherAppPending) add(OTHER_APP)
+                }
+                if (options.isEmpty()) break
+                val pick = chooser.choose(options)
+                ran += pick
+                when (pick) {
+                    CHANGE -> {
+                        changePending = false
+                        val published = CountDownLatch(1)
+                        blocker.runtimePublicationBeforeWorkerHandoff = { published.countDown() }
+                        input.change(after)
+                        assertTrue("the change never reached main", published.await(10, TimeUnit.SECONDS))
+                        worker.collect("result-of-$pick")
+                    }
+                    OTHER_APP -> {
+                        otherAppPending = false
+                        fixture.bringToFront(ALLOWED)
+                        worker.collect("result-of-$pick")
+                        shownWhenOtherAppSeen = fixture.windows.shown.size
+                    }
+                    else -> worker.deliverNext()
+                }
+            }
+            awaitQuiescent(blocker)
+            verify(fixture, ran, shownWhenOtherAppSeen)
+        }
+    }
+
+    /**
+     * The screen turns off and on again while a denial is still in flight. The messages:
+     * - the worker posts the old denial, then the result of the screen going off, then the result
+     *   of the look after the wake;
+     * - the system sends screen off, then screen on;
+     * - screen on asks for a look after 300 ms, and that timer running out is a message too.
+     * So there are two chains, worker (denial, off result, wake result) and screen (off, on,
+     * look), with off before the off result and the look before the wake result: 9 orders.
+     * Not visited: a message inside a worker step or between a message and the post it caused,
+     * USER_PRESENT and a locked keyguard, a second screen off, and any timer but that look and
+     * the wait for the guardian screen.
+     *
+     * The old denial can reach a dark screen. It is applied there, as the late denial rule in
+     * section 5 of docs/architecture/app-rule-enforcement.md says: a denial is dropped only when
+     * the app is proven gone from an unlocked screen. So Home is not counted for the old denial.
+     * What must hold in every order:
+     * - screen off lifts the cover at once, and no cover is left after its result;
+     * - a guardian screen still waiting to open never opens;
+     * - no wake is armed while the screen is dark;
+     * - after the wake the app is denied again: covered and sent Home.
+     */
+    @Test
+    fun screenOffAndOnAroundADenialIsRightInEveryOrderTheRaceCanArriveIn() {
+        exploreArrivalOrders(expectedOrders = 9, ::screenTurnsOffAndOnAroundInFlightDenial)
+    }
+
+    private fun screenTurnsOffAndOnAroundInFlightDenial(chooser: ArrivalChooser) {
+        val port = HoldingOwnerPost()
+        val input = ChangingSettings(Settings(appRuleSnapshot = deniedAppRule()))
+        Fixture(input, fixedNowMs = FIXED_NOW_MS, owner = port).use { fixture ->
+            val worker = HeldWorker(port, fixture.blocker)
+
+            fixture.bringToFront(DENIED)
+            worker.collect(OLD_RESULT)
+            assertTrue("the evaluation in flight posted nothing", worker.next != null)
+
+            val screen = ArrayDeque(listOf(SCREEN_OFF, SCREEN_ON, WAKE_LOOK))
+            var screenDark = false
+            var wakeLook: Runnable? = null
+            val ran = ArrayList<String>()
+            while (true) {
+                val options = listOfNotNull(worker.next, screen.firstOrNull())
+                if (options.isEmpty()) break
+                val pick = chooser.choose(options)
+                ran += pick
+                if (pick == screen.firstOrNull()) screen.removeFirst()
+                when (pick) {
+                    SCREEN_OFF -> {
+                        fixture.turnScreenOff()
+                        screenDark = true
+                        worker.collect("result-of-$pick")
+                        assertFalse("screen off left the cover", fixture.windows.isCovered(DENIED))
+                    }
+                    SCREEN_ON -> {
+                        val earlier = port.frozenPosts().toSet()
+                        fixture.turnScreenOn()
+                        screenDark = false
+                        wakeLook = port.frozenPosts().single { it !in earlier }
+                        worker.collect("result-of-$pick")
+                    }
+                    WAKE_LOOK -> {
+                        onMain { checkNotNull(wakeLook).run() }
+                        worker.collect("result-of-$pick")
+                    }
+                    OLD_RESULT -> {
+                        val waiting = port.frozenPosts().size
+                        worker.deliverNext()
+                        assertTrue(
+                            "the denial left no guardian screen wait to cancel",
+                            port.frozenPosts().size > waiting
+                        )
+                        if (SCREEN_OFF !in ran) {
+                            assertTrue(
+                                "the denial armed no wake, so the dark screen check proves nothing",
+                                fixture.wakes.hasScheduled(DENIED)
+                            )
+                        }
+                    }
+                    "result-of-$SCREEN_OFF" -> {
+                        worker.deliverNext()
+                        assertFalse("a cover outlived the screen off result", fixture.windows.isCovered(DENIED))
+                        // Whatever still waits runs out now, apart from the look that is a message.
+                        onMain { port.frozenPosts().filter { it !== wakeLook }.forEach(Runnable::run) }
+                        assertTrue("the guardian screen opened after screen off", fixture.effects.started.isEmpty())
+                    }
+                    "result-of-$WAKE_LOOK" -> {
+                        val homeBefore = fixture.effects.homeCount.get()
+                        worker.deliverNext()
+                        assertEquals(
+                            "the denial after the wake did not send Home",
+                            homeBefore + 1,
+                            fixture.effects.homeCount.get()
+                        )
+                    }
+                    else -> error("no such message: $pick")
+                }
+                if (screenDark) {
+                    assertFalse("a wake is armed on a dark screen", fixture.wakes.hasScheduled(DENIED))
+                }
+            }
+            awaitQuiescent(fixture.blocker)
+
+            assertTrue("the wake produced no result", "result-of-$WAKE_LOOK" in ran)
+            assertTrue("not covered again after the wake", fixture.windows.isCovered(DENIED))
+        }
+    }
+
+    /**
+     * From here the worker's posts to main wait until the test delivers them, and no delayed post
+     * runs by itself, so only the test moves time. All the posts of one worker step are one
+     * message.
+     */
+    private class HeldWorker(private val port: HoldingOwnerPost, private val blocker: AppRuleBlocker) {
+        // The worker is one thread, so what it posted first is delivered first.
+        private val waiting = ArrayDeque<Pair<String, List<Runnable>>>()
+
+        /** The message that arrives next from the worker, if any. */
+        val next: String? get() = waiting.firstOrNull()?.first
+
+        init {
+            port.freezeDelayedPosts = true
+            blocker.decisionOutcomeSinkObserver = { port.holdNextPostOf(Thread.currentThread()) }
+        }
+
+        /** Waits for the worker to finish, then names what it posted [label]. */
+        fun collect(label: String) {
+            awaitQuiescent(blocker)
+            port.drainHeld().takeIf { it.isNotEmpty() }?.let { waiting += label to it }
+        }
+
+        fun deliverNext() {
+            val (label, posts) = waiting.removeFirst()
+            onMain { posts.forEach(Runnable::run) }
+            collect("result-of-$label")
         }
     }
 
@@ -462,6 +644,7 @@ class AppRuleEnforcementThroughPortsTest {
         val kinds = CopyOnWriteArrayList<ObservationKind>()
         val windows = RecordingBlockOverlayWindows()
         val effects = RecordingEffects()
+        val wakes = FakeWakeScheduler()
         val sessions: SpentSessions
         val blocker: AppRuleBlocker
 
@@ -498,7 +681,7 @@ class AppRuleEnforcementThroughPortsTest {
                         ),
                         foregroundObservationSource = source,
                         effects = effects,
-                        newWakeScheduler = { FakeWakeScheduler() },
+                        newWakeScheduler = { wakes },
                         newBlockOverlayWindows = { _, _, _ -> windows }
                     )
                 }
@@ -507,9 +690,9 @@ class AppRuleEnforcementThroughPortsTest {
             if (clock != null) {
                 // The cover lifts by elapsed time, so that clock moves with the virtual one.
                 blocker.elapsedRealtimeMsProvider = { SystemClock.elapsedRealtime() + clock.nowMs }
-                blocker.screenInteractiveProvider = { screenOn }
-                blocker.keyguardLockedProvider = { false }
             }
+            blocker.screenInteractiveProvider = { screenOn }
+            blocker.keyguardLockedProvider = { false }
             instrumentation.runOnMainSync { blocker.setup(service) }
             awaitReady(blocker)
         }
@@ -529,14 +712,22 @@ class AppRuleEnforcementThroughPortsTest {
             }
         }
 
-        /** The system's screen broadcast is protected, so this calls the receiver the blocker registered. */
-        fun turnScreenOff() {
+        private val screenReceiver by lazy {
             instrumentation.runOnMainSync { blocker.setupReceivers() }
-            val receiver = service.registeredReceivers
+            service.registeredReceivers
                 .first { (_, filter) -> filter.hasAction(Intent.ACTION_SCREEN_OFF) }
                 .first
-            screenOn = false
-            instrumentation.runOnMainSync { receiver.onReceive(service, Intent(Intent.ACTION_SCREEN_OFF)) }
+        }
+
+        fun turnScreenOff() = sendScreenBroadcast(Intent.ACTION_SCREEN_OFF, on = false)
+
+        fun turnScreenOn() = sendScreenBroadcast(Intent.ACTION_SCREEN_ON, on = true)
+
+        /** The system's screen broadcast is protected, so this calls the receiver the blocker registered. */
+        private fun sendScreenBroadcast(action: String, on: Boolean) {
+            val receiver = screenReceiver
+            screenOn = on
+            instrumentation.runOnMainSync { receiver.onReceive(service, Intent(action)) }
         }
 
         fun awaitHome() {
@@ -568,6 +759,9 @@ class AppRuleEnforcementThroughPortsTest {
         const val CHANGE = "settings-change"
         const val OTHER_APP = "other-app-seen"
         const val OLD_RESULT = "old-result"
+        const val SCREEN_OFF = "screen-off"
+        const val SCREEN_ON = "screen-on"
+        const val WAKE_LOOK = "wake-look"
 
         /** 12:07:30 UTC. That is 7.5 minutes or more from a 04:00 reset in any time zone. */
         const val FIXED_NOW_MS = 1_756_642_050_000L

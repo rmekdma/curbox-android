@@ -168,6 +168,12 @@ internal class HoldingOwnerPost : OwnerPost {
 
     fun holdNextPostOf(thread: Thread) = holdThread.set(thread)
 
+    /**
+     * The delayed posts frozen and not removed so far, in post order. A test whose message is a
+     * timer running out takes the post from here and runs it on main itself.
+     */
+    fun frozenPosts(): List<Runnable> = ArrayList(frozen)
+
     fun awaitHeld(): Runnable =
         checkNotNull(held.poll(HOLD_WAIT_MS, TimeUnit.MILLISECONDS)) { "no task was held" }
 
