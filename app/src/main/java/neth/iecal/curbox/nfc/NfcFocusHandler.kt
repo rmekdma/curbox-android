@@ -4,10 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import neth.iecal.curbox.blockers.FocusModeBlocker
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.FocusStatsEntity
+import neth.iecal.curbox.services.FeatureFailures
 import neth.iecal.curbox.utils.DataStoreManager
 
 /**
@@ -93,10 +95,9 @@ object NfcFocusHandler {
         val lastWrite = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST_WRITE, 0L)
         if (System.currentTimeMillis() - lastWrite < WRITE_DEBOUNCE_MS) return Result.Debounced
 
-        val dataStore = DataStoreManager(app)
-        val settings = dataStore.settings.first()
-
         return try {
+            val dataStore = DataStoreManager(app)
+            val settings = dataStore.settings.first()
             when (request.action) {
                 "stop" -> stop(app, dataStore, settings)
                 "start" -> start(app, dataStore, settings, request.groupId, request.minutes)
@@ -105,8 +106,11 @@ object NfcFocusHandler {
                     else start(app, dataStore, settings, request.groupId, request.minutes)
                 else -> Result.Invalid
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to handle NFC focus action '${request.action}'", e)
+            FeatureFailures.report(e)
             Result.Invalid
         }
     }

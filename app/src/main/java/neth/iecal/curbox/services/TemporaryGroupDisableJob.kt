@@ -20,7 +20,9 @@ class TemporaryGroupDisableJob : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         scope.launch {
             try {
-                DataStoreManager(applicationContext).restoreDueTemporaryAppGroups()
+                containFeatureStep {
+                    DataStoreManager(applicationContext).restoreDueTemporaryAppGroups()
+                }
             } finally {
                 jobFinished(params, false)
             }

@@ -24,7 +24,9 @@ class PendingSettingsChangeJob : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         scope.launch {
             try {
-                DataStoreManager(applicationContext).applyDuePendingChanges()
+                containFeatureStep {
+                    DataStoreManager(applicationContext).applyDuePendingChanges()
+                }
             } finally {
                 jobFinished(params, false)
             }
