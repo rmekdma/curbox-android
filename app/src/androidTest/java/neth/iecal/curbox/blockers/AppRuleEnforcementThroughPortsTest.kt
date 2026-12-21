@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Enforcement seen only through its ports. Facts come in through the observation source and
  * settings through the real DataStore. What goes out is a cover on the windows port and Home on
  * the effects port. Nothing here reaches into the blocker.
+ * The screen race also reads the wake port and the waits the owner port holds.
  */
 @RunWith(AndroidJUnit4::class)
 class AppRuleEnforcementThroughPortsTest {
@@ -269,6 +270,113 @@ class AppRuleEnforcementThroughPortsTest {
             }
             awaitQuiescent(blocker)
             verify(fixture, ran, shownWhenOtherAppSeen)
+        }
+    }
+
+    /**
+     * The screen turns off and on again while a denial is still in flight. The messages:
+     * - the worker posts the old denial, then the result of the screen going off, then the result
+     *   of the look after the wake;
+     * - the system sends screen off, then screen on;
+     * - screen on asks for a look after 300 ms, and that timer running out is a message too.
+     * So there are two chains, worker (denial, off result, wake result) and screen (off, on,
+     * look), with off before the off result and the look before the wake result: 9 orders.
+     * Not visited: a message inside a worker step or between a message and the post it caused,
+     * USER_PRESENT and a locked keyguard, a second screen off, and any timer but that look and
+     * the wait for the guardian screen.
+     *
+     * The old denial can reach a dark screen. It is applied there, as the late denial rule in
+     * section 5 of docs/architecture/app-rule-enforcement.md says: a denial is dropped only when
+     * the app is proven gone from an unlocked screen. So Home is not counted for the old denial.
+     * What must hold in every order:
+     * - screen off lifts the cover at once, and no cover is left after its result;
+     * - a guardian screen still waiting to open never opens;
+     * - no wake is armed while the screen is dark;
+     * - after the wake the app is denied again: covered and sent Home.
+     */
+    @Test
+    fun screenOffAndOnAroundADenialIsRightInEveryOrderTheRaceCanArriveIn() {
+        exploreArrivalOrders(expectedOrders = 9, ::screenTurnsOffAndOnAroundInFlightDenial)
+    }
+
+    private fun screenTurnsOffAndOnAroundInFlightDenial(chooser: ArrivalChooser) {
+        val port = HoldingOwnerPost()
+        val input = ChangingSettings(Settings(appRuleSnapshot = deniedAppRule()))
+        Fixture(input, fixedNowMs = FIXED_NOW_MS, owner = port).use { fixture ->
+            val worker = HeldWorker(port, fixture.blocker)
+
+            fixture.bringToFront(DENIED)
+            worker.collect(OLD_RESULT)
+            assertTrue("the evaluation in flight posted nothing", worker.next != null)
+
+            val screen = ArrayDeque(listOf(SCREEN_OFF, SCREEN_ON, WAKE_LOOK))
+            var screenDark = false
+            var wakeLook: Runnable? = null
+            val ran = ArrayList<String>()
+            while (true) {
+                val options = listOfNotNull(worker.next, screen.firstOrNull())
+                if (options.isEmpty()) break
+                val pick = chooser.choose(options)
+                ran += pick
+                if (pick == screen.firstOrNull()) screen.removeFirst()
+                when (pick) {
+                    SCREEN_OFF -> {
+                        fixture.turnScreenOff()
+                        screenDark = true
+                        worker.collect("result-of-$pick")
+                        assertFalse("screen off left the cover", fixture.windows.isCovered(DENIED))
+                    }
+                    SCREEN_ON -> {
+                        val earlier = port.frozenPosts().toSet()
+                        fixture.turnScreenOn()
+                        screenDark = false
+                        wakeLook = port.frozenPosts().single { it !in earlier }
+                        worker.collect("result-of-$pick")
+                    }
+                    WAKE_LOOK -> {
+                        onMain { checkNotNull(wakeLook).run() }
+                        worker.collect("result-of-$pick")
+                    }
+                    OLD_RESULT -> {
+                        val waiting = port.frozenPosts().size
+                        worker.deliverNext()
+                        assertTrue(
+                            "the denial left no guardian screen wait to cancel",
+                            port.frozenPosts().size > waiting
+                        )
+                        if (SCREEN_OFF !in ran) {
+                            assertTrue(
+                                "the denial armed no wake, so the dark screen check proves nothing",
+                                fixture.wakes.hasScheduled(DENIED)
+                            )
+                        }
+                    }
+                    "result-of-$SCREEN_OFF" -> {
+                        worker.deliverNext()
+                        assertFalse("a cover outlived the screen off result", fixture.windows.isCovered(DENIED))
+                        // Whatever still waits runs out now, apart from the look that is a message.
+                        onMain { port.frozenPosts().filter { it !== wakeLook }.forEach(Runnable::run) }
+                        assertTrue("the guardian screen opened after screen off", fixture.effects.started.isEmpty())
+                    }
+                    "result-of-$WAKE_LOOK" -> {
+                        val homeBefore = fixture.effects.homeCount.get()
+                        worker.deliverNext()
+                        assertEquals(
+                            "the denial after the wake did not send Home",
+                            homeBefore + 1,
+                            fixture.effects.homeCount.get()
+                        )
+                    }
+                    else -> error("no such message: $pick")
+                }
+                if (screenDark) {
+                    assertFalse("a wake is armed on a dark screen", fixture.wakes.hasScheduled(DENIED))
+                }
+            }
+            awaitQuiescent(fixture.blocker)
+
+            assertTrue("the wake produced no result", "result-of-$WAKE_LOOK" in ran)
+            assertTrue("not covered again after the wake", fixture.windows.isCovered(DENIED))
         }
     }
 
@@ -536,6 +644,7 @@ class AppRuleEnforcementThroughPortsTest {
         val kinds = CopyOnWriteArrayList<ObservationKind>()
         val windows = RecordingBlockOverlayWindows()
         val effects = RecordingEffects()
+        val wakes = FakeWakeScheduler()
         val sessions: SpentSessions
         val blocker: AppRuleBlocker
 
@@ -572,7 +681,7 @@ class AppRuleEnforcementThroughPortsTest {
                         ),
                         foregroundObservationSource = source,
                         effects = effects,
-                        newWakeScheduler = { FakeWakeScheduler() },
+                        newWakeScheduler = { wakes },
                         newBlockOverlayWindows = { _, _, _ -> windows }
                     )
                 }
@@ -581,9 +690,9 @@ class AppRuleEnforcementThroughPortsTest {
             if (clock != null) {
                 // The cover lifts by elapsed time, so that clock moves with the virtual one.
                 blocker.elapsedRealtimeMsProvider = { SystemClock.elapsedRealtime() + clock.nowMs }
-                blocker.screenInteractiveProvider = { screenOn }
-                blocker.keyguardLockedProvider = { false }
             }
+            blocker.screenInteractiveProvider = { screenOn }
+            blocker.keyguardLockedProvider = { false }
             instrumentation.runOnMainSync { blocker.setup(service) }
             awaitReady(blocker)
         }
@@ -603,14 +712,22 @@ class AppRuleEnforcementThroughPortsTest {
             }
         }
 
-        /** The system's screen broadcast is protected, so this calls the receiver the blocker registered. */
-        fun turnScreenOff() {
+        private val screenReceiver by lazy {
             instrumentation.runOnMainSync { blocker.setupReceivers() }
-            val receiver = service.registeredReceivers
+            service.registeredReceivers
                 .first { (_, filter) -> filter.hasAction(Intent.ACTION_SCREEN_OFF) }
                 .first
-            screenOn = false
-            instrumentation.runOnMainSync { receiver.onReceive(service, Intent(Intent.ACTION_SCREEN_OFF)) }
+        }
+
+        fun turnScreenOff() = sendScreenBroadcast(Intent.ACTION_SCREEN_OFF, on = false)
+
+        fun turnScreenOn() = sendScreenBroadcast(Intent.ACTION_SCREEN_ON, on = true)
+
+        /** The system's screen broadcast is protected, so this calls the receiver the blocker registered. */
+        private fun sendScreenBroadcast(action: String, on: Boolean) {
+            val receiver = screenReceiver
+            screenOn = on
+            instrumentation.runOnMainSync { receiver.onReceive(service, Intent(action)) }
         }
 
         fun awaitHome() {
@@ -642,6 +759,9 @@ class AppRuleEnforcementThroughPortsTest {
         const val CHANGE = "settings-change"
         const val OTHER_APP = "other-app-seen"
         const val OLD_RESULT = "old-result"
+        const val SCREEN_OFF = "screen-off"
+        const val SCREEN_ON = "screen-on"
+        const val WAKE_LOOK = "wake-look"
 
         /** 12:07:30 UTC. That is 7.5 minutes or more from a 04:00 reset in any time zone. */
         const val FIXED_NOW_MS = 1_756_642_050_000L
