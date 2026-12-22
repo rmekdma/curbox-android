@@ -1,11 +1,13 @@
 package neth.iecal.curbox.utils
 
+import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
 import com.google.gson.Gson
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,9 +18,9 @@ import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.plugins.PluginCatalog
 import neth.iecal.curbox.plugins.PluginMigrationException
 import org.junit.After
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -77,30 +79,94 @@ class GsonSerializerFileTest {
         assertTrue(settings.appRuleSnapshot.appRules.isEmpty())
     }
 
-    /** The only input that makes a read throw while other parse failures still read defaults. */
+    /**
+     * Every content that cannot be read as settings, as real bytes. None of them may read as
+     * "no rules", and none may be replaced by a write on top.
+     */
+    private fun unreadableContents(): Map<String, ByteArray> {
+        val intact = fixtureText()
+        return mapOf(
+            "truncated json" to intact.substring(0, intact.length / 2),
+            "NUL bytes" to "\u0000".repeat(64),
+            "trailing garbage" to """{"isReelCounterOn":false}garbage""",
+            "top level array" to "[]",
+            "a string in an Int field" to """{"useDayResetHour":"abc"}""",
+            "no bytes" to "",
+            "blanks" to " \n\t  ",
+            "a null document" to "null",
+            "a plugin key that cannot migrate" to UNREADABLE
+        ).mapValues { it.value.toByteArray() }
+    }
+
+    private fun brokenFile(name: String, bytes: ByteArray): File =
+        folder.newFile("$name.json").apply { writeBytes(bytes) }
+
     @Test
-    fun aLegacyPluginKeyThatCannotMigrateFailsTheReadWithAnIOException() = runBlocking {
+    fun unreadableContentFailsEveryReadWithOneFixedCorruptionAndKeepsTheBytes() = runBlocking {
         assertTrue("todo plugin is not on the test classpath", PluginCatalog.factories.any { it.id == TODO })
-        val file = fileWith(UNREADABLE)
-        val fromSerializer = runCatching {
-            serializer().readFrom(ByteArrayInputStream(UNREADABLE.toByteArray()))
-        }.exceptionOrNull()
+        val wrong = unreadableContents().mapNotNull { (name, bytes) ->
+            val file = brokenFile(name, bytes)
+            val store = store(file)
 
-        val fromStore = runCatching { store(file).data.first() }.exceptionOrNull()
+            val reads = List(2) { runCatching { store.data.first() } }
 
-        assertEquals(PluginMigrationException::class.java, fromSerializer?.javaClass)
-        // The store does not hand the serializer's exception through: it wraps it in a plain
-        // IOException, so callers can only rely on the IOException type.
-        assertTrue(fromStore is IOException)
-        assertTrue(
-            generateSequence(fromStore) { it.cause }.any { it is PluginMigrationException }
-        )
-        assertArrayEquals(UNREADABLE.toByteArray(), file.readBytes())
+            // The collector logs a failure once while class and message stay the same.
+            val seen = reads.map { read -> read.exceptionOrNull()?.let { it.javaClass.name to it.message } }
+            val expected = CorruptionException::class.java.name to MESSAGE
+            when {
+                seen != listOf(expected, expected) -> "$name: ${reads.map { it.getOrNull() ?: it.exceptionOrNull() }}"
+                !file.readBytes().contentEquals(bytes) -> "$name: the file changed"
+                else -> null
+            }
+        }
+
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun aWriteOnTopOfUnreadableContentFailsAndKeepsTheBytes() = runBlocking {
+        val wrong = unreadableContents().mapNotNull { (name, bytes) ->
+            val file = brokenFile(name, bytes)
+            var transformRan = false
+
+            val write = runCatching {
+                store(file).updateData { transformRan = true; it.copy(isReelCounterOn = false) }
+            }
+
+            when {
+                write.exceptionOrNull() !is IOException -> "$name: ${write.exceptionOrNull() ?: "accepted"}"
+                transformRan -> "$name: the transform ran"
+                !file.readBytes().contentEquals(bytes) -> "$name: the file changed"
+                else -> null
+            }
+        }
+
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun aFailedPluginMigrationStaysTheCause() = runBlocking {
+        val failure = runCatching { serializer().readFrom(ByteArrayInputStream(UNREADABLE.toByteArray())) }
+            .exceptionOrNull()
+
+        assertEquals(CorruptionException::class.java, failure?.javaClass)
+        assertEquals(PluginMigrationException::class.java, failure?.cause?.javaClass)
+    }
+
+    @Test
+    fun aCancellationDuringTheReadIsNotTurnedIntoCorruption() = runBlocking {
+        val cancelled = CancellationException("cancelled")
+        val serializer = GsonSerializer(Gson(), Settings::class.java, Settings()) { _, _ -> throw cancelled }
+
+        val failure = runCatching { serializer.readFrom(ByteArrayInputStream("{}".toByteArray())) }
+            .exceptionOrNull()
+
+        assertSame(cancelled, failure)
     }
 
     @Test
     fun theSameStoreReadsAgainAfterTheFileIsRepaired() = runBlocking {
-        val file = fileWith(UNREADABLE)
+        val file = fileWith("")
         val store = store(file)
         assertTrue(runCatching { store.data.first() }.exceptionOrNull() is IOException)
 
@@ -111,6 +177,7 @@ class GsonSerializerFileTest {
 
     private companion object {
         const val TODO = "todo"
+        const val MESSAGE = "settings.json cannot be read as settings"
         const val UNREADABLE = """{"todoAwardLedger":5}"""
     }
 }

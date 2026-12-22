@@ -4,6 +4,7 @@ import android.view.accessibility.AccessibilityEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emitAll
@@ -227,6 +228,75 @@ class AppRuleReadyOnFirstSettingsTest {
             fixture.runOnMain(firstValue)
 
             assertTrue(fixture.blocker.isReady)
+            assertEquals(1, fixture.readyCount.get())
+        }
+    }
+
+    // The "app rules are off" notice. It is up only while the settings cannot be read and the
+    // blocker is not ready. The port calls are recorded; the real notification is a device check.
+
+    @Test
+    fun readFailureBeforeReadyShowsTheNoticeAndTheFirstValueCancelsIt() {
+        val input = GatedInput(deniedSettings(), collectFailures = 1)
+        Fixture(listOf(input)).use { fixture ->
+            fixture.setup()
+            input.awaitCollected(2)
+            input.awaitSubscribed()
+            awaitQuiescent(fixture.blocker)
+            assertEquals(listOf(true), fixture.effects.notices.toList())
+
+            input.release()
+            awaitReady(fixture.blocker)
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(true, false), fixture.effects.notices.toList())
+        }
+    }
+
+    /** A previous service process may have left it showing, so the cancel does not depend on a show. */
+    @Test
+    fun aReadFailureAfterReadyShowsNoNotice() {
+        val input = BreaksAfterFirstValueInput(deniedSettings())
+        Fixture(emptyList(), otherInput = input).use { fixture ->
+            fixture.setup()
+            awaitReady(fixture.blocker)
+            awaitQuiescent(fixture.blocker)
+            assertEquals(listOf(false), fixture.effects.notices.toList())
+
+            input.breakStore()
+            input.awaitRetry()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(false), fixture.effects.notices.toList())
+        }
+    }
+
+    @Test
+    fun destroyCancelsTheNotice() {
+        val input = GatedInput(deniedSettings(), collectFailures = Int.MAX_VALUE)
+        Fixture(listOf(input)).use { fixture ->
+            fixture.setup()
+            input.awaitCollected(2)
+            awaitQuiescent(fixture.blocker)
+
+            fixture.destroy()
+
+            assertEquals(listOf(true, false), fixture.effects.notices.toList())
+        }
+    }
+
+    @Test
+    fun aNoticeThatCannotBeChangedDoesNotStopReadiness() {
+        val input = GatedInput(deniedSettings(), collectFailures = 1)
+        Fixture(listOf(input)).use { fixture ->
+            fixture.effects.noticeFailure = SecurityException("notifications refused")
+            fixture.setup()
+            input.awaitCollected(2)
+            input.awaitSubscribed()
+
+            input.release()
+
+            awaitReady(fixture.blocker)
             assertEquals(1, fixture.readyCount.get())
         }
     }
@@ -707,6 +777,31 @@ class AppRuleReadyOnFirstSettingsTest {
         }
     }
 
+    /** Delivers [settings], then fails with an IOException on [breakStore] and never delivers again. */
+    private class BreaksAfterFirstValueInput(private val settings: Settings) : AppRuleSettingsInput {
+        private val broken = CompletableDeferred<Unit>()
+        private val retried = CountDownLatch(1)
+        private val collects = AtomicInteger()
+
+        override val updates: Flow<Settings> = flow {
+            if (collects.incrementAndGet() > 1) {
+                retried.countDown()
+                awaitCancellation()
+            }
+            emit(settings)
+            broken.await()
+            throw IOException("store unreadable")
+        }
+
+        override suspend fun readCurrent(): Settings = settings
+
+        fun breakStore() {
+            broken.complete(Unit)
+        }
+
+        fun awaitRetry() = check(retried.await(WAIT_MS, TimeUnit.MILLISECONDS)) { "the read was never retried" }
+    }
+
     /**
      * The main looper, except that [holdNextPost] keeps the next post instead of queueing it.
      * [removeAll] reaches only what main still holds, as in production, so a kept task survives
@@ -737,6 +832,14 @@ class AppRuleReadyOnFirstSettingsTest {
 
     private class RecordingEffects : AppRuleEffects {
         val homeCount = AtomicInteger()
+        val notices = CopyOnWriteArrayList<Boolean>()
+
+        @Volatile var noticeFailure: RuntimeException? = null
+
+        override fun setRulesOffNotice(shown: Boolean) {
+            notices += shown
+            noticeFailure?.let { throw it }
+        }
 
         override fun pressHome() {
             homeCount.incrementAndGet()
@@ -776,7 +879,9 @@ class AppRuleReadyOnFirstSettingsTest {
         val inputs: List<GatedInput>,
         private val essential: AtomicReference<Set<String>> = AtomicReference(emptySet()),
         private val ownerPost: OwnerPost = MainHandlerOwnerPost(),
-        private val launchableReader: () -> Set<String> = { setOf(DENIED, ALLOWED) }
+        private val launchableReader: () -> Set<String> = { setOf(DENIED, ALLOWED) },
+        /** Replaces [inputs] for a test whose store is not a [GatedInput]. */
+        private val otherInput: AppRuleSettingsInput? = null
     ) : AutoCloseable {
         private val instrumentation = InstrumentationRegistry.getInstrumentation()
         private val service = RecordingService().also {
@@ -804,7 +909,7 @@ class AppRuleReadyOnFirstSettingsTest {
             blocker = AppRuleBlocker(
                 depsFactory = { host, context ->
                     DefaultAppRuleDepsFactory.create(host, context).copy(
-                        settingsInput = inputs[setups.getAndIncrement()],
+                        settingsInput = setups.getAndIncrement().let { otherInput ?: inputs[it] },
                         sessionRepository = SpentSessions(now),
                         packageScopeReader = AppRulePackageScopeReader(
                             launchableReader = launchableReader,

@@ -64,7 +64,7 @@ class ServiceWatchdogJob : JobService() {
     companion object {
         private const val TAG = "ServiceWatchdog"
         private const val JOB_ID = 7711
-        private const val CHANNEL_ID = "service_protection_channel"
+        internal const val CHANNEL_ID = "service_protection_channel"
         private const val NOTIFICATION_ID = 7712
 
         // Stops the reminder from buzzing every watchdog run. We nudge at most once every few hours.

@@ -12,8 +12,8 @@ import org.junit.Test
 
 /**
  * Reads a committed settings.json written by production code in 2026-12 and asserts literal
- * values. GsonSerializer.readFrom turns any failure into Settings(), and Gson silently drops
- * unknown keys, so a renamed field or enum constant shows up here only as a default value.
+ * values. Gson silently drops unknown keys and unknown enum constants, so a renamed field or
+ * enum constant does not fail the read and shows up here only as a missing or default value.
  * Never regenerate the fixture from the current model: that would hide exactly that break.
  */
 class SettingsFixtureTest {

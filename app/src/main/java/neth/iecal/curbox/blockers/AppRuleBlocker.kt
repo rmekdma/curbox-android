@@ -697,7 +697,13 @@ class AppRuleBlocker(
                     input = settingsInput,
                     baseDelayMs = SETTINGS_RETRY_BASE_DELAY_MS,
                     ceilingDelayMs = SETTINGS_RETRY_CEILING_DELAY_MS,
-                    onFailure = ::logNonFatal
+                    onFailure = ::logNonFatal,
+                    // Only while not ready: after that the applied rules keep working.
+                    onReadFailure = {
+                        postToOwner("rules off notice") {
+                            if (awaitingSettingsGeneration == connectionGeneration) setRulesOffNotice(true)
+                        }
+                    }
                 ) { settings ->
                     if (!acceptsSettings(connectionGeneration)) return@collectSettingsWithRetry
                     // Serialize settings emissions with the explicit refresh receiver. The
@@ -726,6 +732,12 @@ class AppRuleBlocker(
         }
     }
 
+    /** A notification that cannot be changed must not stop readiness or the rest of destroy. */
+    private fun setRulesOffNotice(shown: Boolean) {
+        if (!::effects.isInitialized) return
+        runCatching { effects.setRulesOffNotice(shown) }.onFailure(::logNonFatal)
+    }
+
     /** True while [connectionGeneration] is the live connection and can still take settings. */
     private fun acceptsSettings(connectionGeneration: Long): Boolean =
         !destroyed && lifecycleGeneration.get() == connectionGeneration &&
@@ -747,6 +759,7 @@ class AppRuleBlocker(
             lifecycleGeneration.get() != connectionGeneration ||
             awaitingSettingsGeneration != connectionGeneration
         ) return false
+        setRulesOffNotice(false)
         try {
             resetTime = safeResetTime(settings.useDayResetHour, settings.useDayResetMinute)
             useDayGenerationStartedAtMs = settings.useDayGenerationStartedAtMs
@@ -1835,6 +1848,7 @@ class AppRuleBlocker(
         // Window removal is synchronous so no cover outlives the service.
         clearBlockOverlay()
         blockOverlay = null
+        setRulesOffNotice(false)
         settingsJob?.cancel()
         notificationTickJob?.cancel()
         liveNotificationJob?.cancel()

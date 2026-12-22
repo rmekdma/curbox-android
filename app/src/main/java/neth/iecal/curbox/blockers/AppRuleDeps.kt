@@ -1,12 +1,17 @@
 package neth.iecal.curbox.blockers
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.graphics.Rect
+import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import neth.iecal.curbox.CrashLogger
+import neth.iecal.curbox.R
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.RoomCurrentUseDaySessionRepository
 import neth.iecal.curbox.data.db.RoomUsageResetRepository
@@ -23,6 +28,8 @@ import neth.iecal.curbox.domain.apprules.ForegroundObservationSource
 import neth.iecal.curbox.domain.apprules.UsageResetRepository
 import neth.iecal.curbox.ui.overlay.BlockOverlayWindowManager
 import neth.iecal.curbox.services.BaseBlockingService
+import neth.iecal.curbox.services.ServiceWatchdogJob
+import neth.iecal.curbox.ui.activity.FragmentActivity
 import neth.iecal.curbox.utils.DataStoreManager
 import java.io.IOException
 
@@ -58,7 +65,7 @@ class DataStoreAppRuleSettingsInput(
 
 /**
  * Collects [AppRuleSettingsInput.updates] until cancelled. A read failure ([IOException], which
- * includes the plugin migration failure) is retried after a backoff that doubles from
+ * includes unreadable settings content) is retried after a backoff that doubles from
  * [baseDelayMs] up to [ceilingDelayMs]. A delivered value resets the backoff.
  *
  * [AppRuleSettingsInput.prepare] runs once first, never again on a retry. If it throws,
@@ -68,6 +75,9 @@ class DataStoreAppRuleSettingsInput(
  * [onFailure] gets a read failure only when it differs from the previous one, so a store that
  * stays broken is logged once, not on every retry. Cancellation is rethrown. Any other exception
  * ends the collection and reaches the caller.
+ *
+ * [onReadFailure] is called along with [onFailure] for a read failure, never for a failed
+ * [AppRuleSettingsInput.prepare], which may fail on a write while the settings still read.
  */
 internal suspend fun collectSettingsWithRetry(
     input: AppRuleSettingsInput,
@@ -75,6 +85,7 @@ internal suspend fun collectSettingsWithRetry(
     ceilingDelayMs: Long,
     onFailure: (Throwable) -> Unit,
     pause: suspend (Long) -> Unit = { delay(it) },
+    onReadFailure: () -> Unit = {},
     onSettings: suspend (Settings) -> Unit
 ) {
     try {
@@ -101,6 +112,7 @@ internal suspend fun collectSettingsWithRetry(
             if (kind != lastLogged) {
                 lastLogged = kind
                 onFailure(error)
+                onReadFailure()
             }
             val shift = consecutiveFailures.coerceAtMost(MAX_BACKOFF_SHIFT)
             consecutiveFailures++
@@ -151,7 +163,47 @@ class ServiceAppRuleEffects(private val service: BaseBlockingService) : AppRuleE
     override fun pressHome() = service.pressHome()
 
     override fun startActivity(intent: Intent) = service.startActivity(intent)
+
+    override fun setRulesOffNotice(shown: Boolean) {
+        val notifications = service.getSystemService(NotificationManager::class.java)
+        if (!shown) {
+            notifications.cancel(RULES_OFF_NOTIFICATION_ID)
+            return
+        }
+        notifications.createNotificationChannel(
+            NotificationChannel(
+                ServiceWatchdogJob.CHANNEL_ID,
+                service.getString(R.string.service_protection_channel_name),
+                NotificationManager.IMPORTANCE_HIGH
+            )
+        )
+        // The request code keeps this apart from the watchdog's intent for the same activity.
+        val openMainScreen = PendingIntent.getActivity(
+            service,
+            RULES_OFF_NOTIFICATION_ID,
+            Intent(service, FragmentActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        notifications.notify(
+            RULES_OFF_NOTIFICATION_ID,
+            NotificationCompat.Builder(service, ServiceWatchdogJob.CHANNEL_ID)
+                .setContentTitle(service.getString(R.string.app_rules_off_title))
+                .setContentText(service.getString(R.string.app_rules_off_text))
+                .setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .bigText(service.getString(R.string.app_rules_off_text))
+                )
+                .setSmallIcon(R.drawable.icon)
+                .setContentIntent(openMainScreen)
+                .setOnlyAlertOnce(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .build()
+        )
+    }
 }
+
+private const val RULES_OFF_NOTIFICATION_ID = 7715
 
 fun interface AppRuleDepsFactory {
     fun create(service: BaseBlockingService, context: AppRuleDepsContext): AppRuleDeps
