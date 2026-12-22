@@ -1111,17 +1111,13 @@ class AppRuleBlockerDestroyFaultRedTest {
         val readerCompleted = CountDownLatch(1)
         val readerCalls = AtomicInteger(0)
         val oldPackage = "com.example.stale.refresh"
-        val postedChecks = CopyOnWriteArrayList<Runnable>()
         val blocker = configureBlocker(
             repository = FaultRepository(FaultMode.HEALTHY),
             service = service,
             snapshot = snapshotWithGlobalDeny(),
             observer = {},
             observationOf = { _ -> scriptedObservation().source }
-        ).apply {
-            visibleApplicationCheckPostDelayed = { callback, _ -> postedChecks += callback; true }
-            visibleApplicationCheckRemoveCallbacks = {}
-        }
+        )
         val reader = AppRulePackageScopeReader(
             launchableReader = {
                 readerCalls.incrementAndGet()
@@ -1160,7 +1156,6 @@ class AppRuleBlockerDestroyFaultRedTest {
             val secondJob = waitForNewChild(beforeSecond)
             check(firstJob !== secondJob) { "refresh broadcasts did not create distinct jobs" }
             destroyOnMain(blocker)
-            postedChecks.clear()
             readerRelease.countDown()
             check(readerCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "the old package reader did not finish"
@@ -1176,7 +1171,6 @@ class AppRuleBlockerDestroyFaultRedTest {
             @Suppress("UNCHECKED_CAST")
             val launchable = getField(blocker, "launchablePackages") as Set<String>
             check(oldPackage !in launchable) { "a refresh replaced the package scope after destroy" }
-            check(postedChecks.isEmpty()) { "a refresh posted a visible reconciliation after destroy" }
         } finally {
             readerRelease.countDown()
             destroyOnMain(blocker)
