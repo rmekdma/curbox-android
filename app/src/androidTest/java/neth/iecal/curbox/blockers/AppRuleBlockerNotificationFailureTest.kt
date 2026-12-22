@@ -2,6 +2,7 @@ package neth.iecal.curbox.blockers
 
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -15,6 +16,7 @@ import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.ForegroundSession
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.ActiveRootFact
+import neth.iecal.curbox.domain.apprules.AppRuleEffects
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.ApplicationWindowsFact
 import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
@@ -110,6 +112,11 @@ class AppRuleBlockerNotificationFailureTest {
         }
     }
 
+    private class NoEffects : AppRuleEffects {
+        override fun pressHome() = Unit
+        override fun startActivity(intent: Intent) = Unit
+    }
+
     /** One spent session of [DENIED], so the rule has fixed content that never changes. */
     private class SpentSessions(now: Long) : CurrentUseDaySessionRepository {
         val reads = AtomicInteger(0)
@@ -168,6 +175,9 @@ class AppRuleBlockerNotificationFailureTest {
                     DefaultAppRuleDepsFactory.create(host, context).copy(
                         settingsInput = OneValueInput(deniedSettings()),
                         sessionRepository = sessions,
+                        // The production effects ask for the notification manager too, to remove
+                        // the rules off notice, and that must not count as a post attempt.
+                        effects = NoEffects(),
                         packageScopeReader = AppRulePackageScopeReader(
                             launchableReader = { setOf(DENIED) },
                             essentialReader = { emptySet() }
