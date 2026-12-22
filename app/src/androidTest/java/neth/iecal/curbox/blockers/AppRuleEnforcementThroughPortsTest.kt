@@ -36,6 +36,7 @@ import neth.iecal.curbox.testing.exploreArrivalOrders
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -485,6 +486,7 @@ class AppRuleEnforcementThroughPortsTest {
             awaitQuiescent(fixture.blocker)
             assertTrue("the app was never covered", fixture.windows.isCovered(DENIED))
 
+            val oldSettlement = fixture.wakes.getScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY)
             fixture.wakeCancelAllFails = true
             try {
                 fixture.turnScreenOff()
@@ -496,6 +498,12 @@ class AppRuleEnforcementThroughPortsTest {
 
             assertFalse("the cover outlived the screen", fixture.windows.isCovered(DENIED))
             assertTrue("the test must reach the failing cancel", fixture.failedCancelAlls.get() > 0)
+            // The blocker already forgot the old wake, so only a new token can settle the day.
+            assertNotEquals(
+                "the day end wake was not set again",
+                oldSettlement?.token,
+                fixture.wakes.getScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY)?.token
+            )
         }
     }
 

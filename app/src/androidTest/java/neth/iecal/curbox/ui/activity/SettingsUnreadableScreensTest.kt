@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.view.View
 import android.widget.TextView
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -128,6 +129,21 @@ class SettingsUnreadableScreensTest {
                     R.id.approval_confirmation_retry
                 ).forEach { id -> assertEquals(View.GONE, it.findViewById<View>(id).visibility) }
             }
+            assertArrayEquals(broken, settingsFile.readBytes())
+        }
+    }
+
+    @Test
+    fun appPickerClosesInsteadOfCrashing() {
+        val broken = settingsFile.readBytes()
+        ActivityScenario.launch<SelectAppsActivity>(
+            Intent(context, SelectAppsActivity::class.java)
+        ).use { scenario ->
+            val deadline = SystemClock.elapsedRealtime() + 5_000L
+            while (scenario.state != Lifecycle.State.DESTROYED &&
+                SystemClock.elapsedRealtime() < deadline
+            ) SystemClock.sleep(50L)
+            assertEquals(Lifecycle.State.DESTROYED, scenario.state)
             assertArrayEquals(broken, settingsFile.readBytes())
         }
     }
