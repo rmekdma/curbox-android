@@ -28,8 +28,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.GuardianAuthConfig
+import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.databinding.ActivitySelectAppsBinding
 import neth.iecal.curbox.databinding.DialogAddKeywordBinding
 import neth.iecal.curbox.domain.apprules.AppRuleEssentialPackages
@@ -37,6 +39,7 @@ import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.GuardianActivityGate
 import neth.iecal.curbox.utils.GuardianOwnedDialog
 import neth.iecal.curbox.utils.GuardianSessionRegistry
+import java.io.IOException
 
 class SelectAppsActivity : AppCompatActivity() {
 
@@ -125,7 +128,7 @@ class SelectAppsActivity : AppCompatActivity() {
 
         binding.selectAppsMagic.setOnClickListener {
             lifecycleScope.launch {
-                val settings = dataStoreManager.settings.first()
+                val settings = readSettingsOrClose() ?: return@launch
                 allGroups = buildList {
                     settings.appRuleSnapshot.appGroups.forEach { add(it.name to it.selectedPackages.toSet()) }
                     settings.manualFocusGroups.forEach { add(it.groupName to it.packages) }
@@ -434,11 +437,23 @@ class SelectAppsActivity : AppCompatActivity() {
         ) == true
     }
 
+    /**
+     * The current settings, or null after closing this screen because the file cannot be read.
+     * The main screen has the gate that tells the user.
+     */
+    private suspend fun readSettingsOrClose(): Settings? = try {
+        dataStoreManager.settings.first()
+    } catch (error: IOException) {
+        CrashLogger(applicationContext).logNonFatalError(error)
+        finish()
+        null
+    }
+
     private fun requestGuardianAccessIfNeeded() {
         if (guardianDialogVisible || isFinishing || isDestroyed) return
         guardianDialogVisible = true
         lifecycleScope.launch {
-            val config = dataStoreManager.settings.first().guardianAuthConfig
+            val config = readSettingsOrClose()?.guardianAuthConfig ?: return@launch
             guardianConfig = config
             if (!config.isConfigured) {
                 guardianDialogVisible = false
