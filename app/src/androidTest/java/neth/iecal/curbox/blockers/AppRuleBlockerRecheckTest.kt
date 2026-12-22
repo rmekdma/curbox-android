@@ -1667,6 +1667,8 @@ class AppRuleBlockerRecheckTest {
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
         }
+        // Only the first read sees the screen. The checks that follow the resume then evaluate
+        // nothing and leave no boundary, which would hide the recovery alarm.
         var screenReadable = true
         installObservation(
             blocker,
@@ -1677,13 +1679,15 @@ class AppRuleBlockerRecheckTest {
                     )
                 },
                 windows = {
+                    val readable = screenReadable
+                    screenReadable = false
                     AppRuleBlocker.ApplicationWindowSnapshot(
-                        packages = if (screenReadable) {
+                        packages = if (readable) {
                             linkedSetOf(OTHER_PACKAGE, PACKAGE)
                         } else {
                             emptySet()
                         },
-                        hasApplicationWindow = screenReadable,
+                        hasApplicationWindow = readable,
                         hasUnknownApplicationWindow = false
                     )
                 }
@@ -1701,11 +1705,9 @@ class AppRuleBlockerRecheckTest {
 
         onMain { invokePrivate(blocker, "checkCurrentlyVisibleApplications") }
         awaitQuiescent(blocker)
-        // No rule is set, so nothing is waiting to be checked until the screen cannot be read.
         assertNull(fakeScheduler.getScheduled(PACKAGE))
         assertNull(fakeScheduler.getScheduled(OTHER_PACKAGE))
 
-        screenReadable = false
         onMain { blocker.onSchedulerWake() }
 
         // With nothing to read, the app to check again is the one the evidence resumed with.
