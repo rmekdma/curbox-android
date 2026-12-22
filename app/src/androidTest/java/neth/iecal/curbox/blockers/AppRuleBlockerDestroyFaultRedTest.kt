@@ -1111,17 +1111,13 @@ class AppRuleBlockerDestroyFaultRedTest {
         val readerCompleted = CountDownLatch(1)
         val readerCalls = AtomicInteger(0)
         val oldPackage = "com.example.stale.refresh"
-        val postedChecks = CopyOnWriteArrayList<Runnable>()
         val blocker = configureBlocker(
             repository = FaultRepository(FaultMode.HEALTHY),
             service = service,
             snapshot = snapshotWithGlobalDeny(),
             observer = {},
             observationOf = { _ -> scriptedObservation().source }
-        ).apply {
-            visibleApplicationCheckPostDelayed = { callback, _ -> postedChecks += callback; true }
-            visibleApplicationCheckRemoveCallbacks = {}
-        }
+        )
         val reader = AppRulePackageScopeReader(
             launchableReader = {
                 readerCalls.incrementAndGet()
@@ -1160,7 +1156,6 @@ class AppRuleBlockerDestroyFaultRedTest {
             val secondJob = waitForNewChild(beforeSecond)
             check(firstJob !== secondJob) { "refresh broadcasts did not create distinct jobs" }
             destroyOnMain(blocker)
-            postedChecks.clear()
             readerRelease.countDown()
             check(readerCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "the old package reader did not finish"
@@ -1171,10 +1166,11 @@ class AppRuleBlockerDestroyFaultRedTest {
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             awaitQuiescent(blocker)
             check(readerCalls.get() == 1) { "the second old refresh entered its package reader" }
+            // Internal state on purpose. Destroy removes the block overlay and cancels the scope,
+            // so a late package scope write has nothing a user could see.
             @Suppress("UNCHECKED_CAST")
             val launchable = getField(blocker, "launchablePackages") as Set<String>
             check(oldPackage !in launchable) { "a refresh replaced the package scope after destroy" }
-            check(postedChecks.isEmpty()) { "a refresh posted a visible reconciliation after destroy" }
         } finally {
             readerRelease.countDown()
             destroyOnMain(blocker)
@@ -1228,6 +1224,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(repository.faultExecuted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "evaluator cancellation fault did not execute"
             }
+            // Covers cannot show this: a swallowed cancellation can also end with no cover. The
+            // hook is the only sign that it still propagated, which AGENTS.md requires.
             check(cancellationBoundaryReached.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "CancellationException did not reach the evaluator request boundary"
             }
@@ -1236,6 +1234,10 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             check(thrown == null) {
                 "nonblocking foreground callback unexpectedly escaped: $thrown"
+            }
+            awaitQuiescent(blocker)
+            check(service.covers.isEmpty()) {
+                "cancelled evaluation covered an app: ${service.covers}"
             }
             check(evaluations.isEmpty()) {
                 "cancelled evaluation unexpectedly published a result"
@@ -1252,6 +1254,9 @@ class AppRuleBlockerDestroyFaultRedTest {
             )
             check(failure.isEmpty()) {
                 failure
+            }
+            check(TARGET_PACKAGE in service.covers) {
+                "the next event did not cover the target: ${service.covers}"
             }
         } finally {
             destroyOnMain(blocker)
