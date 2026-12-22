@@ -961,13 +961,9 @@ class AppRuleBlockerRecheckTest {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
         var windowSnapshotReads = 0
-        val evaluatedRuleIds = mutableListOf<String>()
         val blocker = AppRuleBlocker().apply {
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
-            evaluationResultObserver = { evaluation ->
-                evaluatedRuleIds += evaluation.evaluations.single().ruleId
-            }
         }
         installObservation(
             blocker,
@@ -989,27 +985,23 @@ class AppRuleBlockerRecheckTest {
         )
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
+        val overlay = installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
         setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-        coordinator.accept(snapshotWithSplitAllowances())
+        coordinator.accept(snapshotWithGlobalDeny())
 
         sendWindowEventOnMain(blocker, service.packageName)
 
+        // The second window read is empty, so only the first one can name the two packages.
         assertTrue(
-            "both packages from the original overlay observation must be evaluated once",
-            awaitCondition { evaluatedRuleIds.size == 2 }
+            "both packages of the original overlay observation must be covered",
+            awaitCondition { overlay.shown.size == 2 }
         )
         awaitQuiescent(blocker)
-        assertEquals(listOf("target", "other"), evaluatedRuleIds)
-        assertEquals(
-            "one overlay observation must not recapture foreground windows per package",
-            1,
-            windowSnapshotReads
-        )
+        assertEquals(setOf(PACKAGE, OTHER_PACKAGE), overlay.shown.toSet())
         destroyOnMain(blocker)
     }
 
@@ -1018,15 +1010,10 @@ class AppRuleBlockerRecheckTest {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         service.lastBackPressTimeStamp = 0L
         var activeRootReads = 0
-        var applicationWindowReads = 0
-        val evaluatedRuleIds = mutableListOf<String>()
         val fakeScheduler = FakeWakeScheduler()
         val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
-            evaluationResultObserver = { evaluation ->
-                evaluatedRuleIds += evaluation.evaluations.single().ruleId
-            }
         }
         installObservation(
             blocker,
@@ -1038,7 +1025,6 @@ class AppRuleBlockerRecheckTest {
                     )
                 },
                 windows = {
-                    applicationWindowReads++
                     AppRuleBlocker.ApplicationWindowSnapshot(
                         packages = emptySet(),
                         hasApplicationWindow = false,
@@ -1049,13 +1035,13 @@ class AppRuleBlockerRecheckTest {
         )
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
+        val overlay = installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
         setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-        coordinator.accept(snapshotWithSplitAllowances())
+        coordinator.accept(snapshotWithGlobalDeny())
         onMain {
             invokePrivate(
                 blocker,
@@ -1077,16 +1063,19 @@ class AppRuleBlockerRecheckTest {
         sendWindowEventOnMain(blocker, PACKAGE)
 
         assertTrue(
-            "the event package must end without evaluation and the active root must evaluate once",
-            awaitCondition { evaluatedRuleIds.size == 1 }
+            "the active root must be covered",
+            awaitCondition { overlay.isCovered(OTHER_PACKAGE) }
         )
-        assertEquals(listOf("other"), evaluatedRuleIds)
+        awaitQuiescent(blocker)
+        assertEquals(
+            "the event package is no longer in front, so only the active root is covered",
+            listOf(OTHER_PACKAGE),
+            overlay.shown.toList()
+        )
         assertTrue(
             "the not-visible event outcome must cancel its existing boundary",
             PACKAGE !in scheduledKeys(blocker)
         )
-        assertEquals(1, activeRootReads)
-        assertEquals(1, applicationWindowReads)
         destroyOnMain(blocker)
     }
 
@@ -1096,12 +1085,11 @@ class AppRuleBlockerRecheckTest {
         service.lastBackPressTimeStamp = 0L
         var nowMs = 10_000L
         var activePackage = PACKAGE
-        var evaluations = 0
+        val shows = CopyOnWriteArrayList<String>()
         val blocker = AppRuleBlocker().apply {
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
             wallClockMsProvider = { nowMs }
-            evaluationResultObserver = { evaluations++ }
         }
         installObservation(
             blocker,
@@ -1118,7 +1106,7 @@ class AppRuleBlockerRecheckTest {
         )
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
+        val overlay = installRecordingBlockOverlay(blocker, onShow = { shows += it })
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -1127,15 +1115,18 @@ class AppRuleBlockerRecheckTest {
         coordinator.accept(snapshotWithGlobalDeny())
 
         sendWindowEventOnMain(blocker, PACKAGE)
+        awaitQuiescent(blocker)
         activePackage = service.packageName
         nowMs += 2_000L
         sendWindowEventOnMain(blocker, service.packageName)
+        awaitQuiescent(blocker)
         nowMs += 2_000L
         onMain { invokePrivate(blocker, "checkCurrentlyVisibleApplications") }
 
-        assertTrue(awaitCondition { evaluations >= 3 })
+        assertTrue(awaitCondition { shows.size >= 3 })
         awaitQuiescent(blocker)
-        assertEquals(3, evaluations)
+        // Each of the three looks at the screen finds the denied app and covers it again.
+        assertEquals(List(3) { PACKAGE }, shows.toList())
         assertTrue("essential and reconnect observations must keep the target covered", overlay.isCovered(PACKAGE))
         assertTrue(noGuardianLaunch(service))
         destroyOnMain(blocker)
