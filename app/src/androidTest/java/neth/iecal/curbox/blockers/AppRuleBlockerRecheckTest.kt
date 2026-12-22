@@ -1417,27 +1417,40 @@ class AppRuleBlockerRecheckTest {
 
     @Test
     fun guardianClosedWithInterruptedReasonPostsRecheck() {
-        assertTrue(
+        assertCoversSoonAfterGuardianClose(
             "an interrupted close must check the screen again and cover the denied app",
-            coversAfterGuardianClose(GuardianApprovalActivity.REASON_INTERRUPTED)
+            GuardianApprovalActivity.REASON_INTERRUPTED
         )
         assertFalse(
             "a confirmed close needs no new check",
-            coversAfterGuardianClose(GuardianApprovalActivity.REASON_CONFIRMED)
+            afterGuardianClose(GuardianApprovalActivity.REASON_CONFIRMED).covered
         )
     }
 
+    private fun assertCoversSoonAfterGuardianClose(message: String, closeReason: String) {
+        val result = afterGuardianClose(closeReason)
+        assertTrue(message, result.covered)
+        assertTrue(
+            "$message before the user notices (delays=${result.checkDelaysMs})",
+            result.checkDelaysMs.any { it <= MAX_NOTICEABLE_DELAY_MS }
+        )
+    }
+
+    private class GuardianCloseResult(val covered: Boolean, val checkDelaysMs: List<Long>)
+
     /**
      * Closes an open guardian screen over a denied app with [closeReason], runs the screen checks
-     * the close posted, and reports whether the app ended up covered. No window event is sent.
+     * the close posted, and reports whether the app ended up covered and how long each of those
+     * checks was to wait. No window event is sent.
      */
-    private fun coversAfterGuardianClose(closeReason: String): Boolean {
+    private fun afterGuardianClose(closeReason: String): GuardianCloseResult {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
-        val postedChecks = CopyOnWriteArrayList<Runnable>()
+        val postedChecks = CopyOnWriteArrayList<Pair<Runnable, Long>>()
         val blocker = AppRuleBlocker().apply {
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
-            visibleApplicationCheckPostDelayed = { runnable, _ -> postedChecks.add(runnable) }
+            visibleApplicationCheckPostDelayed =
+                { runnable, delayMs -> postedChecks.add(runnable to delayMs) }
         }
         installObservation(
             blocker,
@@ -1464,6 +1477,7 @@ class AppRuleBlockerRecheckTest {
         val requestId = "guardian-close"
         openGuardianOwnerForTest(blocker, PACKAGE, requestId, TEST_GUARDIAN_CONNECTION_ID)
         val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
+        val checksPostedBeforeClose = postedChecks.size
 
         onMain {
             receiver.onReceive(
@@ -1476,11 +1490,12 @@ class AppRuleBlockerRecheckTest {
                 ).putExtra(GuardianApprovalActivity.EXTRA_CLOSE_REASON, closeReason)
             )
         }
-        postedChecks.forEach { check -> onMain { check.run() } }
+        val closeDelaysMs = postedChecks.drop(checksPostedBeforeClose).map { it.second }
+        postedChecks.forEach { (check, _) -> onMain { check.run() } }
         awaitQuiescent(blocker)
         val covered = overlay.isCovered(PACKAGE)
         destroyOnMain(blocker)
-        return covered
+        return GuardianCloseResult(covered, closeDelaysMs)
     }
 
     @Test
@@ -1597,13 +1612,13 @@ class AppRuleBlockerRecheckTest {
 
     @Test
     fun cancelledGuardianClosePostsANearTermForegroundRecheck() {
-        assertTrue(
+        assertCoversSoonAfterGuardianClose(
             "a cancelled close must check the screen again and cover the denied app",
-            coversAfterGuardianClose(GuardianApprovalActivity.REASON_CANCELLED)
+            GuardianApprovalActivity.REASON_CANCELLED
         )
         assertFalse(
             "a confirmed close needs no new check",
-            coversAfterGuardianClose(GuardianApprovalActivity.REASON_CONFIRMED)
+            afterGuardianClose(GuardianApprovalActivity.REASON_CONFIRMED).covered
         )
     }
 
@@ -3801,6 +3816,8 @@ class AppRuleBlockerRecheckTest {
 
     private companion object {
         const val MAX_CHECK_RUNS = 10
+        // Longer than this and the user sees the denied app stay open.
+        const val MAX_NOTICEABLE_DELAY_MS = 1_000L
         const val PACKAGE = "com.example.reader"
         const val OTHER_PACKAGE = "com.example.other"
         const val TEST_GUARDIAN_CONNECTION_ID = "guardian-test-connection"
