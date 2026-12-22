@@ -16,13 +16,13 @@ repo root에서 한 명령(Git Bash 기준, 확인함):
 /c/Users/DELL/.pixi/bin/python.exe .claude/skills/formal-app-rule-ready/run_checks.py
 ```
 
-- 인자 없이 돌리면 모든 row를 돈다(50 row. 46 row일 때 4 core에서 128초였다(2026-12-16). 50 row 전체 시간은 main thread가 잰다. `GuardianDismissal`만은 130초). 고치는 동안은 filter로 관련 row만 돌리고, 끝낼 때 전체를 한 번 돌려라.
+- 인자 없이 돌리면 모든 row를 돈다(50 row, 동시 작업 4개로 176초(2026-12-22). `GuardianDismissal`만은 130초). 고치는 동안은 filter로 관련 row만 돌리고, 끝낼 때 전체를 한 번 돌려라.
 - row 4개를 동시에, 하나에 TLC worker 1개로 돌린다. worker가 1개라 state 수와 depth가 매번 같다. `TLC_JOBS`, `TLC_WORKERS`, `TLC_HEAP_MB`로 바꾼다. heap을 너무 줄이면 바로 실패하지 않고 GC만 돌며 오래 멈춰 있을 수 있다.
 - filter: `run_checks.py GuardianDismissal`처럼 spec 이름이나 label의 일부를 준다(label에도 걸린다). 맞는 row가 없으면 exit code 2다.
 - 마지막 줄 `ALL ROWS MATCH`와 exit code 0이면 모든 row가 기대와 같다. `violated`가 기대인 row는 TLC가 trace를 찾아야 통과다. 실패할 수 없는 check는 아무것도 증명하지 않는다.
 - results 정책: filter로 돌려도 `results/<spec>.tsv`에서 돌린 row만 바꾸고 나머지는 둔다(checks-*.tsv 순서, checks에서 사라진 label은 버린다). `results/*.tsv`만 tracked이고, `results/*.txt`(TLC 전체 출력, 시각과 pid가 찍힌다)는 `.gitignore`다. 같은 코드로 연달아 두 번 돌려도 `git status`가 변하지 않는다. `cfg/`도 매번 같은 내용이라 tracked다.
 - Java: `C:\Program Files\Eclipse Adoptium\jre-25.0.3.9-hotspot\bin\java.exe`. Jar: `C:\Users\DELL\.tla\tla2tools.jar`. `TLA_JAVA`, `TLA_JAR`로 바꾼다. TLC 상태 파일은 temp dir(`TLC_META`)에 쓰고 repo에 남기지 않는다.
-- TLC 버전: jar가 `TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)`로 찍는다. 예전 repo 메모의 "v1.7.4"는 tla2tools release 번호로 추정한다(미확인).
+- TLC 버전: jar가 `TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)`로 찍는다. tla2tools release 번호로는 v1.7.4다. jar의 SHA-256이 `verification/Get-Tlc.ps1`이 v1.7.4에 고정한 값과 같다(2026-12-22 확인).
 - 남은 두 spec은 모두 INVARIANT(safety)이고 fairness를 쓰지 않는다. `run_checks.py`는 `PROPERTY`(temporal, fairness 필요) row도 돌릴 수 있지만 지금 쓰는 row는 없다.
 
 ## sync commit
@@ -94,7 +94,7 @@ collector의 첫 값이 ready를 만들고, 그 뒤 값과 값 없는 trigger를
 
 ## GuardianDismissal.tla (R1: 낡은 설정의 평가로 나가는 auto-dismiss)
 
-새 spec이다(기존 spec 미수정). 연결 1개, 정착한 상태(ready, 보호자 화면 열림, 확인 CHECKING 또는 TIMED_OUT, store = applied = worker accepted = 1)에서 시작한다. sync commit `c09fccd6`(이전 `c04ccaf6`, `e0f48565`, 처음 `f461393e`, B는 `22856afe`). AppUsageTracker.kt와 GuardianApprovalCoordinator.kt는 `f461393e..d24e307e`에서 바뀌지 않았고, SDW는 `a8b06f64`가 쓰이지 않는 enum 값 하나를 지운 것뿐이다(`c04ccaf6..c09fccd6`에서는 SDW가 그대로이고 AppUsageTracker.kt는 SC3로 USend 줄이 `AppUsageTracker:442`에서 `AppUsageTracker:436`으로 옮겨졌고 GuardianApprovalCoordinator.kt는 c1b-c가 lock만 지웠다). ARB는 아래 메모의 commit들로 바뀌었고, DataStore.kt와 BootReceiver.kt는 `40912b72`가 broadcast를 지웠다.
+새 spec이다(기존 spec 미수정). 연결 1개, 정착한 상태(ready, 보호자 화면 열림, 확인 CHECKING 또는 TIMED_OUT, store = applied = worker accepted = 1)에서 시작한다. sync commit은 위 표를 따른다(이전 `c09fccd6`, `c04ccaf6`, `e0f48565`, 처음 `f461393e`, B는 `22856afe`). AppUsageTracker.kt와 GuardianApprovalCoordinator.kt는 `f461393e..d24e307e`에서 바뀌지 않았고, SDW는 `a8b06f64`가 쓰이지 않는 enum 값 하나를 지운 것뿐이다(`c04ccaf6..c09fccd6`에서는 SDW가 그대로이고 AppUsageTracker.kt는 SC3로 USend 줄이 `AppUsageTracker:442`에서 `AppUsageTracker:436`으로 옮겨졌고 GuardianApprovalCoordinator.kt는 c1b-c가 lock만 지웠다). ARB는 아래 메모의 commit들로 바뀌었고, DataStore.kt와 BootReceiver.kt는 `40912b72`가 broadcast를 지웠다.
 
 한 model step은 한 code step이다: StoreWrite(DS:375-381, :1044, :1272, BootReceiver:138), WriteSend(같은 함수의 sendAppRuleRefreshBroadcast, 별도 step), USend(ARB:1506, AppUsageTracker:436), BRecv(ARB:1880-1886), BPost(ARB:1892-1901), Observe/CollPost(ARB:697-734), Wake(ARB:2116-2118, 2385, 3562 -> 2773-2784), GLaunch/GPost(ARB:2733-2771: `launchGuardianRuntimeRefresh` 2733-2746, trigger post 2748-2771), Timeout(IO의 delay ARB:2577-2588이 main task `timeOutGuardianConfirmationIfCurrent` 3281-3293을 post한다. 전이 자체는 GuardianApprovalCoordinator.kt:195-196), RunTask(main 한 task: ARB:1085-1116 apply, revision+1 1092, publication 제출 1102, `enqueueGuardianDismissalCheck` 1108; dismissal outcome task는 ARB:999 -> `publishGuardianDismissal` 2800-2825와 `guardianDismissalIntent` 2833-2888), WorkerStep(SDW:399-414 loop, publication 수락 1373-1380, dismissal 평가 796-835, accepted runtime을 읽음 800), DRead/DDecide(config B만: `readCurrent` ARB:2807 뒤 두 번째 `guardianDismissalIntent` 호출 2811-2816(`postToOwner("guardian dismissal")` 2810-2818 안, 확인과 send 2817이 main 한 task), 비교는 `settingsMatchRuntime` 2876. ALLOWED의 ARB:2941 읽기, 3037-3102, 3346-3389와 같은 모양). publication과 dismissal 요청은 같은 FIFO channel(SDW:346, :446, :477)을 지난다. `DSend`(`SplitSend=TRUE`만)는 `d24e307e`의 send(ARB:3102)다. 그 코드는 확인이 IO의 runtimeLock 안이고 send가 그 뒤의 다른 step이며 아무것도 다시 보지 않았다. `DDecide`가 read 뒤 아무 때나 도는 것은 실제 main 큐의 FIFO 순서를 모두 포함하는 과대 근사다(`.tla`의 `DDecide` 주석).
 
@@ -242,3 +242,4 @@ line은 `c04ccaf6` 표를 `remap_lines.py`로 옮겼고(바뀌지 않은 줄만 
   - 나머지(`91ced80c`, `73cb6ff1`, `a204a3a2`, `c069cacb`)는 main process의 화면, job, NFC, sync다. 두 spec이 가리키는 code가 아니다.
   - 바뀐 step과 property가 없어 새 mutant row도 없다.
 - (2026-12-22 추가, 두 spec 공통, review 수정) `9f150a9a..7dbac63e`의 `AppRuleBlocker.kt` 변경은 `onReceive` 본문을 `containFeatureStep`으로 감싼 것과 `handleScreenOff`의 깨우기 정리 두 호출을 따로 감싼 것이다. 정상 경로의 step과 순서는 그대로다. 받은 broadcast의 처리가 던지는 경우는 전에도 지금도 model 밖이다. 들여쓰기만 바뀐 5줄은 내용으로 맞춰 손으로 옮겼다.
+- (2026-12-22 추가, 두 spec 공통) `4ce35269`에서 다시 확인했다. `7dbac63e..4ce35269`에는 app과 todo-plugin의 main source 변경이 없고 test만 바뀌었다. 줄 번호 237개가 그대로이고 50 row가 모두 기대와 일치했다. 그래서 sync commit은 `7dbac63e` 그대로다.
