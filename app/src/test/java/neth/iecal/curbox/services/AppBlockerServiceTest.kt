@@ -4,7 +4,6 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 
 class AppBlockerServiceTest {
@@ -57,22 +56,21 @@ class AppBlockerServiceTest {
     }
 
     @Test
-    fun cancellationPropagatesAndStopsLaterSteps() {
+    fun cancelledStepIsAFailedStepAndLaterStepsStillRun() {
         val ran = mutableListOf<String>()
+        val reports = mutableListOf<Pair<String, Throwable>>()
+        val cancelled = CancellationException("cancelled")
 
-        try {
-            runContainedSteps(
-                steps = listOf(
-                    "cancelled" to { throw CancellationException("cancelled") },
-                    "later" to { ran += "later" }
-                ),
-                onFailure = { _, _ -> fail("cancellation must not be reported") }
-            )
-            fail("cancellation must propagate")
-        } catch (expected: CancellationException) {
-            assertEquals("cancelled", expected.message)
-        }
+        val failed = runContainedSteps(
+            steps = listOf(
+                "cancelled" to { throw cancelled },
+                "later" to { ran += "later" }
+            ),
+            onFailure = { name, error -> reports += name to error }
+        )
 
-        assertTrue(ran.isEmpty())
+        assertEquals(listOf("later"), ran)
+        assertEquals(setOf("cancelled"), failed)
+        assertEquals(listOf<Pair<String, Throwable>>("cancelled" to cancelled), reports)
     }
 }

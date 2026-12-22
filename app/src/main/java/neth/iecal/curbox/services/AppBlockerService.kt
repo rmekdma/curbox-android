@@ -420,8 +420,9 @@ private object Feature {
 /**
  * Runs every step in order, containing each failure so later steps still run.
  *
- * A failing step is reported once through [onFailure] and swallowed, except
- * [CancellationException], which is rethrown. Returns the names of steps that failed.
+ * A failing step is reported once through [onFailure] and swallowed. That includes a
+ * CancellationException: the steps are synchronous, so there is no coroutine to cancel, and a
+ * rethrow would end the service process. Returns the names of steps that failed.
  */
 internal fun runContainedSteps(
     steps: List<Pair<String, () -> Unit>>,
@@ -431,8 +432,6 @@ internal fun runContainedSteps(
     for ((name, step) in steps) {
         try {
             step()
-        } catch (error: CancellationException) {
-            throw error
         } catch (error: Throwable) {
             failed += name
             // A broken reporter must not stop the remaining steps.
