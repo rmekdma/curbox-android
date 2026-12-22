@@ -1282,6 +1282,8 @@ try {
     }
     Write-Host "==========================================================================`n" -ForegroundColor Green
 } catch {
+    # Printed here because a throw from the finally block would replace this error.
+    Write-Host "[FAIL] $($_.Exception.Message)" -ForegroundColor Red
     Save-GuardianObservation -Stage $diagnosticLastStage -Outcome "failed"
     throw
 } finally {
@@ -1312,11 +1314,17 @@ try {
         }
     }
     if (Test-Path -LiteralPath $backupFile) {
-        Complete-DeviceTest `
-            -BackupPath $backupFile `
-            -TargetPackages @($TargetPackage) `
-            -AccessibilitySettings $accessibilityBackup `
-            -PackageName $packageName
+        try {
+            Complete-DeviceTest `
+                -BackupPath $backupFile `
+                -TargetPackages @($TargetPackage) `
+                -AccessibilitySettings $accessibilityBackup `
+                -PackageName $packageName
+        } catch {
+            # Complete-DeviceTest throws after finishing its cleanup; keep going so the checks below still run.
+            $restoreVerified = $false
+            Write-Host "[FAIL] $($_.Exception.Message)" -ForegroundColor Red
+        }
         Start-Sleep -Seconds 1
         $restorationChecked = $true
         $restoredSettings = Get-DeviceSettings -PackageName $packageName
@@ -1339,8 +1347,12 @@ try {
             Write-Host "[FAIL] Overlay permission changed from '$originalOverlayMode' to '$overlayModeAfter'." -ForegroundColor Red
         }
     }
-    Remove-Item -LiteralPath $backupFile -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $tmpDir -Force -ErrorAction SilentlyContinue
+    if ($restoreVerified) {
+        Remove-Item -LiteralPath $backupFile -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmpDir -Force -ErrorAction SilentlyContinue
+    } else {
+        Write-Host "[WARN] Preserving the settings backup at $backupFile because restoration could not be verified." -ForegroundColor Yellow
+    }
     if ($EvidencePath -and $diagnosticGateId) {
         $restoration = [ordered]@{
             observed_utc = [DateTime]::UtcNow.ToString("o")

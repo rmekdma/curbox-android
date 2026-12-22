@@ -518,7 +518,13 @@ try {
 
 } finally {
     Write-Step "16. Cleanup & Restoring original settings..."
-    Complete-DeviceTest -BackupPath $backupFile -TargetPackages @($TargetPackage) -AccessibilitySettings $accessibilityBackup
+    try {
+        Complete-DeviceTest -BackupPath $backupFile -TargetPackages @($TargetPackage) -AccessibilitySettings $accessibilityBackup
+    } catch {
+        # Complete-DeviceTest throws after finishing its cleanup; keep going so the service still reloads.
+        $passedAll = $false
+        Write-Fail $_.Exception.Message
+    }
     try {
         $restoredServiceResult = Restart-DeviceAccessibilityServiceIfEnabled -AccessibilitySettings $accessibilityBackup
         if ($restoredServiceResult.Skipped) {

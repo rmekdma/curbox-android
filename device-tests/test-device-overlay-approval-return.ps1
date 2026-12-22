@@ -175,10 +175,13 @@ try {
     }
 } finally {
     Write-Step "8. Restoring settings, accessibility state, and the target app..."
-    Complete-DeviceTest -BackupPath $backupFile -TargetPackages @($TargetPackage) -AccessibilitySettings $accessibilityBackup
-    if ([string]::IsNullOrWhiteSpace($previousAndroidSerial)) {
-        Remove-Item Env:\ANDROID_SERIAL -ErrorAction SilentlyContinue
-    } else {
-        $env:ANDROID_SERIAL = $previousAndroidSerial
+    try {
+        Complete-DeviceTest -BackupPath $backupFile -TargetPackages @($TargetPackage) -AccessibilitySettings $accessibilityBackup
+    } finally {
+        if ([string]::IsNullOrWhiteSpace($previousAndroidSerial)) {
+            Remove-Item Env:\ANDROID_SERIAL -ErrorAction SilentlyContinue
+        } else {
+            $env:ANDROID_SERIAL = $previousAndroidSerial
+        }
     }
 }
