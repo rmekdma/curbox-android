@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.utils.AppLog
 import neth.iecal.curbox.domain.apprules.AtomicRestCycleStore
 import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
@@ -362,89 +363,91 @@ class AppRuleBlocker(
 
     private val guardianEvaluationTestGateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (!BuildConfig.DEBUG) return
-            if (intent?.action == INTENT_ACTION_TEST_START_GUARDIAN_APPROVAL) {
-                val targetPackage = intent.getStringExtra(EXTRA_TEST_GUARDIAN_PACKAGE)
-                    ?.trim()
-                    ?.takeIf(String::isNotEmpty)
-                    ?: return
-                val screenRequestId = intent.getStringExtra(EXTRA_TEST_SCREEN_REQUEST_ID)
-                    ?.trim()
-                    ?.takeIf(String::isNotEmpty)
-                    ?: return
-                val ruleId = intent.getStringExtra(EXTRA_TEST_RULE_ID)
-                    ?.trim()
-                    ?.takeIf(String::isNotEmpty)
-                    ?: return
-                val ruleName = intent.getStringExtra(EXTRA_TEST_RULE_NAME)
-                    ?.trim()
-                    ?.takeIf(String::isNotEmpty)
-                    ?: return
-                val reason = intent.getStringExtra(EXTRA_TEST_REASON)
-                    ?.trim()
-                    ?.takeIf(String::isNotEmpty)
-                    ?: return
-                runCatching {
-                    service.startActivity(
-                        createGuardianApprovalIntent(
-                            context = service,
-                            packageName = targetPackage,
-                            denials = listOf(
-                                AppRuleGuardianDenial(
-                                    ruleId = ruleId,
-                                    ruleName = ruleName,
-                                    reason = reason
-                                )
-                            ),
-                            screenRequestId = screenRequestId
-                        )
-                    )
-                }.onSuccess {
-                    AppLog.i(
-                        GUARDIAN_APPROVAL_TEST_LOG_TAG,
-                        "test_live_screen_started screen=$screenRequestId package=$targetPackage"
-                    )
-                }.onFailure(::logNonFatal)
-                return
-            }
-            val gateId = intent?.getStringExtra(EXTRA_TEST_GATE_ID)
-                ?.trim()
-                ?.takeIf(String::isNotEmpty)
-                ?: return
-            when (intent.action) {
-                INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE -> {
-                    val acknowledgementPackage = intent.getStringExtra(EXTRA_TEST_ACK_PACKAGE)
+            containFeatureStep(report = ::logNonFatal) {
+                if (!BuildConfig.DEBUG) return
+                if (intent?.action == INTENT_ACTION_TEST_START_GUARDIAN_APPROVAL) {
+                    val targetPackage = intent.getStringExtra(EXTRA_TEST_GUARDIAN_PACKAGE)
                         ?.trim()
                         ?.takeIf(String::isNotEmpty)
                         ?: return
-                    val armed = GuardianApprovalEvaluationTestGates.arm(
-                        id = gateId,
-                        acknowledgementPackage = acknowledgementPackage
-                    )
-                    AppLog.i(
-                        GUARDIAN_APPROVAL_TEST_LOG_TAG,
-                        "service_gate_armed id=$gateId accepted=$armed pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this@AppRuleBlocker)}"
-                    )
-                    sendGuardianEvaluationTestGateAcknowledgement(
-                        action = INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE,
-                        gateId = gateId,
-                        acknowledgementPackage = acknowledgementPackage,
-                        accepted = armed
-                    )
+                    val screenRequestId = intent.getStringExtra(EXTRA_TEST_SCREEN_REQUEST_ID)
+                        ?.trim()
+                        ?.takeIf(String::isNotEmpty)
+                        ?: return
+                    val ruleId = intent.getStringExtra(EXTRA_TEST_RULE_ID)
+                        ?.trim()
+                        ?.takeIf(String::isNotEmpty)
+                        ?: return
+                    val ruleName = intent.getStringExtra(EXTRA_TEST_RULE_NAME)
+                        ?.trim()
+                        ?.takeIf(String::isNotEmpty)
+                        ?: return
+                    val reason = intent.getStringExtra(EXTRA_TEST_REASON)
+                        ?.trim()
+                        ?.takeIf(String::isNotEmpty)
+                        ?: return
+                    runCatching {
+                        service.startActivity(
+                            createGuardianApprovalIntent(
+                                context = service,
+                                packageName = targetPackage,
+                                denials = listOf(
+                                    AppRuleGuardianDenial(
+                                        ruleId = ruleId,
+                                        ruleName = ruleName,
+                                        reason = reason
+                                    )
+                                ),
+                                screenRequestId = screenRequestId
+                            )
+                        )
+                    }.onSuccess {
+                        AppLog.i(
+                            GUARDIAN_APPROVAL_TEST_LOG_TAG,
+                            "test_live_screen_started screen=$screenRequestId package=$targetPackage"
+                        )
+                    }.onFailure(::logNonFatal)
+                    return
                 }
-                INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE -> {
-                    val gate = GuardianApprovalEvaluationTestGates.release(gateId) ?: return
-                    gate.released.complete(Unit)
-                    AppLog.i(
-                        GUARDIAN_APPROVAL_TEST_LOG_TAG,
-                        "service_gate_released id=$gateId accepted=true consumed=${gate.consumed} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this@AppRuleBlocker)}"
-                    )
-                    sendGuardianEvaluationTestGateAcknowledgement(
-                        action = INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE,
-                        gateId = gateId,
-                        acknowledgementPackage = gate.acknowledgementPackage,
-                        accepted = true
-                    )
+                val gateId = intent?.getStringExtra(EXTRA_TEST_GATE_ID)
+                    ?.trim()
+                    ?.takeIf(String::isNotEmpty)
+                    ?: return
+                when (intent.action) {
+                    INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE -> {
+                        val acknowledgementPackage = intent.getStringExtra(EXTRA_TEST_ACK_PACKAGE)
+                            ?.trim()
+                            ?.takeIf(String::isNotEmpty)
+                            ?: return
+                        val armed = GuardianApprovalEvaluationTestGates.arm(
+                            id = gateId,
+                            acknowledgementPackage = acknowledgementPackage
+                        )
+                        AppLog.i(
+                            GUARDIAN_APPROVAL_TEST_LOG_TAG,
+                            "service_gate_armed id=$gateId accepted=$armed pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this@AppRuleBlocker)}"
+                        )
+                        sendGuardianEvaluationTestGateAcknowledgement(
+                            action = INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE,
+                            gateId = gateId,
+                            acknowledgementPackage = acknowledgementPackage,
+                            accepted = armed
+                        )
+                    }
+                    INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE -> {
+                        val gate = GuardianApprovalEvaluationTestGates.release(gateId) ?: return
+                        gate.released.complete(Unit)
+                        AppLog.i(
+                            GUARDIAN_APPROVAL_TEST_LOG_TAG,
+                            "service_gate_released id=$gateId accepted=true consumed=${gate.consumed} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this@AppRuleBlocker)}"
+                        )
+                        sendGuardianEvaluationTestGateAcknowledgement(
+                            action = INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE,
+                            gateId = gateId,
+                            acknowledgementPackage = gate.acknowledgementPackage,
+                            accepted = true
+                        )
+                    }
                 }
             }
         }
@@ -1876,29 +1879,31 @@ class AppRuleBlocker(
 
     private val refreshReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != INTENT_ACTION_REFRESH_APP_RULES) return
-            if (!isReadyForChecks()) return
-            val connectionGeneration = lifecycleGeneration.get()
-            // The settings flow is the only source of settings values. This broadcast re-reads
-            // the package scope and posts a trigger without a value. Identity and revision are
-            // taken on the owner, in the trigger task.
-            scope.launch {
-                try {
-                    if (!isReadyForChecks(connectionGeneration)) return@launch
-                    onRefreshLane {
-                        if (!isReadyForChecks(connectionGeneration)) return@onRefreshLane
-                        refreshPackageScope(
-                            connectionGeneration = connectionGeneration,
-                            writeOnOwner = true
-                        )
-                        postToOwner("refresh broadcast") {
-                            publishRefreshTrigger(connectionGeneration)
+            containFeatureStep(report = ::logNonFatal) {
+                if (intent?.action != INTENT_ACTION_REFRESH_APP_RULES) return
+                if (!isReadyForChecks()) return
+                val connectionGeneration = lifecycleGeneration.get()
+                // The settings flow is the only source of settings values. This broadcast re-reads
+                // the package scope and posts a trigger without a value. Identity and revision are
+                // taken on the owner, in the trigger task.
+                scope.launch {
+                    try {
+                        if (!isReadyForChecks(connectionGeneration)) return@launch
+                        onRefreshLane {
+                            if (!isReadyForChecks(connectionGeneration)) return@onRefreshLane
+                            refreshPackageScope(
+                                connectionGeneration = connectionGeneration,
+                                writeOnOwner = true
+                            )
+                            postToOwner("refresh broadcast") {
+                                publishRefreshTrigger(connectionGeneration)
+                            }
                         }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        logNonFatal(error)
                     }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    logNonFatal(error)
                 }
             }
         }
@@ -2198,47 +2203,51 @@ class AppRuleBlocker(
 
     private val schedulerWakeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (!isReadyForChecks()) return
-            val packageName = intent?.getStringExtra(EXTRA_SCHEDULER_PACKAGE)
-                ?.takeIf(String::isNotBlank)
-                ?: return
-            val token = intent.getLongExtra(EXTRA_SCHEDULER_TOKEN, -1L)
-            onWakeFromScheduler(packageName, token)
+            containFeatureStep(report = ::logNonFatal) {
+                if (!isReadyForChecks()) return
+                val packageName = intent?.getStringExtra(EXTRA_SCHEDULER_PACKAGE)
+                    ?.takeIf(String::isNotBlank)
+                    ?: return
+                val token = intent.getLongExtra(EXTRA_SCHEDULER_TOKEN, -1L)
+                onWakeFromScheduler(packageName, token)
+            }
         }
     }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (!isReadyForChecks()) return
-            checkOwner("screenReceiver")
-            val connectionGeneration = lifecycleGeneration.get()
-            when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> handleScreenOff()
-                Intent.ACTION_SCREEN_ON -> {
-                    // SCREEN_ON can precede USER_PRESENT. Latch the observation until the real
-                    // keyguard state says the device is unlocked, and let USER_PRESENT release
-                    // an unknown or locked state.
-                    val keyguardLocked = isDeviceKeyguardLocked()
-                    if (!isReadyForChecks() || lifecycleGeneration.get() != connectionGeneration) {
-                        return
+            containFeatureStep(report = ::logNonFatal) {
+                if (!isReadyForChecks()) return
+                checkOwner("screenReceiver")
+                val connectionGeneration = lifecycleGeneration.get()
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> handleScreenOff()
+                    Intent.ACTION_SCREEN_ON -> {
+                        // SCREEN_ON can precede USER_PRESENT. Latch the observation until the real
+                        // keyguard state says the device is unlocked, and let USER_PRESENT release
+                        // an unknown or locked state.
+                        val keyguardLocked = isDeviceKeyguardLocked()
+                        if (!isReadyForChecks() || lifecycleGeneration.get() != connectionGeneration) {
+                            return
+                        }
+                        screenOnAwaitingUserPresent = keyguardLocked != false
+                        postVisibleApplicationCheck(
+                            delayMillis = 300L,
+                            connectionGeneration = connectionGeneration,
+                            observationKind = ObservationKind.SCREEN_WAKE
+                        )
                     }
-                    screenOnAwaitingUserPresent = keyguardLocked != false
-                    postVisibleApplicationCheck(
-                        delayMillis = 300L,
-                        connectionGeneration = connectionGeneration,
-                        observationKind = ObservationKind.SCREEN_WAKE
-                    )
-                }
-                Intent.ACTION_USER_PRESENT -> {
-                    if (!isReadyForChecks() || lifecycleGeneration.get() != connectionGeneration) {
-                        return
+                    Intent.ACTION_USER_PRESENT -> {
+                        if (!isReadyForChecks() || lifecycleGeneration.get() != connectionGeneration) {
+                            return
+                        }
+                        screenOnAwaitingUserPresent = false
+                        postVisibleApplicationCheck(
+                            delayMillis = 300L,
+                            connectionGeneration = connectionGeneration,
+                            observationKind = ObservationKind.USER_PRESENT
+                        )
                     }
-                    screenOnAwaitingUserPresent = false
-                    postVisibleApplicationCheck(
-                        delayMillis = 300L,
-                        connectionGeneration = connectionGeneration,
-                        observationKind = ObservationKind.USER_PRESENT
-                    )
                 }
             }
         }
@@ -2246,44 +2255,46 @@ class AppRuleBlocker(
 
     private val guardianReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val action = intent?.action ?: return
-            checkOwner("guardianReceiver")
-            when (action) {
-                GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED -> {
-                    receiveGuardianApprovalCheck(intent, isRetry = false)
-                    return
+            containFeatureStep(report = ::logNonFatal) {
+                val action = intent?.action ?: return
+                checkOwner("guardianReceiver")
+                when (action) {
+                    GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED -> {
+                        receiveGuardianApprovalCheck(intent, isRetry = false)
+                        return
+                    }
+                    GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY -> {
+                        receiveGuardianApprovalCheck(intent, isRetry = true)
+                        return
+                    }
+                    GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER -> {
+                        receiveGuardianApprovalCheck(intent, isRetry = false, isRecovery = true)
+                        return
+                    }
+                    GuardianApprovalActivity.INTENT_ACTION_APPROVAL_OFFER_INVALIDATED -> {
+                        receiveGuardianOfferInvalidated(intent)
+                        return
+                    }
+                    GuardianApprovalActivity.INTENT_ACTION_APPROVAL_LAUNCH_FAILED -> {
+                        receiveGuardianLaunchFailure(intent)
+                        return
+                    }
+                    GuardianApprovalActivity.INTENT_ACTION_OPENED,
+                    GuardianApprovalActivity.INTENT_ACTION_CLOSED -> Unit
+                    else -> return
                 }
-                GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY -> {
-                    receiveGuardianApprovalCheck(intent, isRetry = true)
-                    return
+                val packageName = intent.getStringExtra(
+                    GuardianApprovalActivity.EXTRA_GUARDIAN_PACKAGE
+                )?.trim().orEmpty()
+                if (packageName.isBlank()) return
+                val closeReason = intent.getStringExtra(
+                    GuardianApprovalActivity.EXTRA_CLOSE_REASON
+                ) ?: GuardianApprovalActivity.REASON_INTERRUPTED
+                if (action == GuardianApprovalActivity.INTENT_ACTION_OPENED) {
+                    receiveGuardianScreenOpened(intent, packageName)
+                } else {
+                    receiveGuardianScreenClosed(intent, packageName, closeReason)
                 }
-                GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER -> {
-                    receiveGuardianApprovalCheck(intent, isRetry = false, isRecovery = true)
-                    return
-                }
-                GuardianApprovalActivity.INTENT_ACTION_APPROVAL_OFFER_INVALIDATED -> {
-                    receiveGuardianOfferInvalidated(intent)
-                    return
-                }
-                GuardianApprovalActivity.INTENT_ACTION_APPROVAL_LAUNCH_FAILED -> {
-                    receiveGuardianLaunchFailure(intent)
-                    return
-                }
-                GuardianApprovalActivity.INTENT_ACTION_OPENED,
-                GuardianApprovalActivity.INTENT_ACTION_CLOSED -> Unit
-                else -> return
-            }
-            val packageName = intent.getStringExtra(
-                GuardianApprovalActivity.EXTRA_GUARDIAN_PACKAGE
-            )?.trim().orEmpty()
-            if (packageName.isBlank()) return
-            val closeReason = intent.getStringExtra(
-                GuardianApprovalActivity.EXTRA_CLOSE_REASON
-            ) ?: GuardianApprovalActivity.REASON_INTERRUPTED
-            if (action == GuardianApprovalActivity.INTENT_ACTION_OPENED) {
-                receiveGuardianScreenOpened(intent, packageName)
-            } else {
-                receiveGuardianScreenClosed(intent, packageName, closeReason)
             }
         }
     }
@@ -3551,35 +3562,37 @@ class AppRuleBlocker(
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (!isReadyForChecks()) return
-            val connectionGeneration = lifecycleGeneration.get()
-            // A new launchable app is part of an all-apps scope without requiring a rule edit.
-            scope.launch {
-                try {
-                    if (!isReadyForChecks(connectionGeneration)) return@launch
-                    onRefreshLane {
-                        if (isReadyForChecks(connectionGeneration)) {
-                            refreshPackageScope(
-                                connectionGeneration = connectionGeneration,
-                                writeOnOwner = true
-                            )
+            containFeatureStep(report = ::logNonFatal) {
+                if (!isReadyForChecks()) return
+                val connectionGeneration = lifecycleGeneration.get()
+                // A new launchable app is part of an all-apps scope without requiring a rule edit.
+                scope.launch {
+                    try {
+                        if (!isReadyForChecks(connectionGeneration)) return@launch
+                        onRefreshLane {
+                            if (isReadyForChecks(connectionGeneration)) {
+                                refreshPackageScope(
+                                    connectionGeneration = connectionGeneration,
+                                    writeOnOwner = true
+                                )
+                            }
                         }
+                        if (!isReadyForChecks(connectionGeneration)) return@launch
+                        postToOwner("package change") {
+                            // Package broadcasts must not erase unrelated boundary jobs. Visible
+                            // apps are reconciled and will replace only their own keyed job when
+                            // needed.
+                            postVisibleApplicationCheck(
+                                connectionGeneration = connectionGeneration,
+                                observationKind = ObservationKind.REFRESH
+                            )
+                            updateLiveNotification()
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        logNonFatal(error)
                     }
-                    if (!isReadyForChecks(connectionGeneration)) return@launch
-                    postToOwner("package change") {
-                        // Package broadcasts must not erase unrelated boundary jobs. Visible
-                        // apps are reconciled and will replace only their own keyed job when
-                        // needed.
-                        postVisibleApplicationCheck(
-                            connectionGeneration = connectionGeneration,
-                            observationKind = ObservationKind.REFRESH
-                        )
-                        updateLiveNotification()
-                    }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    logNonFatal(error)
                 }
             }
         }

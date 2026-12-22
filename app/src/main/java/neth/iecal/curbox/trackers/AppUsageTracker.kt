@@ -19,6 +19,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.collectFeatureSettings
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.services.featureScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.runBlocking
@@ -975,21 +976,23 @@ class AppUsageTracker {
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    screenOn = false
-                    try {
-                        foregroundSessionOwnership.runIfTrackerOwner {
-                            if (activeUsageResetCommands == 0) endAllSessions()
+            containFeatureStep(report = ::logNonFatal) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        screenOn = false
+                        try {
+                            foregroundSessionOwnership.runIfTrackerOwner {
+                                if (activeUsageResetCommands == 0) endAllSessions()
+                            }
+                        } catch (error: Exception) {
+                            logNonFatal(error)
                         }
-                    } catch (error: Exception) {
-                        logNonFatal(error)
                     }
-                }
-                Intent.ACTION_SCREEN_ON -> screenOn = true
-                Intent.ACTION_USER_PRESENT -> {
-                    screenOn = true
-                    mainHandler.postDelayed({ resumeVisibleApplications() }, 300L)
+                    Intent.ACTION_SCREEN_ON -> screenOn = true
+                    Intent.ACTION_USER_PRESENT -> {
+                        screenOn = true
+                        mainHandler.postDelayed({ resumeVisibleApplications() }, 300L)
+                    }
                 }
             }
         }
@@ -1049,28 +1052,30 @@ class AppUsageTracker {
 
     private val usageResetReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != UsageResetManager.ACTION_USAGE_RESET_REQUEST) return
-            try {
-                val packages = intent.getStringArrayListExtra(UsageResetManager.EXTRA_PACKAGES)
-                    ?.toSet()
-                    .orEmpty()
-                val requestId = intent.getStringExtra(UsageResetManager.EXTRA_REQUEST_ID).orEmpty()
-                mainHandler.post {
-                    try {
-                        onUsageReset(
-                            packages = packages,
-                            requestId = requestId
-                        )
-                    } catch (error: Throwable) {
-                        // Keep failures from the serialized state handoff inside the receiver
-                        // safety boundary as well.
-                        logNonFatal(error)
+            containFeatureStep(report = ::logNonFatal) {
+                if (intent?.action != UsageResetManager.ACTION_USAGE_RESET_REQUEST) return
+                try {
+                    val packages = intent.getStringArrayListExtra(UsageResetManager.EXTRA_PACKAGES)
+                        ?.toSet()
+                        .orEmpty()
+                    val requestId = intent.getStringExtra(UsageResetManager.EXTRA_REQUEST_ID).orEmpty()
+                    mainHandler.post {
+                        try {
+                            onUsageReset(
+                                packages = packages,
+                                requestId = requestId
+                            )
+                        } catch (error: Throwable) {
+                            // Keep failures from the serialized state handoff inside the receiver
+                            // safety boundary as well.
+                            logNonFatal(error)
+                        }
                     }
+                } catch (error: Throwable) {
+                    // Broadcast callbacks have no caller that can handle a cancellation or a bad
+                    // extra.  Keep every failure inside the service safety boundary.
+                    logNonFatal(error)
                 }
-            } catch (error: Throwable) {
-                // Broadcast callbacks have no caller that can handle a cancellation or a bad
-                // extra.  Keep every failure inside the service safety boundary.
-                logNonFatal(error)
             }
         }
     }

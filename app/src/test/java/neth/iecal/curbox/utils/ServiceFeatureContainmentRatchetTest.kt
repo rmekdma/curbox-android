@@ -72,15 +72,6 @@ class ServiceFeatureContainmentRatchetTest {
         """\bfun\s+onReceive\s*\([^)]*\)\s*\{(?!\s*(?:containFeatureStep|try)\b)"""
     )
 
-    private val receiverCeilings: Map<String, Allowed> = mapOf(
-        "blockers/AppRuleBlocker.kt" to Allowed(
-            6,
-            "refresh와 package는 일을 자체 catch가 있는 coroutine에 넘긴다. debug test gate는 debug build에서만 돈다. " +
-                "schedulerWake, screen, guardian은 receiver 경계의 catch가 없다(알려진 빈틈, 별도 작업).",
-        ),
-        "trackers/AppUsageTracker.kt" to Allowed(2, "screen과 usage reset은 분기 안에서 각자 catch한다."),
-    )
-
     private fun code(file: File): String {
         val noBlock = Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL)
             .replace(file.readText()) { m -> "\n".repeat(m.value.count { it == '\n' }) }
@@ -147,14 +138,9 @@ class ServiceFeatureContainmentRatchetTest {
         val problems = mutableListOf<String>()
         for ((path, file) in scanned()) {
             val actual = uncontainedReceiver.findAll(code(file)).count()
-            val allowed = receiverCeilings[path]
-            val ceiling = allowed?.count ?: 0
-            if (actual > ceiling) {
-                problems += "$path: 격리 없는 `onReceive` ${actual}개 > 허용 $ceiling. 던지면 service process가 끝난다. " +
-                    "본문을 containFeatureStep(neth.iecal.curbox.services)으로 감싸라." +
-                    (allowed?.let { " (이미 허용한 이유: ${it.reason})" } ?: "")
-            } else if (actual < ceiling) {
-                problems += "$path: 격리 없는 `onReceive` ${actual}개 < 허용 $ceiling. 이 test의 receiverCeilings를 $actual 로 낮춰라."
+            if (actual > 0) {
+                problems += "$path: 격리 없는 `onReceive` ${actual}개. 던지면 service process가 끝난다. " +
+                    "본문을 containFeatureStep(neth.iecal.curbox.services)으로 감싸라."
             }
         }
         assertTrue(problems.joinToString("\n"), problems.isEmpty())
