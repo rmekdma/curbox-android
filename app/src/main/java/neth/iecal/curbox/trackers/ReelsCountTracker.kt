@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.FeatureFailures
 import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.data.db.AppDatabase
@@ -197,12 +198,14 @@ class ReelsCountTracker {
 
     private val refreshReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                INTENT_ACTION_REFRESH_REEL_COUNTER -> setup(
-                    service,
-                    overlayManager,
-                    reelCountedCallback
-                )
+            containFeatureStep {
+                when (intent?.action) {
+                    INTENT_ACTION_REFRESH_REEL_COUNTER -> setup(
+                        service,
+                        overlayManager,
+                        reelCountedCallback
+                    )
+                }
             }
         }
     }

@@ -23,7 +23,8 @@ import neth.iecal.curbox.data.models.Settings
  *   runs after the failing coroutine has already ended.
  * - [collectFeatureSettings] and [collectLatestFeatureSettings] keep a settings collector alive.
  *   A read failure is retried. A body that throws loses only that value.
- * - [containFeatureStep] keeps a ticker or other loop alive across one failed round.
+ * - [containFeatureStep] keeps a ticker or other loop alive across one failed round, and keeps a
+ *   failed `onReceive` from ending the process.
  *
  * A `Throwable` that is not an `Exception` is never recorded here. It goes to the thread's
  * uncaught handler, which is the process wide `CrashLogger`.
@@ -80,7 +81,7 @@ fun featureScope(
 )
 
 /**
- * Runs one round of a loop. A failure is recorded and the loop goes on. Cancellation is rethrown
+ * Runs one round of a loop or one broadcast. A failure is recorded and the caller goes on. Cancellation is rethrown
  * and not recorded. Non `Exception` throwables pass through.
  */
 inline fun containFeatureStep(

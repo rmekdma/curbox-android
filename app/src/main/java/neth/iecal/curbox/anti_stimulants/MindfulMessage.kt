@@ -1,5 +1,6 @@
 package neth.iecal.curbox.anti_stimulants
 
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.content.Context.RECEIVER_EXPORTED
@@ -36,12 +37,14 @@ class MindfulMessage {
     private val activeIntents = mutableMapOf<String, Pair<String, Long>>()
     private val intentReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
-            if (intent.action == ADD_NEW_INTENT) {
-                val pkg = intent.getStringExtra("package_name") ?: return
-                val text = intent.getStringExtra("intent_text") ?: return
-                val duration = intent.getLongExtra("duration_ms", 0)
-                activeIntents[pkg] = Pair(text, System.currentTimeMillis() + duration)
-                AppLog.d("active intent", activeIntents.toString())
+            containFeatureStep {
+                if (intent.action == ADD_NEW_INTENT) {
+                    val pkg = intent.getStringExtra("package_name") ?: return
+                    val text = intent.getStringExtra("intent_text") ?: return
+                    val duration = intent.getLongExtra("duration_ms", 0)
+                    activeIntents[pkg] = Pair(text, System.currentTimeMillis() + duration)
+                    AppLog.d("active intent", activeIntents.toString())
+                }
             }
         }
     }

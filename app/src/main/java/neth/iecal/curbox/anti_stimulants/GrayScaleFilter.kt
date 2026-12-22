@@ -1,5 +1,6 @@
 package neth.iecal.curbox.anti_stimulants
 
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
@@ -167,9 +168,11 @@ class GrayScaleFilter : BaseBlocker() {
 
     private val refreshReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent == null) return
-            when (intent.action) {
-                INTENT_ACTION_REFRESH_GRAYSCALE -> setup(service)
+            containFeatureStep {
+                if (intent == null) return
+                when (intent.action) {
+                    INTENT_ACTION_REFRESH_GRAYSCALE -> setup(service)
+                }
             }
         }
     }

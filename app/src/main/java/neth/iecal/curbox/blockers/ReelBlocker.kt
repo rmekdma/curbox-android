@@ -201,25 +201,27 @@ class ReelBlocker : BaseBlocker() {
 
     private val refreshReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent == null) return
-            when (intent.action) {
-                INTENT_ACTION_REFRESH_REEL_BLOCKER -> setupBlocker(service)
+            containFeatureStep {
+                if (intent == null) return
+                when (intent.action) {
+                    INTENT_ACTION_REFRESH_REEL_BLOCKER -> setupBlocker(service)
 
-                INTENT_ACTION_REFRESH_REEL_BLOCKER_COOLDOWN -> {
-                    val interval = intent.getLongExtra(
-                        "selected_time",
-                        reelBlockerConfig.warningScreenConfig.timeInterval
-                    )
-                    val currentUptime = SystemClock.uptimeMillis()
-                    val endTime = if (interval > Long.MAX_VALUE - currentUptime) {
-                        Long.MAX_VALUE
-                    } else {
-                        currentUptime + interval
+                    INTENT_ACTION_REFRESH_REEL_BLOCKER_COOLDOWN -> {
+                        val interval = intent.getLongExtra(
+                            "selected_time",
+                            reelBlockerConfig.warningScreenConfig.timeInterval
+                        )
+                        val currentUptime = SystemClock.uptimeMillis()
+                        val endTime = if (interval > Long.MAX_VALUE - currentUptime) {
+                            Long.MAX_VALUE
+                        } else {
+                            currentUptime + interval
+                        }
+                        applyCooldown(
+                            intent.getStringExtra("result_id") ?: "xxxxxxxxxxxxxx",
+                            endTime
+                        )
                     }
-                    applyCooldown(
-                        intent.getStringExtra("result_id") ?: "xxxxxxxxxxxxxx",
-                        endTime
-                    )
                 }
             }
         }

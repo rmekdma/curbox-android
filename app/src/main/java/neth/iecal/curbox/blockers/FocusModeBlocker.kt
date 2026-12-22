@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
@@ -252,16 +253,18 @@ class FocusModeBlocker : BaseBlocker() {
 
     private val refreshReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent == null) return
-            when (intent.action) {
-                INTENT_ACTION_REFRESH_FOCUS_MODE -> {
-                    scope.launch {
-                        val settings = service.dataStoreManager.settings.first()
-                        applySettings(settings)
+            containFeatureStep {
+                if (intent == null) return
+                when (intent.action) {
+                    INTENT_ACTION_REFRESH_FOCUS_MODE -> {
+                        scope.launch {
+                            val settings = service.dataStoreManager.settings.first()
+                            applySettings(settings)
+                        }
                     }
-                }
-                INTENT_ACTION_UNSUSPEND_ALL -> {
-                    AppSuspendHelper.unsuspendAllApps(context ?: service)
+                    INTENT_ACTION_UNSUSPEND_ALL -> {
+                        AppSuspendHelper.unsuspendAllApps(context ?: service)
+                    }
                 }
             }
         }

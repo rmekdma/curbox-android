@@ -10,6 +10,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.withTimeoutOrNull
 import neth.iecal.curbox.services.AppBlockerService
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.plugin.HostObservation
 import neth.iecal.plugin.Connection
 import java.util.UUID
@@ -29,7 +30,9 @@ object PluginServiceStatus {
             val response = kotlinx.coroutines.CompletableDeferred<Boolean>()
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
-                    if (intent.getStringExtra(NONCE) == nonce) response.complete(true)
+                    containFeatureStep {
+                        if (intent.getStringExtra(NONCE) == nonce) response.complete(true)
+                    }
                 }
             }
             ContextCompat.registerReceiver(context, receiver, IntentFilter(RESPONSE), ContextCompat.RECEIVER_NOT_EXPORTED)

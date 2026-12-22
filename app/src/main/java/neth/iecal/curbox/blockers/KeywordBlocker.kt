@@ -553,9 +553,11 @@ class KeywordBlocker : BaseBlocker() {
 
     private val refreshReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                INTENT_ACTION_REFRESH_CONFIG -> setupBlocker(service)
-                INTENT_ACTION_REFRESH_KEYWORD_BLOCKER_COOLDOWN -> handleCooldownIntent(intent)
+            containFeatureStep {
+                when (intent?.action) {
+                    INTENT_ACTION_REFRESH_CONFIG -> setupBlocker(service)
+                    INTENT_ACTION_REFRESH_KEYWORD_BLOCKER_COOLDOWN -> handleCooldownIntent(intent)
+                }
             }
         }
     }

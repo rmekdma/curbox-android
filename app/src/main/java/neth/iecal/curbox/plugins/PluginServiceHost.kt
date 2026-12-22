@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import neth.iecal.curbox.domain.apprules.*
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.plugin.*
 
 /** Connection scoped adapter; framework tree reads occur only on its worker. */
@@ -33,14 +34,18 @@ class PluginServiceHost(private val service: AccessibilityService, private val s
     private var probeRegistered = false
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            val off = intent.action == Intent.ACTION_SCREEN_OFF
-            if (publication.screenChanged(if (off) Screen.OFF else Screen.UNKNOWN) && !off) hints.trySend(Request())
+            containFeatureStep {
+                val off = intent.action == Intent.ACTION_SCREEN_OFF
+                if (publication.screenChanged(if (off) Screen.OFF else Screen.UNKNOWN) && !off) hints.trySend(Request())
+            }
         }
     }
     private val probeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            val nonce = intent.getStringExtra(PluginServiceStatus.NONCE) ?: return
-            if (publication.isActive()) service.sendBroadcast(Intent(PluginServiceStatus.RESPONSE).setPackage(service.packageName).putExtra(PluginServiceStatus.NONCE, nonce))
+            containFeatureStep {
+                val nonce = intent.getStringExtra(PluginServiceStatus.NONCE) ?: return
+                if (publication.isActive()) service.sendBroadcast(Intent(PluginServiceStatus.RESPONSE).setPackage(service.packageName).putExtra(PluginServiceStatus.NONCE, nonce))
+            }
         }
     }
     private var worker: Job? = null

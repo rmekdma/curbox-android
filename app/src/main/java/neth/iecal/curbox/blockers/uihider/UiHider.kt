@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers.uihider
 
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
@@ -202,8 +203,10 @@ class UiHider : BaseBlocker() {
 
     private val refreshReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == INTENT_ACTION_REFRESH_UI_HIDER) {
-                clearOverlays()
+            containFeatureStep {
+                if (intent?.action == INTENT_ACTION_REFRESH_UI_HIDER) {
+                    clearOverlays()
+                }
             }
         }
     }

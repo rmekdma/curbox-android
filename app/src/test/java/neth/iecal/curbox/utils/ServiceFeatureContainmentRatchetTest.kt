@@ -11,6 +11,8 @@ import org.junit.Test
  *    그 scope의 handler가 마지막 방어다. 직접 만든 scope는 handler가 없어 예외가 default handler(CrashLogger)로 가서 process를 끝낸다.
  * 2. `settings.collect`와 `settings.collectLatest`를 직접 부를 수 없다. `collectFeatureSettings`와
  *    `collectLatestFeatureSettings`가 읽기 실패를 다시 시도하고 본문이 던진 값만 건너뛴다.
+ * 3. `onReceive`의 본문은 `containFeatureStep`이나 `try`로 시작한다. main thread에서 도는 receiver가 던지면 process가 끝난다.
+ *    첫 줄만 보므로 본문 전체를 감쌌는지, post한 task를 감쌌는지는 review가 본다.
  *
  * 검사 범위는 service process에서 도는 코드다. process는 정적으로 알 수 없어 file 목록으로 정한다.
  * 뺀 것(main process): services/의 JobService 셋, receivers/BootReceiver, nfc/, SettingsChangeDelayUtils, ui/fragments.
@@ -64,6 +66,20 @@ class ServiceFeatureContainmentRatchetTest {
     )
 
     private val collectCeilings: Map<String, Allowed> = emptyMap()
+
+    /** `onReceive` 본문이 `containFeatureStep`이나 `try`로 시작하지 않는 receiver. */
+    private val uncontainedReceiver = Regex(
+        """\bfun\s+onReceive\s*\([^)]*\)\s*\{(?!\s*(?:containFeatureStep|try)\b)"""
+    )
+
+    private val receiverCeilings: Map<String, Allowed> = mapOf(
+        "blockers/AppRuleBlocker.kt" to Allowed(
+            6,
+            "refresh와 package는 일을 자체 catch가 있는 coroutine에 넘긴다. debug test gate는 debug build에서만 돈다. " +
+                "schedulerWake, screen, guardian은 receiver 경계의 catch가 없다(알려진 빈틈, 별도 작업).",
+        ),
+        "trackers/AppUsageTracker.kt" to Allowed(2, "screen과 usage reset은 분기 안에서 각자 catch한다."),
+    )
 
     private fun code(file: File): String {
         val noBlock = Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL)
@@ -121,6 +137,24 @@ class ServiceFeatureContainmentRatchetTest {
             if (actual > ceiling) {
                 problems += "$path: `settings.collect*` ${actual}회 > 허용 $ceiling. 본문이 던지면 그 collector가 끝난다. " +
                     "collectFeatureSettings 또는 collectLatestFeatureSettings(neth.iecal.curbox.services)를 써라."
+            }
+        }
+        assertTrue(problems.joinToString("\n"), problems.isEmpty())
+    }
+
+    @Test
+    fun serviceProcessReceiversContainTheirFailures() {
+        val problems = mutableListOf<String>()
+        for ((path, file) in scanned()) {
+            val actual = uncontainedReceiver.findAll(code(file)).count()
+            val allowed = receiverCeilings[path]
+            val ceiling = allowed?.count ?: 0
+            if (actual > ceiling) {
+                problems += "$path: 격리 없는 `onReceive` ${actual}개 > 허용 $ceiling. 던지면 service process가 끝난다. " +
+                    "본문을 containFeatureStep(neth.iecal.curbox.services)으로 감싸라." +
+                    (allowed?.let { " (이미 허용한 이유: ${it.reason})" } ?: "")
+            } else if (actual < ceiling) {
+                problems += "$path: 격리 없는 `onReceive` ${actual}개 < 허용 $ceiling. 이 test의 receiverCeilings를 $actual 로 낮춰라."
             }
         }
         assertTrue(problems.joinToString("\n"), problems.isEmpty())
