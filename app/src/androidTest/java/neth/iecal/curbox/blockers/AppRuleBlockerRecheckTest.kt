@@ -18,6 +18,7 @@ import neth.iecal.curbox.data.models.ForegroundSession
 import neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt
 import neth.iecal.curbox.data.models.GuardianApprovalGrantOrigin
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
+import neth.iecal.curbox.domain.apprules.AppRuleEffects
 import neth.iecal.curbox.domain.apprules.AppRuleEnforcement
 import neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
@@ -1502,101 +1503,56 @@ class AppRuleBlockerRecheckTest {
         }
 
         /** A denied or allowed app in front with its grant stored, then its screen opens. */
-        fun openScreenOverApp(
-            rules: List<AppRule>,
-            check: (AppRuleBlocker, RecordingService, RecordingBlockOverlayWindows) -> Unit
-        ) {
-            val service = RecordingService().also {
-                it.attach(InstrumentationContext.context)
-                it.lastBackPressTimeStamp = 0L
-            }
-            val blocker = AppRuleBlocker().apply {
-                wallClockMsProvider = { nowMs }
-                elapsedRealtimeMsProvider = { SystemClock.elapsedRealtime() }
-                screenInteractiveProvider = { true }
-                keyguardLockedProvider = { false }
-            }
-            installObservation(
-                blocker,
-                scriptedObservation(
-                    active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE) },
-                    windows = {
-                        AppRuleBlocker.ApplicationWindowSnapshot(
-                            packages = setOf(PACKAGE),
-                            hasApplicationWindow = true,
-                            hasUnknownApplicationWindow = false
-                        )
-                    }
-                )
+        fun openScreenOverApp(rules: List<AppRule>, check: (ConnectedBlocker) -> Unit) =
+            withConnectedBlocker(
+                nowMs = nowMs,
+                settings = Settings(
+                    appRuleSnapshot = AppRuleSnapshot(appGroups = listOf(targetGroup), appRules = rules)
+                        .normalized(),
+                    appRuleOverrideState = grantedOverrides
+                ),
+                check = check
             )
-            val repository = EmptySessionRepository()
-            val snapshot = AppRuleSnapshot(appGroups = listOf(targetGroup), appRules = rules)
-                .normalized()
-            try {
-                setField(blocker, "service", service)
-                val overlay = installRecordingBlockOverlay(blocker)
-                setField(blocker, "sessionRepository", repository)
-                setField(blocker, "enforcement", AppRuleEnforcement(repository))
-                setField(blocker, "setupReady", true)
-                setField(blocker, "serviceConnectionId", TEST_GUARDIAN_CONNECTION_ID)
-                setField(blocker, "launchablePackages", setOf(PACKAGE))
-                setField(blocker, "overrideState", grantedOverrides)
-                (getField(blocker, "snapshot") as AppRuleSnapshotCoordinator).accept(snapshot)
-                installStoredSettingsInput(
-                    blocker,
-                    StoredSettingsInput(
-                        Settings(appRuleSnapshot = snapshot, appRuleOverrideState = grantedOverrides)
-                    )
-                )
-                sendWindowEventOnMain(blocker, PACKAGE)
-                awaitQuiescent(blocker)
-                val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
-                onMain {
-                    receiver.onReceive(
-                        service,
-                        guardianLifecycleIntent(
-                            GuardianApprovalActivity.INTENT_ACTION_OPENED,
-                            PACKAGE,
-                            screenRequestId,
-                            TEST_GUARDIAN_CONNECTION_ID
-                        )
-                    )
-                }
-                check(blocker, service, overlay)
-            } finally {
-                destroyOnMain(blocker)
-            }
-        }
+
+        fun ConnectedBlocker.openScreen() = send(
+            guardianLifecycleIntent(
+                GuardianApprovalActivity.INTENT_ACTION_OPENED,
+                PACKAGE,
+                screenRequestId,
+                connectionId
+            )
+        )
 
         // Without the night rule the grant opens the app, so this setup does dismiss a screen.
-        openScreenOverApp(listOf(usageRule)) { _, service, _ ->
-            assertTrue(awaitCondition { dismissals(service).isNotEmpty() })
+        openScreenOverApp(listOf(usageRule)) { connected ->
+            connected.openScreen()
+            assertTrue(awaitCondition { dismissals(connected.service).isNotEmpty() })
         }
 
-        openScreenOverApp(listOf(usageRule, nightRule)) { blocker, service, overlay ->
+        openScreenOverApp(listOf(usageRule, nightRule)) { connected ->
+            val overlay = connected.overlay
             assertTrue(awaitCondition { overlay.isCovered(PACKAGE) })
-            val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
-            onMain {
-                receiver.onReceive(
-                    service,
-                    approvalCheckIntent(
-                        action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED,
-                        screenRequestId = screenRequestId,
-                        operationId = "direct-grant",
-                        checkId = "direct-check",
-                        receipt = GuardianApprovalWorkReceipt.Grant(
-                            grant = grant,
-                            origin = GuardianApprovalGrantOrigin.DIRECT,
-                            useDayGenerationStartedAtMs = 0L
-                        ),
-                        connectionId = TEST_GUARDIAN_CONNECTION_ID
-                    )
+            // The denial itself opens one guardian screen. That is the screen the grant was made on.
+            assertTrue(awaitCondition { connected.openedScreens.size == 1 })
+            connected.openScreen()
+            connected.send(
+                approvalCheckIntent(
+                    action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED,
+                    screenRequestId = screenRequestId,
+                    operationId = "direct-grant",
+                    checkId = "direct-check",
+                    receipt = GuardianApprovalWorkReceipt.Grant(
+                        grant = grant,
+                        origin = GuardianApprovalGrantOrigin.DIRECT,
+                        useDayGenerationStartedAtMs = 0L
+                    ),
+                    connectionId = connected.connectionId
                 )
-            }
+            )
             assertTrue(
                 "the service must answer that another rule still denies the app",
                 awaitCondition {
-                    service.sentBroadcasts.any {
+                    connected.service.sentBroadcasts.any {
                         it.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT &&
                             it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
                             GuardianApprovalActivity.CONFIRMATION_STATUS_REMAINING
@@ -1605,14 +1561,14 @@ class AppRuleBlockerRecheckTest {
             )
             assertTrue(overlay.isCovered(PACKAGE))
 
-            sendWindowEventOnMain(blocker, PACKAGE)
-            awaitQuiescent(blocker)
+            sendWindowEventOnMain(connected.blocker, PACKAGE)
+            awaitQuiescent(connected.blocker)
 
             assertTrue(overlay.isCovered(PACKAGE))
             // A second entry would mean the cover was lifted and put back.
             assertEquals(listOf(PACKAGE), overlay.shown.toList())
-            assertTrue("the current screen must stay open", dismissals(service).isEmpty())
-            assertTrue(noGuardianLaunch(service))
+            assertTrue("the current screen must stay open", dismissals(connected.service).isEmpty())
+            assertEquals("the answer must not open another screen", 1, connected.openedScreens.size)
         }
     }
 
@@ -3483,6 +3439,93 @@ class AppRuleBlockerRecheckTest {
             scheduledKeys(blocker).size == before
         )
         destroyOnMain(blocker)
+    }
+
+    private class ConnectedBlocker(
+        val blocker: AppRuleBlocker,
+        val service: RecordingService,
+        val overlay: RecordingBlockOverlayWindows,
+        /** Screens the blocker asked the system to open. */
+        val openedScreens: List<Intent>,
+        private val guardianReceiver: android.content.BroadcastReceiver
+    ) {
+        /** The id of this connection, as the service tells it to a guardian screen. */
+        lateinit var connectionId: String
+
+        fun send(intent: Intent) = onMain { guardianReceiver.onReceive(service, intent) }
+    }
+
+    /**
+     * Runs [check] against a blocker that went through the real setup with fake ports: [PACKAGE]
+     * is in front and [settings] is what is stored. The blocker is destroyed afterwards.
+     */
+    private fun withConnectedBlocker(
+        nowMs: Long,
+        settings: Settings,
+        check: (ConnectedBlocker) -> Unit
+    ) {
+        val service = RecordingService().also {
+            it.attach(InstrumentationContext.context)
+            it.lastBackPressTimeStamp = 0L
+        }
+        val overlay = RecordingBlockOverlayWindows()
+        val openedScreens = CopyOnWriteArrayList<Intent>()
+        val observation = scriptedObservation(
+            active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE) },
+            windows = {
+                AppRuleBlocker.ApplicationWindowSnapshot(
+                    packages = setOf(PACKAGE),
+                    hasApplicationWindow = true,
+                    hasUnknownApplicationWindow = false
+                )
+            }
+        )
+        val blocker = AppRuleBlocker(
+            depsFactory = { host, depsContext ->
+                DefaultAppRuleDepsFactory.create(host, depsContext).copy(
+                    settingsInput = StoredSettingsInput(settings),
+                    sessionRepository = EmptySessionRepository(),
+                    packageScopeReader = AppRulePackageScopeReader(
+                        launchableReader = { setOf(PACKAGE) },
+                        essentialReader = { emptySet() }
+                    ),
+                    foregroundObservationSource = observation.source,
+                    effects = object : AppRuleEffects {
+                        override fun pressHome() = Unit
+                        override fun startActivity(intent: Intent) {
+                            openedScreens += intent
+                        }
+                    },
+                    newWakeScheduler = { FakeWakeScheduler() },
+                    newBlockOverlayWindows = { _, _, _ -> overlay }
+                )
+            }
+        ).apply {
+            wallClockMsProvider = { nowMs }
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+        }
+        try {
+            onMain { blocker.setup(service) }
+            awaitReady(blocker)
+            onMain { blocker.setupReceivers() }
+            val guardianReceiver = service.registeredReceivers.first { (_, filter) ->
+                filter.hasAction(GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED)
+            }.first
+            val connected = ConnectedBlocker(blocker, service, overlay, openedScreens, guardianReceiver)
+            // Registering the receivers asks an open guardian screen to report itself. That
+            // request names the connection a screen has to answer to.
+            connected.connectionId = checkNotNull(
+                service.sentBroadcasts.single {
+                    it.action == GuardianApprovalActivity.INTENT_ACTION_STATE_REQUEST
+                }.getStringExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID)
+            )
+            sendWindowEventOnMain(blocker, PACKAGE)
+            awaitQuiescent(blocker)
+            check(connected)
+        } finally {
+            destroyOnMain(blocker)
+        }
     }
 
     private fun snapshotWithGlobalDeny(): AppRuleSnapshot {
