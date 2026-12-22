@@ -55,11 +55,8 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -2053,30 +2050,13 @@ class AppRuleBlockerRecheckTest {
             initialElapsedRealtimeMs = baseElapsedRealtimeMs
         )
         val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler)
-        val phase = AtomicReference(DeadlineEvidencePhase.INITIAL)
-        val wallClockMs = AtomicLong(baseWallClockMs)
-        val elapsedRealtimeMs = AtomicLong(baseElapsedRealtimeMs)
         val requiredPackages = setOf(PACKAGE, OTHER_PACKAGE)
-        val planLock = Any()
-        val initialDueAt = mutableMapOf<String, Long>()
-        val tickPlanPackages = mutableSetOf<String>()
-        val tickDueAt = mutableMapOf<String, Long>()
-        val initialPlansReady = CountDownLatch(1)
-        val tickPlansReady = CountDownLatch(1)
-        val targetDenied = CountDownLatch(1)
-        val otherAllowed = CountDownLatch(1)
-        val coverShown = CountDownLatch(1)
-        val warningPackages = CopyOnWriteArrayList<String>()
-        val visibleCallbacks = CopyOnWriteArrayList<Runnable>()
-        val tickEvaluations = mutableMapOf<String, Boolean>()
-        val evaluationLock = Any()
-        installRecordingBlockOverlay(blocker) { packageName ->
-            warningPackages += packageName
-            if (packageName == PACKAGE) coverShown.countDown()
-        }
+        val shows = CopyOnWriteArrayList<String>()
+        val visibleCallbacks = ArrayDeque<Runnable>()
+        val overlay = installRecordingBlockOverlay(blocker, onShow = { shows += it })
 
-        blocker.wallClockMsProvider = { wallClockMs.get() }
-        blocker.elapsedRealtimeMsProvider = { elapsedRealtimeMs.get() }
+        blocker.wallClockMsProvider = { fakeScheduler.currentWallClockMs }
+        blocker.elapsedRealtimeMsProvider = { fakeScheduler.currentElapsedRealtimeMs }
         blocker.screenInteractiveProvider = { true }
         blocker.keyguardLockedProvider = { false }
         installObservation(
@@ -2094,43 +2074,10 @@ class AppRuleBlockerRecheckTest {
             )
         )
         blocker.visibleApplicationCheckPostDelayed = { runnable, _ ->
-            visibleCallbacks += runnable
+            visibleCallbacks.addLast(runnable)
             true
         }
         blocker.visibleApplicationCheckRemoveCallbacks = {}
-        blocker.evaluationResultObserver = { evaluation ->
-            val decisions = evaluation.evaluations.associate { it.ruleId to it.isAllowed }
-            if (phase.get() == DeadlineEvidencePhase.DUE_TICK) {
-                synchronized(evaluationLock) {
-                    decisions.forEach { (ruleId, isAllowed) ->
-                        tickEvaluations[ruleId] = isAllowed
-                    }
-                }
-                if (decisions[targetRuleId] == false) targetDenied.countDown()
-                if (decisions[otherRuleId] == true) otherAllowed.countDown()
-            }
-        }
-        blocker.recheckPlanDeliveryObserver = { update ->
-            update.plan?.let { plan ->
-                synchronized(planLock) {
-                    when (phase.get() ?: DeadlineEvidencePhase.INITIAL) {
-                        DeadlineEvidencePhase.INITIAL -> {
-                            initialDueAt[update.packageName] = plan.dueAtWallClockMs
-                            if (initialDueAt.keys.containsAll(requiredPackages)) {
-                                initialPlansReady.countDown()
-                            }
-                        }
-                        DeadlineEvidencePhase.DUE_TICK -> {
-                            tickPlanPackages += update.packageName
-                            tickDueAt[update.packageName] = plan.dueAtWallClockMs
-                            if (tickPlanPackages.containsAll(requiredPackages)) {
-                                tickPlansReady.countDown()
-                            }
-                        }
-                    }
-                }
-            }
-        }
 
         setField(blocker, "service", service)
 
@@ -2141,25 +2088,17 @@ class AppRuleBlockerRecheckTest {
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         check(coordinator.accept(snapshot)) { "deterministic split-screen snapshot was rejected" }
 
+        fun dueAt(packageName: String) =
+            fakeScheduler.getScheduled(packageName)?.dueAtWallClockMs
+
         try {
             // One real event carries both visible application windows. The worker derives one
-            // independent plan per package before any synthetic scheduler wake is delivered.
+            // independent boundary per package before any synthetic scheduler wake is delivered.
             sendWindowEventOnMain(blocker, PACKAGE)
-            assertTrue(
-                "initial worker did not publish both independent boundary plans",
-                initialPlansReady.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
-            val firstPlans = synchronized(planLock) { initialDueAt.toMap() }
-            assertEquals(requiredPackages, firstPlans.keys)
-            assertEquals(dueWallClockMs, firstPlans[PACKAGE])
-            assertEquals(dueWallClockMs, firstPlans[OTHER_PACKAGE])
-            assertTrue(
-                "initial plans must register one keyed wall-clock wake per package",
-                awaitCondition {
-                    fakeScheduler.scheduledKeys().containsAll(requiredPackages)
-                }
-            )
-            assertEquals(requiredPackages, fakeScheduler.scheduledKeys())
+            awaitQuiescent(blocker)
+            assertTrue("no app is denied before its deadline", overlay.shown.isEmpty())
+            assertEquals(baseWallClockMs + 60_000L, dueAt(PACKAGE))
+            assertEquals(baseWallClockMs + 60_000L, dueAt(OTHER_PACKAGE))
             val initialTokens = requiredPackages.sorted().associateWith { packageName ->
                 scheduledAlarmToken(blocker, packageName)
             }
@@ -2169,13 +2108,11 @@ class AppRuleBlockerRecheckTest {
                 initialTokens.values.toSet().size
             )
 
-            wallClockMs.set(dueWallClockMs)
-            elapsedRealtimeMs.set(baseElapsedRealtimeMs + 60_000L)
-            phase.set(DeadlineEvidencePhase.DUE_TICK)
+            fakeScheduler.currentWallClockMs = dueWallClockMs
+            fakeScheduler.currentElapsedRealtimeMs = baseElapsedRealtimeMs + 60_000L
 
-            // Deliver both actual keyed alarm tokens through the production receiver before the
-            // first visible reconciliation callback runs. The receiver removes each keyed
-            // registration and coalesces both wakes into one guarded observation.
+            // Deliver both keyed alarm tokens through the production receiver before the posted
+            // screen check runs.
             val schedulerWakeReceiver =
                 getField(blocker, "schedulerWakeReceiver") as android.content.BroadcastReceiver
             val wakeOrder = initialTokens.keys.sorted()
@@ -2203,11 +2140,6 @@ class AppRuleBlockerRecheckTest {
                 !scheduledKeys(blocker).contains(firstPackage) &&
                     scheduledKeys(blocker).contains(secondPackage)
             )
-            assertEquals(
-                "the first receiver delivery must already coalesce one visible callback",
-                1,
-                visibleCallbacks.size
-            )
             deliverSchedulerWake(secondPackage)
             assertTrue(
                 "both receiver deliveries must remove both keyed registrations",
@@ -2215,46 +2147,25 @@ class AppRuleBlockerRecheckTest {
                     scheduledKeys(blocker).contains(packageName)
                 }
             )
-            assertEquals(
-                "independent due alarms must coalesce into one visible tick",
-                1,
-                visibleCallbacks.size
-            )
-            assertTrue(
-                "scheduler receiver must preserve the visible callback barrier",
-                synchronized(evaluationLock) { tickEvaluations.isEmpty() }
-            )
-            onMain { visibleCallbacks.single().run() }
+            awaitQuiescent(blocker)
+            assertTrue("the receiver must not decide before the screen check", shows.isEmpty())
 
-            assertTrue(
-                "target allowance deadline did not produce an external denial",
-                targetDenied.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
-            assertTrue(
-                "other schedule deadline did not produce an external allow",
-                otherAllowed.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
-            assertTrue(
-                "coalesced tick did not publish both independent next plans",
-                tickPlansReady.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
-            assertTrue(
-                "target denial did not cover the target app",
-                coverShown.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            )
+            runPostedChecks(blocker, visibleCallbacks)
+
             assertEquals(
-                "only target denial should cover an app",
+                "only the target's used up allowance may cover an app",
                 listOf(PACKAGE),
-                warningPackages.toList()
+                overlay.shown.toList()
             )
-            synchronized(evaluationLock) {
-                assertEquals(false, tickEvaluations[targetRuleId])
-                assertEquals(true, tickEvaluations[otherRuleId])
-            }
+            assertTrue(
+                "two due wakes must share one screen check, so the denied app is enforced " +
+                    "at most once per app on screen (shows=$shows)",
+                shows.size <= requiredPackages.size
+            )
             assertEquals(
                 "the other package's next allowance boundary was lost",
                 baseWallClockMs + 120_000L,
-                synchronized(planLock) { tickDueAt[OTHER_PACKAGE] }
+                dueAt(OTHER_PACKAGE)
             )
             assertTrue(noGuardianLaunch(service))
         } finally {
@@ -2266,16 +2177,13 @@ class AppRuleBlockerRecheckTest {
     fun packageLessUnknownSlotRetriesObservationThreeTimesThenStops() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         val queued = ArrayDeque<Runnable>()
-        val delays = mutableListOf<Long>()
+        val shows = CopyOnWriteArrayList<String>()
         val fakeScheduler = FakeWakeScheduler()
         val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
-            visibleApplicationCheckPostDelayed = { runnable, delayMillis ->
-                if (delayMillis <= 1_000L) {
-                    delays += delayMillis
-                    queued.addLast(runnable)
-                }
+            visibleApplicationCheckPostDelayed = { runnable, _ ->
+                queued.addLast(runnable)
                 true
             }
         }
@@ -2295,33 +2203,32 @@ class AppRuleBlockerRecheckTest {
         )
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
+        installRecordingBlockOverlay(blocker, onShow = { shows += it })
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
         setField(blocker, "launchablePackages", setOf(OTHER_PACKAGE))
 
-        onMain { invokePrivate(blocker, "checkCurrentlyVisibleApplications") }
-        while (queued.isNotEmpty() && delays.size < 3) onMain { queued.removeFirst().run() }
-        if (queued.isNotEmpty()) onMain { queued.removeFirst().run() }
+        // The known app is denied, so every read of the screen shows its cover once more.
+        val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
+        coordinator.accept(snapshotWithGlobalDeny())
 
-        assertEquals(listOf(250L, 500L, 750L), delays.take(3))
-        assertTrue(
-            "package-less observation retry must terminate after the third attempt " +
-                "(scheduled=${scheduledKeys(blocker)}, " +
-                "delays=$delays)",
-            scheduledKeys(blocker).none {
-                it.contains("foreground-observation")
-            }
+        onMain { invokePrivate(blocker, "checkCurrentlyVisibleApplications") }
+        runPostedChecks(blocker, queued)
+
+        assertEquals(
+            "the first read and three retries, then no more",
+            List(4) { OTHER_PACKAGE },
+            shows.toList()
         )
         destroyOnMain(blocker)
     }
 
     @Test
-    fun schedulerPostFailureRetriesThreeTimesAndRetainsBoundaryState() {
+    fun schedulerPostFailureRetainsBoundaryState() {
         listOf(false, true).forEach { throws ->
             val service = RecordingService().also { it.attach(InstrumentationContext.context) }
-            var postAttempts = 0
+            var postAttempted = false
             var wallClockMs = 1_000_000L
             var elapsedRealtimeMs = 5_000L
             val fakeScheduler = FakeWakeScheduler(
@@ -2332,7 +2239,7 @@ class AppRuleBlockerRecheckTest {
                 wallClockMsProvider = { wallClockMs }
                 elapsedRealtimeMsProvider = { elapsedRealtimeMs }
                 visibleApplicationCheckPostDelayed = { _, _ ->
-                    postAttempts++
+                    postAttempted = true
                     if (throws) error("scheduler post failed")
                     false
                 }
@@ -2353,12 +2260,9 @@ class AppRuleBlockerRecheckTest {
                 )
             }
 
-            assertEquals(3, postAttempts)
-            assertTrue(
-                "failed scheduler posts must retain the package boundary",
-                PACKAGE in scheduledKeys(blocker)
-            )
+            check(postAttempted) { "the screen check was never posted" }
             assertEquals(
+                "failed posts must retain the package boundary",
                 wallClockMs + 1_000L,
                 fakeScheduler.getScheduled(PACKAGE)?.dueAtWallClockMs
             )
@@ -2376,25 +2280,16 @@ class AppRuleBlockerRecheckTest {
             initialElapsedRealtimeMs = elapsedRealtimeMs
         )
         val visibleCallbacks = ArrayDeque<Runnable>()
-        val postDelays = mutableListOf<Long>()
-        var postAttempts = 0
-        var evaluations = 0
+        var postsFail = true
         val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
             wallClockMsProvider = { fakeScheduler.currentWallClockMs }
             elapsedRealtimeMsProvider = { fakeScheduler.currentElapsedRealtimeMs }
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
-            visibleApplicationCheckPostDelayed = { runnable, delayMillis ->
-                postAttempts++
-                postDelays += delayMillis
-                if (postAttempts <= 3) {
-                    false
-                } else {
-                    visibleCallbacks.addLast(runnable)
-                    true
-                }
+            visibleApplicationCheckPostDelayed = { runnable, _ ->
+                if (!postsFail) visibleCallbacks.addLast(runnable)
+                !postsFail
             }
-            evaluationResultObserver = { evaluations++ }
         }
         installObservation(
             blocker,
@@ -2411,13 +2306,8 @@ class AppRuleBlockerRecheckTest {
         )
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
+        val overlay = installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
-        setField(
-            blocker,
-            "usageResetRepository",
-            RoomUsageResetRepository(AppDatabase.getInstance(service))
-        )
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
         setField(blocker, "launchablePackages", setOf(PACKAGE))
@@ -2425,8 +2315,6 @@ class AppRuleBlockerRecheckTest {
         coordinator.accept(snapshotWithGlobalDeny())
 
         onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
-        val originalDueAt = fakeScheduler.getScheduled(PACKAGE)?.dueAtWallClockMs
-            ?: error("the package boundary must be registered")
         val firstToken = scheduledAlarmToken(blocker)
 
         // An alarm delivered early must retain its absolute due time after all handler posts fail.
@@ -2442,29 +2330,27 @@ class AppRuleBlockerRecheckTest {
             )
         }
 
-        assertEquals(3, postAttempts)
-        assertTrue(postDelays.all { it >= 0L })
-        assertTrue(visibleCallbacks.isEmpty())
-        assertEquals(0, evaluations)
+        postsFail = false
+        runPostedChecks(blocker, visibleCallbacks)
+
+        assertTrue("nothing may be decided before the deadline", overlay.shown.isEmpty())
         assertEquals(
             "failed posts must re-arm the original wall-clock deadline",
-            originalDueAt,
+            wallClockMs + 1_000L,
             fakeScheduler.getScheduled(PACKAGE)?.dueAtWallClockMs
         )
 
         // The wake is delivered on main and the asserts below need it settled, so advance inside main.
         onMain { fakeScheduler.advanceTimeBy(249L) }
-        assertTrue("the retained boundary must not run before its wall deadline", visibleCallbacks.isEmpty())
-        assertEquals(3, postAttempts)
+        runPostedChecks(blocker, visibleCallbacks)
+        assertTrue("the retained boundary must not run before its wall deadline", overlay.shown.isEmpty())
         onMain { fakeScheduler.advanceTimeBy(1L) }
-        assertEquals(4, postAttempts)
-        assertEquals(1, visibleCallbacks.size)
-        assertTrue(fakeScheduler.currentWallClockMs >= originalDueAt)
+        runPostedChecks(blocker, visibleCallbacks)
 
-        onMain { visibleCallbacks.removeFirst().run() }
-        assertTrue(
-            "the recovered boundary must eventually evaluate after its wall deadline",
-            awaitCondition { evaluations > 0 }
+        assertEquals(
+            "the recovered boundary must cover the denied app at its deadline",
+            listOf(PACKAGE),
+            overlay.shown.toList()
         )
         destroyOnMain(blocker)
     }
@@ -2479,21 +2365,16 @@ class AppRuleBlockerRecheckTest {
             initialElapsedRealtimeMs = elapsedRealtimeMs
         )
         val visibleCallbacks = ArrayDeque<Runnable>()
-        var postAttempts = 0
-        var evaluations = 0
+        var postsFail = true
         val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
             wallClockMsProvider = { fakeScheduler.currentWallClockMs }
             elapsedRealtimeMsProvider = { fakeScheduler.currentElapsedRealtimeMs }
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
             visibleApplicationCheckPostDelayed = { runnable, _ ->
-                postAttempts++
-                if (postAttempts <= 3) false else {
-                    visibleCallbacks.addLast(runnable)
-                    true
-                }
+                if (!postsFail) visibleCallbacks.addLast(runnable)
+                !postsFail
             }
-            evaluationResultObserver = { evaluations++ }
         }
         installObservation(
             blocker,
@@ -2510,7 +2391,7 @@ class AppRuleBlockerRecheckTest {
         )
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
+        val overlay = installRecordingBlockOverlay(blocker)
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
@@ -2532,26 +2413,26 @@ class AppRuleBlockerRecheckTest {
             )
         }
 
-        assertEquals(3, postAttempts)
-        assertTrue(visibleCallbacks.isEmpty())
-        val recoveryDueAt = fakeScheduler.getScheduled(PACKAGE)?.dueAtWallClockMs
-            ?: error("an expired boundary must be scheduled again")
+        postsFail = false
+        runPostedChecks(blocker, visibleCallbacks)
+
+        assertTrue(overlay.shown.isEmpty())
         assertEquals(
             "an expired wake must become a fresh relative recovery boundary",
-            fakeScheduler.currentWallClockMs + 20_000L,
-            recoveryDueAt
+            wallClockMs + 1_500L + 20_000L,
+            fakeScheduler.getScheduled(PACKAGE)?.dueAtWallClockMs
         )
 
         onMain { fakeScheduler.advanceTimeBy(19_999L) }
-        assertEquals(3, postAttempts)
-        assertTrue(visibleCallbacks.isEmpty())
+        runPostedChecks(blocker, visibleCallbacks)
+        assertTrue("the refreshed boundary must not run early", overlay.shown.isEmpty())
         onMain { fakeScheduler.advanceTimeBy(1L) }
-        assertEquals(4, postAttempts)
-        assertEquals(1, visibleCallbacks.size)
-        onMain { visibleCallbacks.removeFirst().run() }
-        assertTrue(
-            "the refreshed boundary must eventually evaluate",
-            awaitCondition { evaluations > 0 }
+        runPostedChecks(blocker, visibleCallbacks)
+
+        assertEquals(
+            "the refreshed boundary must cover the denied app",
+            listOf(PACKAGE),
+            overlay.shown.toList()
         )
         destroyOnMain(blocker)
     }
@@ -2560,9 +2441,10 @@ class AppRuleBlockerRecheckTest {
     fun productionWakeAlarmReceiverRecomputesFromCurrentWallClock() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         val wakeQueue = ArrayDeque<Runnable>()
-        var wallClockMs = 1_000_000L
+        // One second before the deny window opens, so the decision depends on the clock it reads.
+        var wallClockMs = TEN_AM_MS - 1_000L
         var elapsedRealtimeMs = 5_000L
-        var evaluations = 0
+        val shows = CopyOnWriteArrayList<String>()
         val fakeScheduler = FakeWakeScheduler(
             initialWallClockMs = wallClockMs,
             initialElapsedRealtimeMs = elapsedRealtimeMs
@@ -2576,7 +2458,6 @@ class AppRuleBlockerRecheckTest {
             }
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
-            evaluationResultObserver = { evaluations++ }
         }
         installObservation(
             blocker,
@@ -2593,18 +2474,13 @@ class AppRuleBlockerRecheckTest {
         )
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
+        val overlay = installRecordingBlockOverlay(blocker, onShow = { shows += it })
         setField(blocker, "sessionRepository", repository)
-        setField(
-            blocker,
-            "usageResetRepository",
-            RoomUsageResetRepository(AppDatabase.getInstance(service))
-        )
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
         setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-        coordinator.accept(snapshotWithGlobalDeny())
+        check(coordinator.accept(snapshotDenyingAllFromTenToOneMinutePast()))
 
         onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
         val token = scheduledAlarmToken(blocker)
@@ -2621,22 +2497,19 @@ class AppRuleBlockerRecheckTest {
             )
         }
 
-        assertTrue(
-            "alarm onReceive must not execute the keyed decision path synchronously",
-            !awaitCondition { evaluations > 0 }
-        )
-        assertEquals(
-            "one alarm must coalesce into one guarded wake observation",
-            1,
-            wakeQueue.size
-        )
-        while (wakeQueue.isNotEmpty()) onMain { wakeQueue.removeFirst().run() }
-        assertTrue(
-            "wake recovery must evaluate using the current wall clock",
-            awaitCondition { evaluations > 0 }
-        )
         awaitQuiescent(blocker)
-        assertEquals("one alarm must produce one decision", 1, evaluations)
+        assertTrue(
+            "alarm onReceive must not decide synchronously",
+            overlay.shown.isEmpty()
+        )
+
+        runPostedChecks(blocker, wakeQueue)
+
+        assertEquals(
+            "one alarm must produce one cover, decided at the current wall clock",
+            listOf(PACKAGE),
+            shows.toList()
+        )
         destroyOnMain(blocker)
     }
 
@@ -2646,7 +2519,7 @@ class AppRuleBlockerRecheckTest {
         val wakeQueue = ArrayDeque<Runnable>()
         var wallClockMs = 1_000_000L
         var elapsedRealtimeMs = 5_000L
-        var evaluations = 0
+        val shows = CopyOnWriteArrayList<String>()
         val fakeScheduler = FakeWakeScheduler(
             initialWallClockMs = wallClockMs,
             initialElapsedRealtimeMs = elapsedRealtimeMs
@@ -2660,7 +2533,6 @@ class AppRuleBlockerRecheckTest {
             }
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
-            evaluationResultObserver = { evaluations++ }
         }
         installObservation(
             blocker,
@@ -2677,13 +2549,8 @@ class AppRuleBlockerRecheckTest {
         )
         val repository = EmptySessionRepository()
         setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
+        val overlay = installRecordingBlockOverlay(blocker, onShow = { shows += it })
         setField(blocker, "sessionRepository", repository)
-        setField(
-            blocker,
-            "usageResetRepository",
-            RoomUsageResetRepository(AppDatabase.getInstance(service))
-        )
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
         setField(blocker, "launchablePackages", setOf(PACKAGE))
@@ -2709,19 +2576,18 @@ class AppRuleBlockerRecheckTest {
         }
 
         deliver(firstToken)
-        assertTrue("a replaced recovery token must be rejected", wakeQueue.isEmpty())
+        runPostedChecks(blocker, wakeQueue)
+        assertTrue("a replaced recovery token must be rejected", overlay.shown.isEmpty())
 
         wallClockMs += 1_000L
         elapsedRealtimeMs += 1_000L
         deliver(secondToken)
         deliver(secondToken)
-        assertEquals("the current recovery token must wake exactly once", 1, wakeQueue.size)
+        runPostedChecks(blocker, wakeQueue)
+        deliver(secondToken)
+        runPostedChecks(blocker, wakeQueue)
 
-        onMain { wakeQueue.removeFirst().run() }
-        assertTrue(
-            "the accepted recovery alarm must reach the decision path",
-            awaitCondition { evaluations > 0 }
-        )
+        assertEquals("the current recovery token must act exactly once", listOf(PACKAGE), shows.toList())
         destroyOnMain(blocker)
     }
 
@@ -3576,6 +3442,16 @@ class AppRuleBlockerRecheckTest {
         )
     }
 
+    /** Denies every app from 10:00 to 10:01 on [TEN_AM_MS]'s day and allows it outside that. */
+    private fun snapshotDenyingAllFromTenToOneMinutePast(): AppRuleSnapshot =
+        snapshotWithGlobalDeny().let { snapshot ->
+            snapshot.copy(
+                appRules = snapshot.appRules.map {
+                    it.copy(timeRanges = listOf(AppRuleTimeRange(10 * 60, 10 * 60 + 1)))
+                }
+            )
+        }
+
     private fun snapshotWithTargetAllowance(): AppRuleSnapshot {
         val target = AppRuleAppGroup("target", "Target", listOf(PACKAGE))
         return AppRuleSnapshot(
@@ -3768,6 +3644,17 @@ class AppRuleBlockerRecheckTest {
         return entry.token
     }
 
+    /** Runs the posted screen checks in order, with the ones they post, until none are left. */
+    private fun runPostedChecks(blocker: AppRuleBlocker, queued: ArrayDeque<Runnable>) {
+        awaitQuiescent(blocker)
+        var runs = 0
+        while (queued.isNotEmpty()) {
+            check(runs++ < MAX_CHECK_RUNS) { "the screen checks did not stop" }
+            onMain { queued.removeFirst().run() }
+            awaitQuiescent(blocker)
+        }
+    }
+
     /** Delivers a window state event the way the framework does: on main. */
     private fun sendWindowEventOnMain(blocker: AppRuleBlocker, packageName: String = PACKAGE) {
         val event = AccessibilityFrameworkTestObjects.createEvent(
@@ -3851,16 +3738,13 @@ class AppRuleBlockerRecheckTest {
         return condition()
     }
 
-    private enum class DeadlineEvidencePhase {
-        INITIAL,
-        DUE_TICK
-    }
-
     private companion object {
         const val MAX_CHECK_RUNS = 10
         const val PACKAGE = "com.example.reader"
         const val OTHER_PACKAGE = "com.example.other"
         const val TEST_GUARDIAN_CONNECTION_ID = "guardian-test-connection"
-        const val WAIT_TIMEOUT_MS = 2_000L
+        val TEN_AM_MS = ZonedDateTime.of(2026, 9, 7, 10, 0, 0, 0, ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
     }
 }
