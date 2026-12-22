@@ -1,5 +1,6 @@
 package neth.iecal.curbox.anti_stimulants
 
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.content.Context.RECEIVER_EXPORTED
@@ -8,11 +9,10 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.data.models.MindfulMessageConfig
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.ui.overlay.MindfulMessageOverlayManager
@@ -29,7 +29,7 @@ class MindfulMessage {
     }
     private lateinit var service: BaseBlockingService
     private lateinit var overlayManager: MindfulMessageOverlayManager
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = featureScope(Dispatchers.IO)
     private var config = MindfulMessageConfig()
     private var currentPkg: String? = null
     private var ignoredpackages = listOf<String>()
@@ -37,12 +37,14 @@ class MindfulMessage {
     private val activeIntents = mutableMapOf<String, Pair<String, Long>>()
     private val intentReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
-            if (intent.action == ADD_NEW_INTENT) {
-                val pkg = intent.getStringExtra("package_name") ?: return
-                val text = intent.getStringExtra("intent_text") ?: return
-                val duration = intent.getLongExtra("duration_ms", 0)
-                activeIntents[pkg] = Pair(text, System.currentTimeMillis() + duration)
-                AppLog.d("active intent", activeIntents.toString())
+            containFeatureStep {
+                if (intent.action == ADD_NEW_INTENT) {
+                    val pkg = intent.getStringExtra("package_name") ?: return
+                    val text = intent.getStringExtra("intent_text") ?: return
+                    val duration = intent.getLongExtra("duration_ms", 0)
+                    activeIntents[pkg] = Pair(text, System.currentTimeMillis() + duration)
+                    AppLog.d("active intent", activeIntents.toString())
+                }
             }
         }
     }
@@ -68,7 +70,7 @@ class MindfulMessage {
             "com.android.systemui",
             "com.google.android.apps.wellbeing")
         scope.launch {
-            service.dataStoreManager.settings.collectLatest { settings ->
+            collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 config = settings.mindfulMessageConfig
             }
         }

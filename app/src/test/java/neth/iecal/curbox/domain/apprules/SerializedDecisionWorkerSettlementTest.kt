@@ -51,6 +51,11 @@ class SerializedDecisionWorkerSettlementTest {
         override suspend fun finishSession(id: Long, endedAtMs: Long) {}
         override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) {}
         override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> = emptyList()
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = emptyList()
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) {}
     }
 

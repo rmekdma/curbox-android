@@ -235,7 +235,6 @@ data class RecheckPlanUpdate(
 
 enum class StopReason {
     DESTROY,
-    RECONNECT,
     REPLACEMENT
 }
 

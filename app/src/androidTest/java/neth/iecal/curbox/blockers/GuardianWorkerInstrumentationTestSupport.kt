@@ -1,7 +1,10 @@
 package neth.iecal.curbox.blockers
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Handler
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.first
@@ -18,50 +21,46 @@ import neth.iecal.curbox.data.models.GuardianApprovalGrantOrigin
 import neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.data.models.Settings
-import neth.iecal.curbox.domain.apprules.AppRuleEvaluation
+import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
+import neth.iecal.curbox.domain.apprules.AppRuleReceiverLifecycle
 import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
 import neth.iecal.curbox.domain.apprules.BlockOverlayWindows
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.GuardianApprovalCoordinator
-import neth.iecal.curbox.domain.apprules.LifecycleGeneration
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.DataStoreManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 internal const val GUARDIAN_WORKER_TARGET_PACKAGE = "com.example.reader"
 
 internal const val GUARDIAN_WORKER_TEST_TIMEOUT_MS = 10_000L
 
-internal fun assertConfirmation(
-    fixture: ConfirmationHostFixture,
-    checkId: String,
-    phase: GuardianApprovalCoordinator.ConfirmationPhase
-) {
-    val owner = checkNotNull(
-        (getField(fixture.blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-            .currentOwner()
+private const val RECEIVED_AT_ELAPSED_MS_EXTRA = "test_received_at_elapsed_ms"
+
+/** When the recording service received this broadcast, in `SystemClock.elapsedRealtime()` ms. */
+internal fun Intent.receivedAtElapsedMs(): Long = getLongExtra(RECEIVED_AT_ELAPSED_MS_EXTRA, -1L)
+
+/**
+ * A timeout result must come a full 10 seconds after the confirmation it times out was accepted.
+ * [acceptedAtElapsedMs] is read just before the accepting call, so it is never later than the
+ * real acceptance. The 1 second slack absorbs clock granularity and keeps the check far from the
+ * several seconds an inherited, earlier deadline would be off by.
+ */
+internal fun assertArrivedAfterFullTimeout(result: Intent, acceptedAtElapsedMs: Long) {
+    val earliestMs = acceptedAtElapsedMs + 10_000L - 1_000L
+    val receivedAtMs = result.receivedAtElapsedMs()
+    assertTrue(
+        "the timeout arrived ${earliestMs - receivedAtMs} ms before its own 10 second deadline",
+        receivedAtMs >= earliestMs
     )
-    val confirmation = checkNotNull(owner.confirmation)
-    assertEquals(fixture.screenRequestId, owner.screenRequestId)
-    assertEquals(fixture.targetPackage, owner.packageName)
-    assertEquals(
-        LifecycleGeneration(
-            (getField(fixture.blocker, "lifecycleGeneration") as AtomicLong).get().coerceAtLeast(1L)
-        ),
-        owner.lifecycleGeneration
-    )
-    assertEquals(fixture.operationId, confirmation.operationId)
-    assertEquals(fixture.receipt, confirmation.receipt)
-    assertEquals(checkId, confirmation.checkId)
-    assertEquals(phase, confirmation.phase)
 }
 
 internal fun assertTimeoutIdentity(
@@ -89,6 +88,11 @@ internal fun createConfirmationHostFixture(
     includeRemainingRule: Boolean,
     seededWallClockMs: Long = System.currentTimeMillis(),
     fixtureGrantMillis: Long = 60L * 60_000L,
+    wrapSettingsInput: ((AppRuleSettingsInput) -> AppRuleSettingsInput)? = null,
+    wrapForegroundSource: ((neth.iecal.curbox.domain.apprules.ForegroundObservationSource) ->
+        neth.iecal.curbox.domain.apprules.ForegroundObservationSource)? = null,
+    ownerPost: OwnerPost = MainHandlerOwnerPost(),
+    packageScopeReader: AppRulePackageScopeReader? = null,
     beforeBlockerSetup: ((AppRuleBlocker) -> Unit)? = null
 ): ConfirmationHostFixture {
     val context = InstrumentationContext.context
@@ -189,18 +193,34 @@ internal fun createConfirmationHostFixture(
             it.attach(context)
             it.lastBackPressTimeStamp = 0L
         }
-        blocker = AppRuleBlocker().apply {
-            wallClockMsProvider = { seededWallClockMs }
-            activeWindowSnapshotProvider = {
+        // The attached test service is not a framework-bound AccessibilityService, so the host
+        // gates need deterministic foreground and display facts instead of Android's live source.
+        val observation = SnapshotForegroundObservation(
+            activeWindow = {
                 AppRuleBlocker.ActiveWindowSnapshot(packageName = service.packageName)
-            }
-            applicationWindowSnapshotProvider = {
+            },
+            applicationWindows = {
                 AppRuleBlocker.ApplicationWindowSnapshot(
                     packages = setOf(service.packageName),
                     hasApplicationWindow = true,
                     hasUnknownApplicationWindow = false
                 )
-            }
+            },
+            displayState = { SnapshotForegroundObservation.displayStateOf(true, keyguardLocked = false) }
+        )
+        blocker = AppRuleBlocker(
+            depsFactory = { host, depsContext ->
+                val deps = DefaultAppRuleDepsFactory.create(host, depsContext)
+                deps.copy(
+                    foregroundObservationSource = wrapForegroundSource?.invoke(observation.source)
+                        ?: observation.source,
+                    settingsInput = wrapSettingsInput?.invoke(deps.settingsInput) ?: deps.settingsInput,
+                    packageScopeReader = packageScopeReader ?: deps.packageScopeReader
+                )
+            },
+            ownerPost = ownerPost
+        ).apply {
+            wallClockMsProvider = { seededWallClockMs }
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
             decisionOutcomeSinkObserver = { outcome ->
@@ -220,12 +240,9 @@ internal fun createConfirmationHostFixture(
         }
         val createdBlocker = checkNotNull(blocker)
         beforeBlockerSetup?.invoke(createdBlocker)
-        createdBlocker.setup(service)
-        createdBlocker.setupReceivers()
-        // Setup uses Android's live source. The production outcome handler below still reads
-        // these same host gates; this only makes the attached instrumentation service's
-        // display and foreground facts deterministic.
-        setField(createdBlocker, "foregroundObservationSource", null)
+        onMain { createdBlocker.setup(service) }
+        awaitReady(createdBlocker)
+        onMain { createdBlocker.setupReceivers() }
         val serviceConnectionId = getField(createdBlocker, "serviceConnectionId") as String
         return ConfirmationHostFixture(
             context = context,
@@ -247,7 +264,7 @@ internal fun createConfirmationHostFixture(
         )
     } catch (error: Throwable) {
         try {
-            blocker?.onDestroy()
+            blocker?.let { onMain { it.onDestroy() } }
         } catch (cleanupError: Throwable) {
             if (cleanupError !== error) error.addSuppressed(cleanupError)
         }
@@ -408,8 +425,61 @@ internal class RecordingService : BaseBlockingService() {
     @Volatile var failNextConfirmationStatus: String? = null
     private val broadcastExpectations = CopyOnWriteArrayList<BroadcastExpectation>()
 
+    /**
+     * Every receiver registered through this service with its filter. The system's package
+     * broadcasts are protected, so a test cannot send them. It calls the receiver found here.
+     */
+    val registeredReceivers = CopyOnWriteArrayList<Pair<BroadcastReceiver, IntentFilter>>()
+
     fun attach(context: Context) {
         attachBaseContext(context)
+    }
+
+    // ContextCompat reaches one of these by API level, so all of them record.
+    private fun recordRegistration(receiver: BroadcastReceiver?, filter: IntentFilter?) {
+        if (receiver != null && filter != null) registeredReceivers += receiver to filter
+    }
+
+    override fun registerReceiver(receiver: BroadcastReceiver?, filter: IntentFilter?): Intent? {
+        recordRegistration(receiver, filter)
+        return super.registerReceiver(receiver, filter)
+    }
+
+    override fun registerReceiver(receiver: BroadcastReceiver?, filter: IntentFilter?, flags: Int): Intent? {
+        recordRegistration(receiver, filter)
+        return super.registerReceiver(receiver, filter, flags)
+    }
+
+    override fun registerReceiver(
+        receiver: BroadcastReceiver?,
+        filter: IntentFilter?,
+        broadcastPermission: String?,
+        scheduler: Handler?
+    ): Intent? {
+        recordRegistration(receiver, filter)
+        return super.registerReceiver(receiver, filter, broadcastPermission, scheduler)
+    }
+
+    override fun registerReceiver(
+        receiver: BroadcastReceiver?,
+        filter: IntentFilter?,
+        broadcastPermission: String?,
+        scheduler: Handler?,
+        flags: Int
+    ): Intent? {
+        recordRegistration(receiver, filter)
+        return super.registerReceiver(receiver, filter, broadcastPermission, scheduler, flags)
+    }
+
+    /**
+     * Calls the package receiver the blocker registered, on main, as the system does when an
+     * app is installed. Fails when none was registered, so a test never passes without it.
+     */
+    fun deliverPackageAdded() {
+        val receiver = checkNotNull(
+            registeredReceivers.firstOrNull { (_, filter) -> filter.hasAction(Intent.ACTION_PACKAGE_ADDED) }
+        ) { "no receiver for ACTION_PACKAGE_ADDED was registered: ${registeredReceivers.map { it.second.actionsIterator().asSequence().toList() }}" }.first
+        onMain { receiver.onReceive(baseContext, Intent(Intent.ACTION_PACKAGE_ADDED)) }
     }
 
     override fun startActivity(intent: Intent) {
@@ -422,6 +492,7 @@ internal class RecordingService : BaseBlockingService() {
 
     override fun sendBroadcast(intent: Intent) {
         val recorded = Intent(intent)
+            .putExtra(RECEIVED_AT_ELAPSED_MS_EXTRA, android.os.SystemClock.elapsedRealtime())
         sentBroadcasts += recorded
         broadcastExpectations.forEach { expectation ->
             expectation.record(recorded)
@@ -471,24 +542,60 @@ internal class BroadcastExpectation(
         }
     }
 
+    /**
+     * Waits for a matching broadcast. A timeout message carries [processThreadDiagnostics] and the
+     * caller's [diagnostics], because the cause is on other threads and is gone by the time the
+     * test reports. Collecting them never replaces the timeout itself.
+     */
     fun awaitBroadcast(
         description: String,
-        timeoutMs: Long = 10_000L
+        timeoutMs: Long = 10_000L,
+        diagnostics: (() -> String)? = null
     ): Intent {
         check(received.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-            "Timed out waiting for $description"
+            buildString {
+                append("Timed out waiting for ").append(description)
+                append(" (").append(timeoutMs).append(" ms)")
+                diagnostics?.let { append("\n").append(safeDiagnostics(it)) }
+                append("\n").append(safeDiagnostics(::processThreadDiagnostics))
+            }
         }
         return checkNotNull(result.get())
     }
 }
 
-internal data class ExternalEffectSnapshot(
-    val pendingPermits: Set<Any>,
-    val inFlightCallbackCount: Int,
-    val owner: GuardianApprovalCoordinator.Owner?
-) {
-    val pendingPermitCount: Int
-        get() = pendingPermits.size
+private fun safeDiagnostics(collect: () -> String): String = try {
+    collect()
+} catch (error: Throwable) {
+    "diagnostics unavailable: $error"
+}
+
+/**
+ * The main thread stack and every other thread whose stack passes through the app-rule
+ * enforcement classes. The decision worker runs on Dispatchers.IO and has no thread name of its
+ * own, so frames are the only way to find it. A suspended coroutine has no thread and no frames.
+ */
+internal fun processThreadDiagnostics(): String = buildString {
+    val main = android.os.Looper.getMainLooper().thread
+    val current = Thread.currentThread()
+    append("main thread state=").append(main.state).append('\n')
+    appendStack(main.stackTrace)
+    var matched = 0
+    Thread.getAllStackTraces().forEach { (thread, stack) ->
+        if (thread === main || thread === current) return@forEach
+        if (stack.none { it.className.contains("SerializedDecisionWorker") ||
+                it.className.contains("AppRuleBlocker") }) return@forEach
+        matched++
+        append("thread ").append(thread.name).append(" state=").append(thread.state).append('\n')
+        appendStack(stack)
+    }
+    if (matched == 0) {
+        append("no other thread has AppRuleBlocker or SerializedDecisionWorker frames\n")
+    }
+}
+
+private fun StringBuilder.appendStack(stack: Array<StackTraceElement>) {
+    stack.take(25).forEach { append("    at ").append(it).append('\n') }
 }
 
 internal class ConfirmationHostFixture(
@@ -509,7 +616,7 @@ internal class ConfirmationHostFixture(
         ConcurrentHashMap<String, DecisionOutcome.GuardianApprovalEvaluationReady>,
     private val workerOutcomesPublishedByCheckId: ConcurrentHashMap<String, CountDownLatch>,
     private val restoreSettings: () -> Unit
-) {
+) : AutoCloseable {
     private val gateIdsToRelease = linkedSetOf<String>()
     private val acceptedGateIds = linkedSetOf<String>()
     private val releasedGateIds = linkedSetOf<String>()
@@ -531,7 +638,8 @@ internal class ConfirmationHostFixture(
         )
         val accepted = acknowledgement.awaitBroadcast(
             "worker outcome gate arm",
-            timeoutMs = 2_000L
+            timeoutMs = 2_000L,
+            diagnostics = { gateDiagnostics(gateId) }
         ).getBooleanExtra("guardian_test_gate_accepted", false)
         if (accepted) acceptedGateIds += gateId
         return accepted
@@ -545,7 +653,8 @@ internal class ConfirmationHostFixture(
         error("The previous worker outcome gate did not finish")
     }
 
-    fun openScreenAndSubmitCheck() {
+    /** Sent again for a registered screen, the blocker changes nothing and ends with a dismissal check. */
+    fun sendScreenOpened() {
         sendTestBroadcast(
             guardianLifecycleIntent(
                 action = GuardianApprovalActivity.INTENT_ACTION_OPENED,
@@ -554,6 +663,10 @@ internal class ConfirmationHostFixture(
                 connectionId = serviceConnectionId
             )
         )
+    }
+
+    fun openScreenAndSubmitCheck() {
+        sendScreenOpened()
         submitCheck(
             action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED,
             checkId = checkId
@@ -574,20 +687,23 @@ internal class ConfirmationHostFixture(
     }
 
     fun receiveCheckSynchronously(action: String, checkId: String) {
-        invokePrivate(
-            blocker,
-            "receiveGuardianApprovalCheck",
-            approvalCheckIntent(
-                action = action,
-                screenRequestId = screenRequestId,
-                operationId = operationId,
-                checkId = checkId,
-                receipt = receipt,
-                connectionId = serviceConnectionId
-            ),
-            action == GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
-            action == GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER
+        val check = approvalCheckIntent(
+            action = action,
+            screenRequestId = screenRequestId,
+            operationId = operationId,
+            checkId = checkId,
+            receipt = receipt,
+            connectionId = serviceConnectionId
         )
+        onMain {
+            invokePrivate(
+                blocker,
+                "receiveGuardianApprovalCheck",
+                check,
+                action == GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
+                action == GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER
+            )
+        }
     }
 
     fun awaitWorkerOutcome(
@@ -607,21 +723,6 @@ internal class ConfirmationHostFixture(
         it.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT
     }
 
-    fun externalEffectSnapshot(): ExternalEffectSnapshot = synchronized(
-        getField(blocker, "runtimeLock") as Any
-    ) {
-        ExternalEffectSnapshot(
-            pendingPermits = (getField(blocker, "pendingExternalEffects") as Set<*>)
-                .filterNotNull()
-                .toSet(),
-            inFlightCallbackCount =
-                (getField(blocker, "inFlightCallbacks") as java.util.concurrent.atomic.AtomicInteger)
-                    .get(),
-            owner = (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-                .currentOwner()
-        )
-    }
-
     fun releaseOutcomeGate(
         gateId: String = this.gateId,
         requireAccepted: Boolean = gateId in acceptedGateIds
@@ -635,7 +736,10 @@ internal class ConfirmationHostFixture(
             Intent(AppRuleBlocker.INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE)
                 .putExtra(AppRuleBlocker.EXTRA_TEST_GATE_ID, gateId)
         )
-        val acknowledgement = released.awaitBroadcast("worker outcome gate release")
+        val acknowledgement = released.awaitBroadcast(
+            "worker outcome gate release",
+            diagnostics = { gateDiagnostics(gateId) }
+        )
         check(
             !requireAccepted ||
                 acknowledgement.getBooleanExtra("guardian_test_gate_accepted", false)
@@ -645,7 +749,34 @@ internal class ConfirmationHostFixture(
         releasedGateIds += gateId
     }
 
-    fun close() {
+    /**
+     * What the gate protocol looked like when an arm or release acknowledgement did not arrive.
+     * An unanswered arm means the blocker's receiver never ran. A release can also go unanswered
+     * by design, when the production gate holder no longer knows the id.
+     */
+    private fun gateDiagnostics(gateId: String): String = buildString {
+        append("gate id=").append(gateId)
+        append(" armed(sent)=").append(gateIdsToRelease)
+        append(" accepted=").append(acceptedGateIds)
+        append(" released=").append(releasedGateIds).append('\n')
+        val lifecycle = getField(blocker, "receiverLifecycle")
+        if (lifecycle == null) {
+            append("receiverLifecycle=null (no receivers registered)")
+        } else {
+            val lifecycleClass = AppRuleReceiverLifecycle::class.java
+            val total = (lifecycleClass.getDeclaredField("registrations")
+                .apply { isAccessible = true }.get(lifecycle) as List<*>).size
+            val registered = (lifecycleClass.getDeclaredField("registered")
+                .apply { isAccessible = true }.get(lifecycle) as List<*>).size
+            append("receivers registered=").append(registered).append('/').append(total)
+            append(" (the gate receiver is registered last)")
+        }
+        append(" setupReady=").append(getField(blocker, "setupReady")).append('\n')
+        append("last broadcasts sent by the service: ")
+        append(service.sentBroadcasts.takeLast(8).joinToString { it.action.orEmpty().substringAfterLast('.') })
+    }
+
+    override fun close() {
         if (closed) return
         closed = true
 
@@ -670,7 +801,7 @@ internal class ConfirmationHostFixture(
             }
         }
         try {
-            blocker.onDestroy()
+            onMain { blocker.onDestroy() }
         } catch (error: Throwable) {
             recordCleanupError(error)
         }
@@ -710,13 +841,42 @@ internal fun setField(target: Any, name: String, value: Any?) {
     }
 }
 
+/**
+ * A settings store a test controls. [readCurrent] returns [settings] as they are now, so a test
+ * that changes [settings] changes what the blocker's checks see as stored. [updates] delivers
+ * the settings once, so a real setup becomes ready. [reads] counts the
+ * reads, so a test can wait for a check to look at the store before it asserts that nothing was
+ * sent. [afterRead] runs on the reading thread right after each read returns, before the caller
+ * continues, so a test can arm a hold for that thread's next post.
+ */
+internal class StoredSettingsInput(settings: Settings) : AppRuleSettingsInput {
+    @Volatile var settings: Settings = settings
+    @Volatile var afterRead: (() -> Unit)? = null
+    private val readCount = java.util.concurrent.atomic.AtomicInteger()
+    val reads: Int get() = readCount.get()
+
+    override suspend fun readCurrent(): Settings =
+        settings.also {
+            readCount.incrementAndGet()
+            afterRead?.invoke()
+        }
+
+    // The first value makes a blocker with a real setup ready. Nothing changes after it.
+    override val updates: kotlinx.coroutines.flow.Flow<Settings> =
+        kotlinx.coroutines.flow.flow { emit(settings) }
+}
+
+/**
+ * Gives a blocker that skipped `setup` the settings store its checks read. Without it a check
+ * that reads the store throws on the uninitialized field. Seed the store with the same snapshot
+ * the test applies to the runtime, so the store equals what the runtime applied.
+ */
+internal fun installStoredSettingsInput(blocker: AppRuleBlocker, input: StoredSettingsInput) {
+    setField(blocker, "settingsInput", input)
+}
+
 internal fun getField(target: Any, name: String): Any? =
     target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
-
-internal fun AppRuleBlocker.warningStatusForTest(evaluation: AppRuleEvaluation): String =
-    javaClass.getDeclaredMethod("warningStatus", AppRuleEvaluation::class.java).apply {
-        isAccessible = true
-    }.invoke(this, evaluation) as String
 
 internal fun invokePrivate(target: Any, name: String, vararg args: Any?) {
     val method = target.javaClass.declaredMethods.first { it.name == name && it.parameterTypes.size == args.size }

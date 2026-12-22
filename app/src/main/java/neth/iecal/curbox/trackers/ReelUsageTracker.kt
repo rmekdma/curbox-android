@@ -5,13 +5,13 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.containFeatureStep
+import neth.iecal.curbox.services.featureScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -25,7 +25,7 @@ import neth.iecal.curbox.utils.TimeTools
 /** Records time spent on detected reel screens and confirmed reel transitions per app. */
 class ReelUsageTracker {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = featureScope(Dispatchers.IO)
     private val stateMutex = Mutex()
 
     private lateinit var dao: ReelUsageStatsDao
@@ -43,12 +43,14 @@ class ReelUsageTracker {
         heartbeatJob = scope.launch {
             while (true) {
                 delay(HEARTBEAT_MS)
-                stateMutex.withLock {
-                    if (powerManager.isInteractive) {
-                        flushActiveTime()
-                    } else {
-                        flushActiveTime()
-                        activePackage = null
+                containFeatureStep {
+                    stateMutex.withLock {
+                        if (powerManager.isInteractive) {
+                            flushActiveTime()
+                        } else {
+                            flushActiveTime()
+                            activePackage = null
+                        }
                     }
                 }
             }

@@ -1,0 +1,26 @@
+spec	label	constants	check	expect
+SettingsOwner	design-lostupdate	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT NoLostUpdate	holds
+SettingsOwner	design-regress	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT NoRegress	holds
+SettingsOwner	design-converge	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT SettingsConverge	holds
+SettingsOwner	design-refusal	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT NoRuntimeRefusalFail	holds
+SettingsOwner	design-allowedfailed	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT NoAllowedThenFailed	holds
+SettingsOwner	design-allowedfresh	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT AllowedFresh	holds
+SettingsOwner	design-nostuck	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT NoStuckCheck	holds
+SettingsOwner	design-allowedfresh-atsend	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT AllowedFreshAtSend	violated
+SettingsOwner	vacuity-nogate-allowedfresh	MaxVer=3;Bs={1};Gs={1,2};DropGuard="noGate"	INVARIANT AllowedFresh	violated
+SettingsOwner	vacuity-gatefail-refusal	MaxVer=3;Bs={1};Gs={1,2};DropGuard="gateFail"	INVARIANT NoRuntimeRefusalFail	violated
+SettingsOwner	vacuity-gatefail-allowedfailed	MaxVer=3;Bs={1};Gs={1,2};DropGuard="gateFail"	INVARIANT NoAllowedThenFailed	violated
+SettingsOwner	vacuity-guardvalue-converge	MaxVer=3;Bs={1};Gs={1,2};DropGuard="guardPostsValue"	INVARIANT SettingsConverge	violated
+SettingsOwner	vacuity-guardvalue-regress	MaxVer=3;Bs={1};Gs={1,2};DropGuard="guardPostsValue"	INVARIANT NoRegress	violated
+SettingsOwner	vacuity-guardvalue-lostupdate	MaxVer=3;Bs={1};Gs={1,2};DropGuard="guardPostsValue"	INVARIANT NoLostUpdate	violated
+SettingsOwner	vacuity-reorder-regress	MaxVer=3;Bs={1};Gs={1,2};DropGuard="collReorder"	INVARIANT NoRegress	violated
+SettingsOwner	vacuity-reorder-lostupdate	MaxVer=3;Bs={1};Gs={1,2};DropGuard="collReorder"	INVARIANT NoLostUpdate	violated
+SettingsOwner	vacuity-noeval-nostuck	MaxVer=3;Bs={1};Gs={1,2};DropGuard="noEvalOnApply"	INVARIANT NoStuckCheck	violated
+SettingsOwner	witness-allowed	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessAllowed	violated
+SettingsOwner	witness-mismatch	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessMismatch	violated
+SettingsOwner	witness-allowed-after-mismatch	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessAllowedAfterMismatch	violated
+SettingsOwner	witness-timeout	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessTimeout	violated
+SettingsOwner	witness-timeout-after-mismatch	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessTimeoutAfterMismatch	violated
+SettingsOwner	witness-converged	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessConverged	violated
+SettingsOwner	design-currentrev	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT AllowedCurrentRevision	holds
+SettingsOwner	vacuity-norevgate-currentrev	MaxVer=3;Bs={1};Gs={1,2};DropGuard="noRevGate"	INVARIANT AllowedCurrentRevision	violated

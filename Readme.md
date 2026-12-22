@@ -161,4 +161,4 @@ StayFree alternative, Opal alternative, Freedom app alternative, Forest app alte
 
 </details>
 
-Instrumentation test execution: [functional and P95 runs](device-tests/INSTRUMENTATION.md).
+Instrumentation test execution: [instrumentation runs](device-tests/INSTRUMENTATION.md).

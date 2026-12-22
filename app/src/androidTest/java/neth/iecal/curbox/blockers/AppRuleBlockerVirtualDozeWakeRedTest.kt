@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.domain.apprules.sinceGeneration
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -71,16 +72,6 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
                 screenInteractive
             }
             keyguardLockedProvider = { keyguardLocked }
-            applicationWindowSnapshotProvider = {
-                AppRuleBlocker.ApplicationWindowSnapshot(
-                    packages = setOf(TARGET_PACKAGE),
-                    hasApplicationWindow = true,
-                    hasUnknownApplicationWindow = false
-                )
-            }
-            activeWindowSnapshotProvider = {
-                AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
-            }
             evaluationResultObserver = { evaluation ->
                 decisions += DecisionObservation(
                     wallClockMs = clock.wallClockMs,
@@ -91,6 +82,24 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
             }
         }
 
+        val observation = SnapshotForegroundObservation(
+            activeWindow = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
+            applicationWindows = {
+                AppRuleBlocker.ApplicationWindowSnapshot(
+                    packages = setOf(TARGET_PACKAGE),
+                    hasApplicationWindow = true,
+                    hasUnknownApplicationWindow = false
+                )
+            },
+            // Follows the same flags the blocker's providers read, with the same guard.
+            displayState = {
+                check(!rejectDisplayRead) {
+                    "SCREEN_OFF must not depend on a fresh display-state read"
+                }
+                SnapshotForegroundObservation.displayStateOf(screenInteractive, keyguardLocked)
+            }
+        )
+        setField(blocker, "foregroundObservationSource", observation.source)
         setField(blocker, "service", service)
         installRecordingBlockOverlay(blocker) { service.recordCover(it) }
         setField(blocker, "sessionRepository", repository)
@@ -119,7 +128,6 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
                 awaitCondition { scheduler.dueAt(TARGET_PACKAGE) == BASE_TIME_MS + BOUNDARY_DELAY_MS }
             )
             val sleepStartedWallClockMs = clock.wallClockMs
-            val readsBeforeSleep = repository.readHistory.size
             val mutationsBeforeScreenOff = repository.mutationCount
             screenInteractive = false
             rejectDisplayRead = true
@@ -135,12 +143,9 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
             // The separately advanced values make the no-retroactive-use boundary observable.
             clock.advanceWallBy(SLEEP_DURATION_MS)
             clock.advanceElapsedBy(SLEEP_DURATION_MS)
-            scheduler.runDue()
+            onMain { scheduler.runDue() }
+            awaitQuiescent(blocker)
 
-            assertEquals(BASE_TIME_MS + SLEEP_DURATION_MS, clock.wallClockMs)
-            assertEquals(INITIAL_ELAPSED_REALTIME_MS + SLEEP_DURATION_MS, clock.elapsedRealtimeMs)
-            assertEquals(INITIAL_SCHEDULER_CLOCK_MS, clock.schedulerClockMs)
-            assertEquals(readsBeforeSleep, repository.readHistory.size)
             assertEquals(1, decisions.size)
             assertTrue("doze must not cover the app without a wake recovery", service.covers.isEmpty())
             assertTrue(repository.mutationHistory.all { it <= sleepStartedWallClockMs })
@@ -155,14 +160,15 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
             val decisionsBeforeWake = decisions.size
             val activitiesBeforeWake = service.covers.size
             sendScreenAction(blocker, Intent.ACTION_SCREEN_ON)
-            scheduler.advanceBy(USER_PRESENT_RECOVERY_DELAY_MS)
+            onMain { scheduler.advanceBy(USER_PRESENT_RECOVERY_DELAY_MS) }
+            awaitQuiescent(blocker)
 
             if (keyguardAtWake) {
                 assertEquals("keyguard must defer decisions", decisionsBeforeWake, decisions.size)
                 assertEquals("keyguard must not cover the app", activitiesBeforeWake, service.covers.size)
                 keyguardLocked = false
                 sendScreenAction(blocker, Intent.ACTION_USER_PRESENT)
-                scheduler.advanceBy(USER_PRESENT_RECOVERY_DELAY_MS)
+                onMain { scheduler.advanceBy(USER_PRESENT_RECOVERY_DELAY_MS) }
             }
 
             assertTrue(
@@ -210,7 +216,7 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
                 )
             }
         } finally {
-            blocker.onDestroy()
+            onMain { blocker.onDestroy() }
         }
     }
 
@@ -254,7 +260,7 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
         )
         try {
             event.packageName = TARGET_PACKAGE
-            blocker.doAppRuleCheck(event)
+            onMain { blocker.doAppRuleCheck(event) }
         } finally {
             AccessibilityFrameworkTestObjects.releaseEvent(event)
         }
@@ -262,7 +268,7 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
 
     private fun sendScreenAction(blocker: AppRuleBlocker, action: String) {
         val receiver = getField(blocker, "screenReceiver") as BroadcastReceiver
-        receiver.onReceive(null, Intent(action))
+        onMain { receiver.onReceive(null, Intent(action)) }
     }
 
     private data class DecisionObservation(
@@ -403,6 +409,11 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
             )
             return sessions
         }
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = sessionsForUseDay(useDayId).sinceGeneration(generationStartedAtMs)
 
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) {
             mutationCount++

@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.domain.apprules.sinceGeneration
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleSnapshot
@@ -205,6 +206,11 @@ class AppRuleBlockerWakeSchedulerWiringTest {
                 override suspend fun finishSession(id: Long, endedAtMs: Long) {}
                 override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) {}
                 override suspend fun sessionsForUseDay(useDayId: String): List<neth.iecal.curbox.data.models.ForegroundSession> = emptyList()
+
+                override suspend fun sessionsForUseDay(
+                    useDayId: String,
+                    generationStartedAtMs: Long
+                ): List<neth.iecal.curbox.data.models.ForegroundSession> = emptyList()
                 override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) {}
             },
             zone = { java.time.ZoneId.of("UTC") },
@@ -226,11 +232,13 @@ class AppRuleBlockerWakeSchedulerWiringTest {
             }
         )
 
-        val blocker = AppRuleBlocker().apply {
+        val ownerQueue = QueueOwnerPost()
+        val blocker = AppRuleBlocker(ownerPost = ownerQueue).apply {
             wallClockMsProvider = { nowMs }
             elapsedRealtimeMsProvider = { 10_000L }
             wakeScheduler = fakeScheduler
             rolloverCoordinator = coordinator
+            visibleApplicationCheckPostDelayed = { _, _ -> true }
         }
 
         setField(blocker, "setupReady", true)
@@ -244,6 +252,60 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         assertTrue(latch.await(2, java.util.concurrent.TimeUnit.SECONDS))
         assertTrue(reconciled.get())
 
+        // The wake drops the old registration. Only the catchup's owner task books the next one.
+        val catchup = ownerQueue.awaitNext()
+        assertFalse(fakeScheduler.hasScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY))
+        catchup.run()
+        ownerQueue.runAll()
+        assertTrue(fakeScheduler.hasScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY))
+
         blocker.onDestroy()
+    }
+
+    @Test
+    fun destroyDropsOwnerTasksThatHaveNotRunYet() {
+        val ownerQueue = QueueOwnerPost()
+        val blocker = AppRuleBlocker(ownerPost = ownerQueue).apply {
+            elapsedRealtimeMsProvider = { 10_000L }
+        }
+        val ran = AtomicInteger(0)
+        blocker.postToOwner("before destroy") { ran.incrementAndGet() }
+
+        blocker.onDestroy()
+        ownerQueue.runAll()
+
+        assertEquals(0, ran.get())
+    }
+
+    /** Holds owner tasks until the test runs them, in post order, on the test thread. */
+    private class QueueOwnerPost : OwnerPost {
+        private val tasks = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+        // Delayed tasks wait here and never run: these tests do not advance time.
+        private val delayed = java.util.concurrent.CopyOnWriteArrayList<Runnable>()
+
+        fun awaitNext(): Runnable =
+            checkNotNull(tasks.poll(2, java.util.concurrent.TimeUnit.SECONDS)) { "no owner task was posted" }
+
+        fun runAll() {
+            while (true) (tasks.poll() ?: return).run()
+        }
+
+        override fun post(task: Runnable) {
+            tasks.add(task)
+        }
+
+        override fun postDelayed(task: Runnable, delayMs: Long): Boolean = delayed.add(task)
+
+        override fun remove(task: Runnable) {
+            tasks.remove(task)
+            delayed.remove(task)
+        }
+
+        override fun isOwnerThread(): Boolean = true
+
+        override fun removeAll() {
+            tasks.clear()
+            delayed.clear()
+        }
     }
 }

@@ -16,9 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -624,9 +622,10 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
     private fun startObservers() {
         if (observersStarted) return
         observersStarted = true
-        scope.launch {
-            dataStore.data.debounce(1500).collect { settings ->
-                if (dek == null || !entitled) return@collect
+        scope.observeSettingsForSync(
+            settings = dataStore.data,
+            onConfig = config@{ settings ->
+                if (dek == null || !entitled) return@config
                 val norm = normalize(settings)
                 val normJson = gson.toJson(norm)
                 if (keys.syncReducerConfigs && !sameAsLastConfig(norm, normJson)) {
@@ -651,25 +650,21 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
                         publishStatus(error = e.message)
                     }
                 }
-            }
-        }
-        scope.launch {
-            dataStore.data
-                .distinctUntilChangedBy { it.activeManualFocusGroupId }
-                .collect { settings ->
-                    if (dek != null && entitled && keys.syncReducerConfigs) {
-                        try {
-                            retryAfterRefreshingAccess {
-                                pushMutex.withLock { pushFocusFrom(settings) }
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            publishStatus(error = e.message)
+            },
+            onFocus = { settings ->
+                if (dek != null && entitled && keys.syncReducerConfigs) {
+                    try {
+                        retryAfterRefreshingAccess {
+                            pushMutex.withLock { pushFocusFrom(settings) }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        publishStatus(error = e.message)
                     }
                 }
-        }
+            },
+        )
         scope.launch {
             currentDayFlow().flatMapLatest { native ->
                 db.websiteStatsDao().observeStatsForDate(native).map { native to it }

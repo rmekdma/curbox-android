@@ -1,0 +1,1065 @@
+package neth.iecal.curbox.blockers
+
+import android.view.accessibility.AccessibilityEvent
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onSubscription
+import neth.iecal.curbox.data.models.AppRule
+import neth.iecal.curbox.data.models.AppRuleAppGroup
+import neth.iecal.curbox.data.models.AppRuleScope
+import neth.iecal.curbox.data.models.AppRuleSnapshot
+import neth.iecal.curbox.data.models.ForegroundSession
+import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.domain.apprules.ActiveRootFact
+import neth.iecal.curbox.domain.apprules.AppRuleEffects
+import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
+import neth.iecal.curbox.domain.apprules.ApplicationWindowsFact
+import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
+import neth.iecal.curbox.domain.apprules.DeterministicForegroundObservationSource
+import neth.iecal.curbox.domain.apprules.DisplayState
+import neth.iecal.curbox.domain.apprules.FakeWakeScheduler
+import neth.iecal.curbox.domain.apprules.ForegroundFacts
+import neth.iecal.curbox.domain.apprules.ForegroundReadState
+import neth.iecal.curbox.domain.apprules.LiveRuleNotificationModel
+import neth.iecal.curbox.domain.apprules.ObservationKind
+import neth.iecal.curbox.domain.apprules.SignalFact
+import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * The blocker becomes ready when the first settings value of its collector is applied, not when
+ * setup returns, and from no other source. The refresh work that follows runs in the order it
+ * was asked for. The settings input is injected, so each test decides
+ * when that first value arrives. A value that reaches main after destroy is modelled by holding
+ * the owner post, because the collector itself is cancelled by destroy.
+ */
+@RunWith(AndroidJUnit4::class)
+class AppRuleReadyOnFirstSettingsTest {
+    @Test
+    fun deniedAppOnScreenWhenFirstSettingsArriveIsCovered() {
+        Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+
+            fixture.inputs[0].release()
+            awaitReady(fixture.blocker)
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertTrue(ObservationKind.RECONNECT in fixture.kinds)
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+            assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
+    @Test
+    fun allowedAppOnScreenWhenFirstSettingsArriveIsNotCovered() {
+        Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
+            fixture.front = ALLOWED
+            fixture.setup()
+
+            fixture.inputs[0].release()
+            awaitReady(fixture.blocker)
+            awaitQuiescent(fixture.blocker)
+
+            assertTrue("the screen was never looked at", ObservationKind.RECONNECT in fixture.kinds)
+            assertTrue(fixture.windows.shown.isEmpty())
+            assertEquals(0, fixture.effects.homeCount.get())
+        }
+    }
+
+    @Test
+    fun inputBeforeFirstSettingsIsDropped() {
+        Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+
+            fixture.sendWindowEvent(DENIED)
+            awaitQuiescent(fixture.blocker)
+
+            assertFalse(fixture.blocker.isReady)
+            assertTrue("the event reached the source: ${fixture.kinds}", fixture.kinds.isEmpty())
+            assertTrue(fixture.windows.shown.isEmpty())
+            assertEquals(0, fixture.effects.homeCount.get())
+        }
+    }
+
+    @Test
+    fun readyWorkRunsExactlyOnceAtTheReadyMoment() {
+        Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
+            fixture.setup()
+            fixture.inputs[0].awaitSubscribed()
+            awaitQuiescent(fixture.blocker)
+            assertEquals("ran before the first settings", 0, fixture.readyCount.get())
+
+            fixture.inputs[0].release()
+            awaitReady(fixture.blocker)
+            assertEquals(1, fixture.readyCount.get())
+
+            // Later settings are ordinary changes. They are not another ready moment.
+            check(fixture.inputs[0].changes.tryEmit(deniedSettings())) { "the change was not accepted" }
+            Thread.sleep(LATE_POST_MS) // the collector posts the change to main
+            awaitQuiescent(fixture.blocker)
+            assertEquals(1, fixture.readyCount.get())
+        }
+    }
+
+    @Test
+    fun readinessComesOnlyFromTheFirstEmission() {
+        // readCurrent returns settings without the rule, as a second source would. It must not
+        // make the blocker ready while the collector has not delivered. The wait below gives
+        // such a source time to land, so this half of the test is timing based.
+        val input = GatedInput(deniedSettings(), current = Settings())
+        Fixture(listOf(input)).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            input.awaitSubscribed()
+            Thread.sleep(LATE_POST_MS)
+            awaitQuiescent(fixture.blocker)
+            assertFalse("ready before the first emission", fixture.blocker.isReady)
+            assertEquals(0, fixture.readyCount.get())
+
+            input.release()
+            awaitReady(fixture.blocker)
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(1, fixture.readyCount.get())
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+            assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
+    @Test
+    fun collectorRecoversFromAReadFailureAndBecomesReady() {
+        val input = GatedInput(deniedSettings(), collectFailures = 1)
+        Fixture(listOf(input)).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            input.awaitCollected(2) // the first collection failed and the retry is running
+            input.awaitSubscribed()
+            awaitQuiescent(fixture.blocker)
+            assertFalse("ready without any settings", fixture.blocker.isReady)
+            assertEquals(0, fixture.readyCount.get())
+
+            input.release()
+            awaitReady(fixture.blocker)
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(1, fixture.readyCount.get())
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+        }
+    }
+
+    @Test
+    fun destroyWhileRetryingStopsTheRetry() {
+        val input = GatedInput(deniedSettings(), collectFailures = Int.MAX_VALUE)
+        Fixture(listOf(input)).use { fixture ->
+            fixture.setup()
+            input.awaitCollected(2) // the retry loop is live before destroy
+
+            fixture.destroy()
+            val attempts = input.collectCount()
+            Thread.sleep(SECOND_RETRY_WAIT_MS) // longer than the next backoff delay
+
+            assertEquals("the collector kept retrying after destroy", attempts, input.collectCount())
+            assertFalse(fixture.blocker.isReady)
+        }
+    }
+
+    @Test
+    fun firstSettingsAfterDestroyDoNothing() {
+        // Destroy cancels the collector and clears the owner queue. A first value already
+        // taken by the owner can still run later, so hold it until after destroy.
+        val ownerPost = HoldingOwnerPost()
+        Fixture(listOf(GatedInput(deniedSettings())), ownerPost = ownerPost).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            fixture.inputs[0].awaitSubscribed()
+            awaitQuiescent(fixture.blocker)
+            ownerPost.holdNextPost()
+            fixture.inputs[0].release()
+            val firstValue = ownerPost.awaitHeld() // the value really reached the owner
+
+            fixture.destroy()
+            fixture.runOnMain(firstValue)
+            Thread.sleep(LATE_POST_MS)
+            awaitQuiescent(fixture.blocker)
+
+            assertFalse(fixture.blocker.isReady)
+            assertEquals(0, fixture.readyCount.get())
+            assertTrue("a stale value looked at the screen: ${fixture.kinds}", fixture.kinds.isEmpty())
+            assertTrue(fixture.windows.shown.isEmpty())
+        }
+    }
+
+    @Test
+    fun aHeldFirstValueMakesTheBlockerReadyWhenItRuns() {
+        // Control for the test above: the same hold, without destroy.
+        val ownerPost = HoldingOwnerPost()
+        Fixture(listOf(GatedInput(deniedSettings())), ownerPost = ownerPost).use { fixture ->
+            fixture.setup()
+            fixture.inputs[0].awaitSubscribed()
+            awaitQuiescent(fixture.blocker)
+            ownerPost.holdNextPost()
+            fixture.inputs[0].release()
+            val firstValue = ownerPost.awaitHeld()
+            assertFalse("ready before the owner ran the value", fixture.blocker.isReady)
+
+            fixture.runOnMain(firstValue)
+
+            assertTrue(fixture.blocker.isReady)
+            assertEquals(1, fixture.readyCount.get())
+        }
+    }
+
+    // The "app rules are off" notice. It is up only while the settings cannot be read and the
+    // blocker is not ready. The port calls are recorded; the real notification is a device check.
+
+    @Test
+    fun readFailureBeforeReadyShowsTheNoticeAndTheFirstValueCancelsIt() {
+        val input = GatedInput(deniedSettings(), collectFailures = 1)
+        Fixture(listOf(input)).use { fixture ->
+            fixture.setup()
+            input.awaitCollected(2)
+            input.awaitSubscribed()
+            awaitQuiescent(fixture.blocker)
+            assertEquals(listOf(true), fixture.effects.notices.toList())
+
+            input.release()
+            awaitReady(fixture.blocker)
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(true, false), fixture.effects.notices.toList())
+        }
+    }
+
+    /** A previous service process may have left it showing, so the cancel does not depend on a show. */
+    @Test
+    fun aReadFailureAfterReadyShowsNoNotice() {
+        val input = BreaksAfterFirstValueInput(deniedSettings())
+        Fixture(emptyList(), otherInput = input).use { fixture ->
+            fixture.setup()
+            awaitReady(fixture.blocker)
+            awaitQuiescent(fixture.blocker)
+            assertEquals(listOf(false), fixture.effects.notices.toList())
+
+            input.breakStore()
+            input.awaitRetry()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(false), fixture.effects.notices.toList())
+        }
+    }
+
+    @Test
+    fun destroyCancelsTheNotice() {
+        val input = GatedInput(deniedSettings(), collectFailures = Int.MAX_VALUE)
+        Fixture(listOf(input)).use { fixture ->
+            fixture.setup()
+            input.awaitCollected(2)
+            awaitQuiescent(fixture.blocker)
+
+            fixture.destroy()
+
+            assertEquals(listOf(true, false), fixture.effects.notices.toList())
+        }
+    }
+
+    @Test
+    fun aNoticeThatCannotBeChangedDoesNotStopReadiness() {
+        val input = GatedInput(deniedSettings(), collectFailures = 1)
+        Fixture(listOf(input)).use { fixture ->
+            fixture.effects.noticeFailure = SecurityException("notifications refused")
+            fixture.setup()
+            input.awaitCollected(2)
+            input.awaitSubscribed()
+
+            input.release()
+
+            awaitReady(fixture.blocker)
+            assertEquals(1, fixture.readyCount.get())
+        }
+    }
+
+    // The service's ready callback may destroy the blocker in the same main task that made it
+    // ready (AppBlockerService.onAppRuleBlockerReady when the usage handoff fails). What
+    // applyFirstSettings does after the callback must then do nothing.
+
+    @Test
+    fun destroyInsideTheReadyCallbackLeavesNoScreenCheckNotificationOrCover() {
+        Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup(onReady = { fixture.blocker.onDestroy() })
+
+            fixture.inputs[0].release()
+            fixture.awaitReadyCallback()
+            Thread.sleep(LATE_POST_MS) // a late effect would land within this time
+            awaitQuiescent(fixture.blocker)
+
+            assertFalse(fixture.blocker.isReady)
+            assertTrue("the destroyed blocker looked at the screen: ${fixture.kinds}", fixture.kinds.isEmpty())
+            assertTrue(fixture.windows.shown.isEmpty())
+            assertEquals(0, fixture.effects.homeCount.get())
+            assertTrue(
+                "the destroyed blocker published a notification: ${fixture.publications}",
+                fixture.publications.isEmpty()
+            )
+        }
+    }
+
+    @Test
+    fun aReadyCallbackThatDoesNotDestroyIsFollowedByTheScreenCheckNotificationAndCover() {
+        // Control for the test above: the same callback, without the destroy.
+        Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup(onReady = {})
+
+            fixture.inputs[0].release()
+            awaitReady(fixture.blocker)
+            fixture.awaitHome()
+            fixture.awaitPublication()
+            awaitQuiescent(fixture.blocker)
+
+            assertTrue(ObservationKind.RECONNECT in fixture.kinds)
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+            assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
+    @Test
+    fun anOldBlockerWithAStuckRefreshDoesNotDelayANewBlockersReadiness() {
+        val stuck = AtomicBoolean(false)
+        val readerEntered = CountDownLatch(1)
+        val readerRelease = CountDownLatch(1)
+        val oldLaunchable = {
+            if (stuck.get()) {
+                readerEntered.countDown()
+                // Longer than every wait below, so the reader cannot free itself first.
+                readerRelease.await(WAIT_MS * 3, TimeUnit.MILLISECONDS)
+            }
+            setOf(DENIED, ALLOWED)
+        }
+        Fixture(listOf(GatedInput(deniedSettings())), launchableReader = oldLaunchable).use { old ->
+            Fixture(listOf(GatedInput(deniedSettings()))).use { new ->
+                try {
+                    old.setup()
+                    old.inputs[0].release()
+                    awaitReady(old.blocker)
+                    old.setupReceivers()
+                    stuck.set(true)
+                    old.sendRefreshBroadcast()
+                    check(readerEntered.await(WAIT_MS, TimeUnit.MILLISECONDS)) {
+                        "the old refresh never started"
+                    }
+
+                    new.front = DENIED
+                    new.setup()
+                    new.inputs[0].release()
+                    awaitReady(new.blocker)
+                    new.awaitHome()
+
+                    assertEquals(listOf(DENIED), new.windows.shown.toList())
+                } finally {
+                    readerRelease.countDown()
+                }
+            }
+        }
+    }
+
+    // The blocker is single-use. A rejected setup is an assertion that production never fires.
+    // AppBlockerService builds one blocker per service object and calls setup only from
+    // onServiceConnected, which relies on the framework connecting a service object once (read in
+    // the Android 13 AccessibilityServiceConnection source, seen across device toggles). These
+    // tests pin that a rejected setup leaves no trace, so a failed reliance cannot revive a dead
+    // connection.
+
+    @Test
+    fun setupAfterDestroyIsRejected() {
+        Fixture(listOf(GatedInput(deniedSettings()), GatedInput(Settings()))).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            fixture.destroy()
+
+            fixture.setup()
+            fixture.inputs.forEach { it.release() }
+            Thread.sleep(LATE_POST_MS)
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals("the rejected setup reached the deps factory", 1, fixture.factoryCalls)
+            assertFalse(fixture.blocker.isReady)
+            assertEquals(0, fixture.readyCount.get())
+            assertTrue("the rejected setup looked at the screen: ${fixture.kinds}", fixture.kinds.isEmpty())
+            assertTrue(fixture.windows.shown.isEmpty())
+        }
+    }
+
+    @Test
+    fun setupOnABlockerThatWasOnlyDestroyedIsRejected() {
+        Fixture(listOf(GatedInput(Settings()))).use { fixture ->
+            fixture.destroy()
+
+            fixture.setup()
+            fixture.inputs[0].release()
+            Thread.sleep(LATE_POST_MS)
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals("the rejected setup reached the deps factory", 0, fixture.factoryCalls)
+            assertFalse(fixture.blocker.isReady)
+            assertEquals(0, fixture.readyCount.get())
+            assertTrue(fixture.windows.shown.isEmpty())
+        }
+    }
+
+    @Test
+    fun secondSetupIsRejectedAndTheFirstConnectionKeepsWorking() {
+        val essential = AtomicReference(setOf(DENIED))
+        val inputs = listOf(GatedInput(deniedSettings()), GatedInput(Settings()))
+        Fixture(inputs, essential).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            fixture.inputs[0].release()
+            awaitReady(fixture.blocker)
+            fixture.setupReceivers()
+            awaitQuiescent(fixture.blocker)
+            assertTrue("an essential app was covered", fixture.windows.shown.isEmpty())
+
+            fixture.setup()
+            fixture.inputs[1].release()
+            Thread.sleep(LATE_POST_MS)
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals("the rejected setup reached the deps factory", 1, fixture.factoryCalls)
+            assertEquals("the rejected setup ran the ready work again", 1, fixture.readyCount.get())
+            assertTrue("the first connection stopped being ready", fixture.blocker.isReady)
+            val scheduler = fixture.schedulers.single()
+            assertTrue(
+                "the rejected setup replaced the wake scheduler",
+                fixture.blocker.wakeScheduler === scheduler
+            )
+            assertTrue("the first connection lost its wake callback", scheduler.onWake != null)
+
+            // The first connection still enforces: its receiver is alive, and the rule it holds
+            // covers the app once the package scope stops treating it as essential.
+            essential.set(emptySet())
+            fixture.sendRefreshBroadcast()
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+            assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
+    @Test
+    fun destroyWhileWaitingStopsTheSettingsCollection() {
+        Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
+            fixture.setup()
+            fixture.inputs[0].awaitSubscribed()
+
+            fixture.destroy()
+
+            assertTrue(
+                "the change flow is still being collected",
+                fixture.inputs[0].awaitUnsubscribed()
+            )
+            // A change that arrives now has no collector, so the connection stays down.
+            fixture.inputs[0].changes.tryEmit(deniedSettings())
+            awaitQuiescent(fixture.blocker)
+            assertFalse(fixture.blocker.isReady)
+            assertEquals(0, fixture.readyCount.get())
+        }
+    }
+
+    @Test
+    fun failedFirstReadLeavesTheBlockerNotReady() {
+        val input = GatedInput(deniedSettings(), failure = IllegalStateException("store unreadable"))
+        Fixture(listOf(input)).use { fixture ->
+            fixture.setup()
+            input.awaitSubscribed()
+
+            input.release()
+            Thread.sleep(SECOND_RETRY_WAIT_MS) // longer than the first backoff delay
+            awaitQuiescent(fixture.blocker)
+
+            assertFalse(fixture.blocker.isReady)
+            assertEquals(0, fixture.readyCount.get())
+            assertEquals("the collection was retried", 1, input.collectCount())
+            assertTrue("the collector is still subscribed", input.awaitUnsubscribed())
+        }
+    }
+
+    @Test
+    fun refreshBroadcastAppliesAnEssentialSetThatNoLongerHoldsTheApp() {
+        // The app starts as essential, so its rule is ignored. Once the package reader stops
+        // listing it, a refresh broadcast must bring the rule back on the app still on screen.
+        val essential = AtomicReference(setOf(DENIED))
+        Fixture(listOf(GatedInput(deniedSettings())), essential).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            fixture.inputs[0].release()
+            awaitReady(fixture.blocker)
+            // The service registers receivers in a separate step once setup is ready.
+            fixture.setupReceivers()
+            awaitQuiescent(fixture.blocker)
+            assertTrue("an essential app was covered", fixture.windows.shown.isEmpty())
+            assertEquals(0, fixture.effects.homeCount.get())
+
+            essential.set(emptySet())
+            fixture.sendRefreshBroadcast()
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+            assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
+    @Test
+    fun refreshBroadcastKeepsTheAppliedSettingsAndReadsOnlyThePackageScope() {
+        // The store now reads as settings without the rule, as a stale or different read would.
+        // The refresh broadcast must not apply that read. Only the collector gives values, so
+        // the rule from the first settings still covers the app once the package scope allows it.
+        val essential = AtomicReference(setOf(DENIED))
+        val input = GatedInput(deniedSettings(), current = Settings())
+        Fixture(listOf(input), essential).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            input.release()
+            awaitReady(fixture.blocker)
+            fixture.setupReceivers()
+            awaitQuiescent(fixture.blocker)
+            assertTrue("an essential app was covered", fixture.windows.shown.isEmpty())
+
+            essential.set(emptySet())
+            fixture.sendRefreshBroadcast()
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+            assertEquals(1, fixture.effects.homeCount.get())
+        }
+    }
+
+    // Refresh work reads the package scope and then posts its result to main, as one unit.
+    // A request that starts later must wait for a read that is still running. Otherwise its
+    // result reaches main first and the older read can write over it.
+
+    @Test
+    fun aRefreshBroadcastWaitsForAnEarlierPackageReadThatIsStillRunning() {
+        val read = BlockedPackageReads(setOf(DENIED, ALLOWED))
+        val essential = AtomicReference(setOf(DENIED))
+        Fixture(listOf(GatedInput(deniedSettings())), essential, launchableReader = read.reader).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            fixture.inputs[0].release()
+            awaitReady(fixture.blocker)
+            fixture.setupReceivers()
+            awaitQuiescent(fixture.blocker)
+            assertTrue("an essential app was covered", fixture.windows.shown.isEmpty())
+
+            try {
+                read.blockNext()
+                fixture.sendRefreshBroadcast()
+                read.awaitBlocked()
+                // The package scope no longer holds the app, so a refresh that read it now would
+                // cover the app.
+                essential.set(emptySet())
+                fixture.sendRefreshBroadcast()
+                Thread.sleep(LATE_POST_MS) // a request that overtakes would land within this time
+                awaitQuiescent(fixture.blocker)
+
+                assertTrue(
+                    "a later refresh finished while an earlier read was running: ${fixture.windows.shown}",
+                    fixture.windows.shown.isEmpty()
+                )
+            } finally {
+                read.release()
+            }
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+        }
+    }
+
+    @Test
+    fun aSettingsValueWaitsForAnEarlierPackageReadThatIsStillRunning() {
+        val read = BlockedPackageReads(setOf(DENIED, ALLOWED))
+        // Without rules the app on screen is allowed, so a cover can only come from the value
+        // that arrives while the read runs.
+        val input = GatedInput(Settings())
+        Fixture(listOf(input), launchableReader = read.reader).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            input.release()
+            awaitReady(fixture.blocker)
+            fixture.setupReceivers()
+            awaitQuiescent(fixture.blocker)
+            assertTrue("an app without a rule was covered", fixture.windows.shown.isEmpty())
+
+            try {
+                read.blockNext()
+                fixture.sendRefreshBroadcast()
+                read.awaitBlocked()
+                check(input.changes.tryEmit(deniedSettings())) { "the change was not accepted" }
+                Thread.sleep(LATE_POST_MS) // a value that overtakes would be applied within this time
+                awaitQuiescent(fixture.blocker)
+
+                assertTrue(
+                    "a settings value was applied while an earlier read was running: ${fixture.windows.shown}",
+                    fixture.windows.shown.isEmpty()
+                )
+            } finally {
+                read.release()
+            }
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+        }
+    }
+
+    // A package change reads the package list on the lane and writes it on main, as one unit.
+    // The live notification is built from that list, so it shows which write came last. DENIED has
+    // spent its minute, and it counts toward the all apps rule only while the list holds it.
+
+    @Test
+    fun aPackageChangeNeverLeavesTheListOfAnEarlierReadThatIsStillRunning() {
+        val read = BlockedPackageReads(setOf(DENIED, ALLOWED))
+        val input = GatedInput(allAppsSettings())
+        Fixture(listOf(input), launchableReader = read.reader).use { fixture ->
+            fixture.setup()
+            input.release()
+            awaitReady(fixture.blocker)
+            fixture.setupReceivers()
+            awaitQuiescent(fixture.blocker)
+            fixture.awaitPublication()
+
+            // The notification must follow the list, or the checks below cannot tell the lists apart.
+            val first = fixture.publications.last()
+            read.current = setOf(ALLOWED)
+            fixture.sendPackageChange()
+            val withoutDenied = awaitLastPublication(fixture, "a list without DENIED") { it != first }
+            read.current = setOf(DENIED, ALLOWED)
+            fixture.sendPackageChange()
+            val withDenied = awaitLastPublication(fixture, "a list with DENIED") { it != withoutDenied }
+            assertTrue("the two lists show the same notification", withDenied != withoutDenied)
+
+            val returnsBefore = read.returnCount
+            read.current = setOf(ALLOWED)
+            read.blockNext()
+            try {
+                fixture.sendPackageChange() // its read took the list without DENIED and is held
+                read.awaitBlocked()
+                read.current = setOf(DENIED, ALLOWED)
+                fixture.sendPackageChange() // newer: a unit that overtakes writes before the held one
+                Thread.sleep(LATE_POST_MS) // an overtaking unit lands within this time
+            } finally {
+                read.release()
+            }
+            read.awaitReturns(returnsBefore + 2)
+            awaitQuiescent(fixture.blocker)
+            awaitNoNewPublication(fixture)
+
+            assertEquals(
+                "the older read wrote its list after the newer one",
+                withDenied,
+                fixture.publications.last()
+            )
+        }
+    }
+
+    private fun awaitLastPublication(
+        fixture: Fixture,
+        what: String,
+        accept: (LiveRuleNotificationModel) -> Boolean
+    ): LiveRuleNotificationModel {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+        while (System.nanoTime() < deadline) {
+            fixture.publications.lastOrNull()?.takeIf(accept)?.let { return it }
+            Thread.sleep(10L)
+        }
+        throw AssertionError("no notification for $what was published")
+    }
+
+    /** Returns once no notification was published for [QUIET_MS]. */
+    private fun awaitNoNewPublication(fixture: Fixture) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+        var seen = fixture.publications.size
+        var quietSince = System.nanoTime()
+        while (System.nanoTime() < deadline) {
+            Thread.sleep(20L)
+            val now = fixture.publications.size
+            if (now != seen) {
+                seen = now
+                quietSince = System.nanoTime()
+            } else if (System.nanoTime() - quietSince >= TimeUnit.MILLISECONDS.toNanos(QUIET_MS)) {
+                return
+            }
+        }
+        throw AssertionError("notifications kept coming")
+    }
+
+    /**
+     * [updates] delivers [settings] as its first value once [release] is called, then every value
+     * the test emits into [changes]. A change emitted before the first value is kept behind it.
+     * The first [collectFailures] collections fail with an IOException before they subscribe. With
+     * [failure] the collection throws it at the gate instead of delivering [settings]. The gate
+     * suspends, so destroy can cancel a collector that waits at it.
+     */
+    private class GatedInput(
+        private val settings: Settings,
+        private val failure: Exception? = null,
+        private val collectFailures: Int = 0,
+        private val current: Settings? = null
+    ) : AppRuleSettingsInput {
+        private val gate = CompletableDeferred<Unit>()
+        private val collects = AtomicInteger()
+        val changes = MutableSharedFlow<Settings>(extraBufferCapacity = 8)
+
+        override val updates: Flow<Settings> = flow {
+            if (collects.incrementAndGet() <= collectFailures) throw IOException("store unreadable")
+            emitAll(
+                changes.onSubscription {
+                    gate.await()
+                    failure?.let { throw it }
+                    emit(settings)
+                }
+            )
+        }
+
+        override suspend fun readCurrent(): Settings = current ?: settings
+
+        fun release() {
+            gate.complete(Unit)
+        }
+
+        fun collectCount(): Int = collects.get()
+
+        fun awaitCollected(count: Int) {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+            while (collectCount() < count) {
+                check(System.nanoTime() < deadline) { "the flow was never collected" }
+                Thread.sleep(5L)
+            }
+        }
+
+        fun awaitSubscribed() = awaitSubscriberCount { it > 0 }
+
+        fun awaitUnsubscribed(): Boolean = runCatching { awaitSubscriberCount { it == 0 } }.isSuccess
+
+        private fun awaitSubscriberCount(accept: (Int) -> Boolean) {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+            while (!accept(changes.subscriptionCount.value)) {
+                check(System.nanoTime() < deadline) { "the change flow subscriber count never settled" }
+                Thread.sleep(5L)
+            }
+        }
+    }
+
+    /** Delivers [settings], then fails with an IOException on [breakStore] and never delivers again. */
+    private class BreaksAfterFirstValueInput(private val settings: Settings) : AppRuleSettingsInput {
+        private val broken = CompletableDeferred<Unit>()
+        private val retried = CountDownLatch(1)
+        private val collects = AtomicInteger()
+
+        override val updates: Flow<Settings> = flow {
+            if (collects.incrementAndGet() > 1) {
+                retried.countDown()
+                awaitCancellation()
+            }
+            emit(settings)
+            broken.await()
+            throw IOException("store unreadable")
+        }
+
+        override suspend fun readCurrent(): Settings = settings
+
+        fun breakStore() {
+            broken.complete(Unit)
+        }
+
+        fun awaitRetry() = check(retried.await(WAIT_MS, TimeUnit.MILLISECONDS)) { "the read was never retried" }
+    }
+
+    /**
+     * The main looper, except that [holdNextPost] keeps the next post instead of queueing it.
+     * [removeAll] reaches only what main still holds, as in production, so a kept task survives
+     * destroy and runs only when the test says.
+     */
+    private class HoldingOwnerPost : OwnerPost {
+        private val main = MainHandlerOwnerPost()
+        private val holding = AtomicBoolean(false)
+        private val held = LinkedBlockingQueue<Runnable>()
+
+        fun holdNextPost() = holding.set(true)
+
+        fun awaitHeld(): Runnable =
+            checkNotNull(held.poll(WAIT_MS, TimeUnit.MILLISECONDS)) { "no task was posted to the owner" }
+
+        override fun post(task: Runnable) {
+            if (holding.compareAndSet(true, false)) held.add(task) else main.post(task)
+        }
+
+        override fun postDelayed(task: Runnable, delayMs: Long): Boolean = main.postDelayed(task, delayMs)
+
+        override fun remove(task: Runnable) = main.remove(task)
+
+        override fun isOwnerThread(): Boolean = main.isOwnerThread()
+
+        override fun removeAll() = main.removeAll()
+    }
+
+    private class RecordingEffects : AppRuleEffects {
+        val homeCount = AtomicInteger()
+        val notices = CopyOnWriteArrayList<Boolean>()
+
+        @Volatile var noticeFailure: RuntimeException? = null
+
+        override fun setRulesOffNotice(shown: Boolean) {
+            notices += shown
+            noticeFailure?.let { throw it }
+        }
+
+        override fun pressHome() {
+            homeCount.incrementAndGet()
+        }
+
+        override fun startActivity(intent: android.content.Intent) = Unit
+    }
+
+    /** One spent session of [DENIED] today, so its one minute allowance is gone. */
+    private class SpentSessions(now: Long) : CurrentUseDaySessionRepository {
+        private val sessions = listOf(
+            ForegroundSession(
+                id = 1L,
+                useDayId = "",
+                packageName = DENIED,
+                startedAtMs = now - 120_000L,
+                endedAtMs = now - 30_000L
+            )
+        )
+
+        override suspend fun startSession(useDayId: String, packageName: String, startedAtMs: Long) = 2L
+        override suspend fun finishSession(id: Long, endedAtMs: Long) = Unit
+        override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) = Unit
+        override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> =
+            sessions.map { it.copy(useDayId = useDayId) }
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = sessions.map {
+            it.copy(useDayId = useDayId, useDayGenerationStartedAtMs = generationStartedAtMs)
+        }
+        override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
+    }
+
+    /** Each call of setup that reaches the deps factory takes the next input. */
+    private class Fixture(
+        val inputs: List<GatedInput>,
+        private val essential: AtomicReference<Set<String>> = AtomicReference(emptySet()),
+        private val ownerPost: OwnerPost = MainHandlerOwnerPost(),
+        private val launchableReader: () -> Set<String> = { setOf(DENIED, ALLOWED) },
+        /** Replaces [inputs] for a test whose store is not a [GatedInput]. */
+        private val otherInput: AppRuleSettingsInput? = null
+    ) : AutoCloseable {
+        private val instrumentation = InstrumentationRegistry.getInstrumentation()
+        private val service = RecordingService().also {
+            it.attach(instrumentation.targetContext)
+            it.lastBackPressTimeStamp = 0L
+        }
+        private val setups = AtomicInteger()
+        val factoryCalls: Int get() = setups.get()
+
+        @Volatile var front: String? = null
+        val kinds = CopyOnWriteArrayList<ObservationKind>()
+        val windows = RecordingBlockOverlayWindows()
+        val effects = RecordingEffects()
+        val readyCount = AtomicInteger()
+        val schedulers = CopyOnWriteArrayList<FakeWakeScheduler>()
+        val publications = CopyOnWriteArrayList<LiveRuleNotificationModel>()
+        val blocker: AppRuleBlocker
+
+        init {
+            val now = System.currentTimeMillis()
+            val source = DeterministicForegroundObservationSource { trigger ->
+                kinds += trigger.kind
+                facts(trigger.requestedAtWallMs, trigger.requestedAtElapsedMs, trigger.kind, front)
+            }
+            blocker = AppRuleBlocker(
+                depsFactory = { host, context ->
+                    DefaultAppRuleDepsFactory.create(host, context).copy(
+                        settingsInput = setups.getAndIncrement().let { otherInput ?: inputs[it] },
+                        sessionRepository = SpentSessions(now),
+                        packageScopeReader = AppRulePackageScopeReader(
+                            launchableReader = launchableReader,
+                            essentialReader = { essential.get() }
+                        ),
+                        foregroundObservationSource = source,
+                        effects = effects,
+                        newWakeScheduler = { FakeWakeScheduler().also { schedulers += it } },
+                        newBlockOverlayWindows = { _, _, _ -> windows }
+                    )
+                },
+                ownerPost = ownerPost
+            ).apply {
+                notificationPublicationObserver = { publications += it }
+            }
+        }
+
+        /**
+         * Like the service: on main, and without waiting for the first settings. [onReady] runs
+         * on main after the ready count was raised, as the service's callback does.
+         */
+        fun setup(onReady: () -> Unit = {}) {
+            instrumentation.runOnMainSync {
+                blocker.setup(service, onReady = {
+                    readyCount.incrementAndGet()
+                    onReady()
+                })
+            }
+        }
+
+        fun runOnMain(task: Runnable) = instrumentation.runOnMainSync { task.run() }
+
+        fun setupReceivers() = instrumentation.runOnMainSync { blocker.setupReceivers() }
+
+        /** The package receiver the blocker registered, called on main like an installed app. */
+        fun sendPackageChange() = service.deliverPackageAdded()
+
+        fun sendRefreshBroadcast() {
+            val context = instrumentation.targetContext
+            context.sendBroadcast(
+                android.content.Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)
+                    .setPackage(context.packageName)
+            )
+        }
+
+        fun destroy() = instrumentation.runOnMainSync { blocker.onDestroy() }
+
+        fun sendWindowEvent(packageName: String) {
+            instrumentation.runOnMainSync {
+                val event = AccessibilityFrameworkTestObjects.createEvent(
+                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                )
+                try {
+                    event.packageName = packageName
+                    blocker.doAppRuleCheck(event)
+                } finally {
+                    AccessibilityFrameworkTestObjects.releaseEvent(event)
+                }
+            }
+        }
+
+        /** The ready callback ran. A blocker the callback destroyed is never [AppRuleBlocker.isReady]. */
+        fun awaitReadyCallback() {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+            while (readyCount.get() == 0 && System.nanoTime() < deadline) Thread.sleep(10L)
+            assertTrue("the ready callback never ran", readyCount.get() > 0)
+        }
+
+        fun awaitPublication() {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+            while (publications.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10L)
+            assertTrue("no notification was published", publications.isNotEmpty())
+        }
+
+        fun awaitHome() {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+            while (effects.homeCount.get() == 0 && System.nanoTime() < deadline) Thread.sleep(10L)
+            assertTrue("Home was never sent", effects.homeCount.get() > 0)
+        }
+
+        override fun close() {
+            inputs.forEach { it.release() }
+            instrumentation.runOnMainSync { blocker.onDestroy() }
+        }
+    }
+
+    private companion object {
+        const val DENIED = "com.example.denied"
+        const val ALLOWED = "com.example.allowed"
+        const val GROUP = "denied-group"
+        const val WAIT_MS = 10_000L
+        const val LATE_POST_MS = 300L
+        const val QUIET_MS = 500L
+        const val SECOND_RETRY_WAIT_MS = 2_500L
+
+        fun deniedSettings() = Settings(
+            appRuleSnapshot = AppRuleSnapshot(
+                appGroups = listOf(
+                    AppRuleAppGroup(id = GROUP, name = "Denied", selectedPackages = listOf(DENIED))
+                ),
+                appRules = listOf(
+                    AppRule(
+                        id = "denied-rule",
+                        name = "Denied rule",
+                        weekdays = (0..6).toSet(),
+                        startMinute = 0,
+                        endMinute = 0,
+                        scope = AppRuleScope.forGroup(GROUP),
+                        allowedMinutes = 1L
+                    )
+                )
+            )
+        )
+
+        /** One minute for all apps, so the spent minute of [DENIED] counts only while its list holds it. */
+        fun allAppsSettings() = Settings(
+            appRuleSnapshot = AppRuleSnapshot(
+                appRules = listOf(
+                    AppRule(
+                        id = "all-apps-rule",
+                        name = "All apps rule",
+                        weekdays = (0..6).toSet(),
+                        startMinute = 0,
+                        endMinute = 0,
+                        scope = AppRuleScope.allApps(),
+                        allowedMinutes = 1L
+                    )
+                )
+            )
+        )
+
+        fun facts(wallMs: Long, elapsedMs: Long, kind: ObservationKind, front: String?): ForegroundFacts {
+            val eventPackage = front.takeIf { kind == ObservationKind.REAL_EVENT }
+            val readState = if (front == null) ForegroundReadState.EMPTY else ForegroundReadState.AVAILABLE
+            return ForegroundFacts(
+                capturedAtWallMs = wallMs,
+                capturedAtElapsedMs = elapsedMs,
+                signal = SignalFact(
+                    kind = kind,
+                    eventPackage = eventPackage,
+                    eventWallMs = eventPackage?.let { wallMs },
+                    eventElapsedMs = eventPackage?.let { elapsedMs }
+                ),
+                activeRoot = ActiveRootFact(packageName = front, readState = readState),
+                applicationWindows = ApplicationWindowsFact(
+                    packages = setOfNotNull(front),
+                    readState = readState
+                ),
+                displayState = DisplayState.UNLOCKED
+            )
+        }
+    }
+}

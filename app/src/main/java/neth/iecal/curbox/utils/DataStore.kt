@@ -12,6 +12,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.MultiProcessDataStoreFactory
 import androidx.datastore.core.Serializer
@@ -20,6 +21,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import neth.iecal.curbox.CrashLogger
@@ -49,12 +51,19 @@ import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
 import neth.iecal.curbox.hardcoded.normalized
 import neth.iecal.curbox.services.TemporaryGroupDisableJob
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.lang.reflect.Type
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.jvm.java
 
+/**
+ * Reads and writes the settings file. A missing file is not read at all, so DataStore gives
+ * [defaultValue] for it. A file that exists never reads as [defaultValue]: when its content is not
+ * readable as settings, [readFrom] throws [CorruptionException], with the parse or migration error
+ * as its cause. No corruption handler replaces the file, so a write on top fails too.
+ */
 class GsonSerializer<T>(
     private val gson: Gson,
     private val type: Type,
@@ -65,15 +74,24 @@ class GsonSerializer<T>(
     override suspend fun readFrom(input: InputStream): T {
         return try {
             val raw = input.readBytes().decodeToString()
-            gson.fromJson(normalizeSettingsJson(raw), type) ?: defaultValue
+            gson.fromJson<T>(normalizeSettingsJson(raw), type)
+                // No bytes, blanks and a "null" document parse to nothing.
+                ?: throw IllegalStateException("The document holds no settings")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: PluginMigrationException) {
-            // Keep the original file intact so migration can be retried.
+            throw unreadable(e)
+        } catch (e: IOException) {
+            // The bytes never arrived, so nothing is known about the content.
             throw e
         } catch (e: Exception) {
-            e.printStackTrace()
-            defaultValue
+            throw unreadable(e)
         }
     }
+
+    // One fixed message, so the settings collector sees a lasting failure as one and logs it once.
+    private fun unreadable(cause: Exception) =
+        CorruptionException("settings.json cannot be read as settings", cause)
 
     override suspend fun writeTo(t: T, output: OutputStream) {
         output.write(gson.toJson(t).toByteArray())
@@ -156,6 +174,8 @@ class GsonSerializer<T>(
         }
         try {
             migratePluginSettings(root, gson)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: PluginMigrationException) {
             throw e
         } catch (e: Exception) {
@@ -366,6 +386,10 @@ class DataStoreManager(private val context: Context) {
      * Writes groups and rules as one validated restriction snapshot. Invalid references are
      * rejected before the snapshot reaches either process, so the service never observes a
      * half-edited configuration.
+     *
+     * The service picks the change up through its settings collector. Do not also send the
+     * app rule refresh broadcast here: that trigger carries no value, so it can republish the
+     * old rules before the collector delivers this write.
      */
    suspend fun updateAppRuleSnapshot(
        snapshot: AppRuleSnapshot,
@@ -378,7 +402,6 @@ class DataStoreManager(private val context: Context) {
             appGroupEditMode = appGroupEditMode,
             computeNewValue = { normalized }
         )
-        sendAppRuleRefreshBroadcast()
         return true
     }
 
@@ -1041,7 +1064,6 @@ class DataStoreManager(private val context: Context) {
                 )
             }
         }
-        sendAppRuleRefreshBroadcast()
     }
 
     suspend fun updateUseDayResetMinutes(minutesSinceMidnight: Int) {
@@ -1268,19 +1290,7 @@ class DataStoreManager(private val context: Context) {
             }
         }
         schedulePendingChanges()
-        if (appliedAny) {
-            sendAppRuleRefreshBroadcast()
-        }
         return appliedAny
-    }
-
-    private fun sendAppRuleRefreshBroadcast() {
-        runCatching {
-            context.sendBroadcast(
-                Intent(neth.iecal.curbox.blockers.AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)
-                    .setPackage(context.packageName)
-            )
-        }
     }
 
     /**

@@ -11,16 +11,16 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.collectFeatureSettings
+import neth.iecal.curbox.services.containFeatureStep
+import neth.iecal.curbox.services.featureScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.Constants
@@ -74,7 +74,7 @@ class AppUsageTracker {
     internal var sessionRepositoryOverrideForTesting:
         ((AppDatabase) -> CurrentUseDaySessionRepository)? = null
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = featureScope(Dispatchers.IO)
     private val usageResetCommands = Channel<UsageResetCommand>(Channel.UNLIMITED)
     private var usageResetJob: Job? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -194,26 +194,21 @@ class AppUsageTracker {
         startCleanupHeartbeat()
         settingsJob?.cancel()
         settingsJob = scope.launch {
-            try {
-                service.dataStoreManager.settings.collect { settings ->
-                    mainHandler.post {
-                        try {
-                            if (activeUsageResetCommands > 0) {
-                                // Reset owns the service writer. Keep the latest complete
-                                // settings snapshot and apply it when the barrier opens.
-                                pendingSettingsSnapshot = settings
-                            } else {
-                                applySettingsSnapshot(settings)
-                            }
-                        } catch (error: Exception) {
-                            logNonFatal(error)
+            // A read failure is retried, so one bad read does not end the collector.
+            collectFeatureSettings(service.dataStoreManager.settings) { settings ->
+                mainHandler.post {
+                    try {
+                        if (activeUsageResetCommands > 0) {
+                            // Reset owns the service writer. Keep the latest complete
+                            // settings snapshot and apply it when the barrier opens.
+                            pendingSettingsSnapshot = settings
+                        } else {
+                            applySettingsSnapshot(settings)
                         }
+                    } catch (error: Exception) {
+                        logNonFatal(error)
                     }
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                logNonFatal(error)
             }
         }
     }
@@ -981,21 +976,23 @@ class AppUsageTracker {
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    screenOn = false
-                    try {
-                        foregroundSessionOwnership.runIfTrackerOwner {
-                            if (activeUsageResetCommands == 0) endAllSessions()
+            containFeatureStep(report = ::logNonFatal) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        screenOn = false
+                        try {
+                            foregroundSessionOwnership.runIfTrackerOwner {
+                                if (activeUsageResetCommands == 0) endAllSessions()
+                            }
+                        } catch (error: Exception) {
+                            logNonFatal(error)
                         }
-                    } catch (error: Exception) {
-                        logNonFatal(error)
                     }
-                }
-                Intent.ACTION_SCREEN_ON -> screenOn = true
-                Intent.ACTION_USER_PRESENT -> {
-                    screenOn = true
-                    mainHandler.postDelayed({ resumeVisibleApplications() }, 300L)
+                    Intent.ACTION_SCREEN_ON -> screenOn = true
+                    Intent.ACTION_USER_PRESENT -> {
+                        screenOn = true
+                        mainHandler.postDelayed({ resumeVisibleApplications() }, 300L)
+                    }
                 }
             }
         }
@@ -1055,28 +1052,30 @@ class AppUsageTracker {
 
     private val usageResetReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != UsageResetManager.ACTION_USAGE_RESET_REQUEST) return
-            try {
-                val packages = intent.getStringArrayListExtra(UsageResetManager.EXTRA_PACKAGES)
-                    ?.toSet()
-                    .orEmpty()
-                val requestId = intent.getStringExtra(UsageResetManager.EXTRA_REQUEST_ID).orEmpty()
-                mainHandler.post {
-                    try {
-                        onUsageReset(
-                            packages = packages,
-                            requestId = requestId
-                        )
-                    } catch (error: Throwable) {
-                        // Keep failures from the serialized state handoff inside the receiver
-                        // safety boundary as well.
-                        logNonFatal(error)
+            containFeatureStep(report = ::logNonFatal) {
+                if (intent?.action != UsageResetManager.ACTION_USAGE_RESET_REQUEST) return
+                try {
+                    val packages = intent.getStringArrayListExtra(UsageResetManager.EXTRA_PACKAGES)
+                        ?.toSet()
+                        .orEmpty()
+                    val requestId = intent.getStringExtra(UsageResetManager.EXTRA_REQUEST_ID).orEmpty()
+                    mainHandler.post {
+                        try {
+                            onUsageReset(
+                                packages = packages,
+                                requestId = requestId
+                            )
+                        } catch (error: Throwable) {
+                            // Keep failures from the serialized state handoff inside the receiver
+                            // safety boundary as well.
+                            logNonFatal(error)
+                        }
                     }
+                } catch (error: Throwable) {
+                    // Broadcast callbacks have no caller that can handle a cancellation or a bad
+                    // extra.  Keep every failure inside the service safety boundary.
+                    logNonFatal(error)
                 }
-            } catch (error: Throwable) {
-                // Broadcast callbacks have no caller that can handle a cancellation or a bad
-                // extra.  Keep every failure inside the service safety boundary.
-                logNonFatal(error)
             }
         }
     }

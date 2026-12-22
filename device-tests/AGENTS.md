@@ -69,7 +69,7 @@ An existing blocking activity (`GuardianApprovalActivity` or `WarningActivity`) 
 > - Never assert that the denied app is in front after a denial. After an approval (`GuardianApprovalOfferLaunchWorkflow`) the app is started again, so waiting for the target focus there is still right.
 > - Block overlay windows are counted with `Get-TestDeviceBlockOverlayCount` (any accessibility overlay counts; the debug device prints `ty=ACCESSIBILITY_OVERLAY`, the test device prints `ty=2032`).
 > - The two overlay scenarios are `test-device-overlay-repeat-denial.ps1` (repeated launches go Home, one guardian screen per flow, the app does not come back, no reopen after BACK) and `test-device-overlay-approval-return.ps1` (extra time approval returns to the app with no overlay, no new Home or guardian screen).
-> - The scripts that used to assume the denied app stays in front (`test-device-apprules`, `-guardian-*`, `-limit-exhaustion`, `-timerange-interception`, `-deep-sleep`, `-service-recovery`, `-rollover-guardian-extra-time`, `-main-app-extra-time`, `-contributor-flow`) now use `Wait-ForDenialFlow`. They were changed offline and still need a run on the test device. A step that sends Home and relaunches right away races the 300ms timer, so those steps wait 1 second after Home.
+> - The scripts that used to assume the denied app stays in front (`test-device-apprules`, `-guardian-*`, `-limit-exhaustion`, `-timerange-interception`, `-deep-sleep`, `-service-recovery`, `-rollover-guardian-extra-time`, `-main-app-extra-time`, `-contributor-flow`) now use `Wait-ForDenialFlow`. All of them except `-deep-sleep` passed on the test device on 2026-12-22 at `22354864`; `-deep-sleep` still needs a run there. A step that sends Home and relaunches right away races the 300ms timer, so those steps wait 1 second after Home.
 
 ### 3. Time-based scheduling & minute rollover drift
 Scheduling future time boundaries (time ranges, wake scheduler alarms, bedtime rules) requires a 5 to 10 second execution margin for ADB rule injection and app launch. If device clock seconds are near the boundary ($\ge 45$s), setup will bleed into the target minute.
@@ -98,6 +98,9 @@ Wait-DeviceMinute -TargetMinute $targetMinute
 ### 5. Process control & SELinux / non-root resilience
 On Android 14+ or non-root devices, executing `kill -9 <PID>` under the adb `shell` user (UID 2000) against an app process running under another UID (`u0_a...`) fails with `Operation not permitted`.
 Use `Restart-TestCurboxCold` for ordinary restarts; it preserves accessibility settings and verifies the service rebinds. The dedicated service recovery test runs last and may opt in to `am crash` only after the validated Debug service PID survives `run-as <package> kill -9`.
+
+### 6. Clean device baseline
+Run only one device loop at a time. An aborted run can leave test settings on the device, such as a guardian password, and later scripts then fail for reasons unrelated to the code. Run `reset-device-test-baseline.ps1` before you run a single script on its own. The suite runner resets the baseline itself. For known failures caused by device state, see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md).
 
 ---
 

@@ -1,9 +1,11 @@
 package neth.iecal.curbox.utils
 
+import androidx.datastore.core.CorruptionException
 import com.google.gson.Gson
 import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.plugins.PluginMigrationException
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -17,8 +19,9 @@ class PluginMigrationSafetyTest {
         try {
             serializer.readFrom(ByteArrayInputStream(raw.toByteArray()))
             fail("A failed plugin migration must not replace settings with defaults")
-        } catch (_: PluginMigrationException) {
+        } catch (e: CorruptionException) {
             // The datastore can retry the original file after the migration is fixed.
+            assertTrue(e.cause is PluginMigrationException)
         }
     }
 }

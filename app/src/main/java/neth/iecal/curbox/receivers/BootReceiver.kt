@@ -16,7 +16,6 @@ import neth.iecal.curbox.services.ServiceWatchdogJob
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.ServiceProtectionManager
 
-import neth.iecal.curbox.blockers.AppRuleBlocker
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.RoomCurrentUseDaySessionRepository
@@ -134,10 +133,6 @@ internal object BootSettlementCatchupRunner {
                     )
                     coordinator.reconcileSettlement()
                 }
-                try {
-                    val refreshIntent = Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)
-                    context.sendBroadcast(refreshIntent)
-                } catch (_: Throwable) {}
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {

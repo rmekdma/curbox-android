@@ -1,5 +1,6 @@
 package neth.iecal.curbox.anti_stimulants
 
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
@@ -12,11 +13,11 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.blockers.BaseBlocker
 import neth.iecal.curbox.data.models.GrayscaleGroup
 import neth.iecal.curbox.data.models.TimeInterval
@@ -37,6 +38,7 @@ class GrayScaleFilter : BaseBlocker() {
     private var ignoredGrayScalePackages: List<String> = listOf()
     private var lastPackageName: String? = null
     private var settingsJob: Job? = null
+    private val scope = featureScope(Dispatchers.IO)
     private val handler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -116,8 +118,8 @@ class GrayScaleFilter : BaseBlocker() {
         )
         
         settingsJob?.cancel()
-        settingsJob = CoroutineScope(Dispatchers.IO).launch {
-            service.dataStoreManager.settings.collectLatest { settings ->
+        settingsJob = scope.launch {
+            collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 grayscaleGroups = settings.grayscaleGroups
                 AppLog.d("GrayScaleFilter", "Grayscale Groups loaded: $grayscaleGroups")
                 
@@ -166,9 +168,11 @@ class GrayScaleFilter : BaseBlocker() {
 
     private val refreshReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent == null) return
-            when (intent.action) {
-                INTENT_ACTION_REFRESH_GRAYSCALE -> setup(service)
+            containFeatureStep {
+                if (intent == null) return
+                when (intent.action) {
+                    INTENT_ACTION_REFRESH_GRAYSCALE -> setup(service)
+                }
             }
         }
     }

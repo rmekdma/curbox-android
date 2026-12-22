@@ -92,9 +92,7 @@
     <string name="view_crash_logs">クラッシュログを見る</string>
     <string name="group_name">名前</string>
     <string name="desc_10_apps_usage_based">10個のアプリ • 使用量ベース</string>
-    <string name="no_app_groups_yet_create_one">まだアプリグループがありません。作成しましょう！</string>
     <string name="create_group">グループを作成</string>
-    <string name="apps_to_block">ブロックするアプリ</string>
     <string name="select_apps_0">アプリを選択（0）</string>
     <string name="blocking_configuration">ブロック設定</string>
     <string name="usage_based">使用量ベース</string>
@@ -300,7 +298,6 @@
     <string name="dialog_title_select_date_range">日付の範囲を選択</string>
     <string name="dialog_title_select_export_range">エクスポート範囲を選択</string>
     <string name="toast_unsupported_browser">対応していないブラウザです</string>
-    <string name="notification_title_remaining_usage">ブロックまでの残り利用時間</string>
     <string name="notification_title_focus_mode_on">フォーカスモードがオンです</string>
     <string name="onboarding_non_session_title">ストア以外からのインストールを検出しました</string>
     <string name="onboarding_restricted_settings_desc">Android 13以降では、アプリストア（F-DroidやPlayストアなど）以外からインストールされたアプリのユーザー補助サービスが制限されます。権限を有効にするには、Curboxの「制限付き設定」を手動で許可する必要があります。または、これを避けるためにF-Droidアプリ（ウェブサイトではなく）からインストールしてください。</string>
@@ -379,7 +376,6 @@
     <string name="label_reducer_analytics">リラックス機能の統計</string>
     <string name="label_logged_intents">ロック解除の記録</string>
     <string name="label_logged_intents_desc">過去のロック解除理由を振り返りましょう。</string>
-    <string name="label_app_pause">アプリの一時停止</string>
     <string name="label_rather_spend_time">むしろこの時間を…に使いたい</string>
     <string name="label_recommended">おすすめ</string>
     <string name="crash_title">おっと！Curboxがクラッシュしました</string>
@@ -388,7 +384,6 @@
     <string name="btn_restart">再起動</string>
     <string name="btn_share">共有</string>
     <string name="focus_add_websites_desc">特定のウェブサイト（例：facebook.com/*）を入力するか、キーワードを使って、このフォーカスセッション中にブロックまたは許可してください。</string>
-    <string name="create_app_group_title">アプリグループを作成</string>
     <string name="label_on_each_open">開くたびに</string>
     <string name="label_configure_allowed_schedule">許可する時間帯を設定</string>
     <string name="hint_picker_query">pkg:com.app id:btn</string>
@@ -593,7 +588,6 @@
     <string name="select_apps_count">アプリを選択（%1$d）</string>
     <string name="group_type_time_based">時間帯ベース</string>
     <string name="group_type_usage_based">使用量ベース</string>
-    <string name="group_details_apps">%1$d個のアプリ • %2$s</string>
     <string name="group_details_keywords">%1$d個のキーワード • %2$s</string>
     <string name="group_details_apps_only">%1$d個のアプリ</string>
     <string name="account_sync_title">デバイス間で同期する</string>
@@ -717,7 +711,6 @@
     <string name="warning_proceed_limit_reached">%2$d分あたり%1$d回の継続上限に達しました。%3$d分後にもう一度お試しください。</string>
     <string name="warning_typing_quote">\"%1$s\"</string>
     <string name="warning_scan_qr_code">QRコードをスキャン</string>
-    <string name="app_group_edit_title">アプリグループを編集</string>
     <string name="grayscale_group_edit_title">グレースケールのグループを編集</string>
     <string name="autodnd_group_edit_title">自動おやすみモードのグループを編集</string>
     <string name="keyword_group_edit_title">キーワードグループを編集</string>
@@ -780,25 +773,12 @@
     <string name="configure_group_schedule">有効な時間</string>
     <string name="configure_group_usage">有効な時間内の使用制限</string>
     <string name="configure_reel_count_limit">短い動画の上限を設定</string>
-    <string name="schedule_section_title">スケジュール</string>
     <string name="schedule_mode_title">有効な時間</string>
     <string name="schedule_mode_all_day">終日</string>
     <string name="schedule_mode_daily">毎日</string>
     <string name="schedule_mode_custom">カスタム</string>
-    <string name="schedule_summary_all_day">毎日終日</string>
-    <string name="schedule_summary_daily">毎日、%1$sから%2$s</string>
-    <string name="schedule_summary_weekdays">月曜日から金曜日、%1$sから%2$s</string>
-    <string name="schedule_summary_custom">カスタムスケジュール</string>
     <string name="schedule_overlap_not_saved">重複する時間帯は保存されませんでした</string>
     <string name="schedule_no_room_for_range">別の時間帯を追加する余地がありません</string>
-    <string name="schedule_conflict_title">スケジュールの競合</string>
-    <string name="schedule_conflict_item">これらのアプリは同じ時間に%2$sにも含まれています: %1$s。両方のルールが適用されます。</string>
-    <string name="schedule_conflict_edit_apps">アプリを編集</string>
-    <string name="schedule_conflict_edit_schedule">スケジュールを編集</string>
-    <string name="schedule_conflict_keep_both">両方とも保持</string>
-    <string name="schedule_conflict_edit_group">グループを編集</string>
-    <string name="schedule_conflict_cancel">キャンセル</string>
-    <string name="warning_section_title">ブロックが作動したとき</string>
     <string name="select_start_time">開始時刻を選択</string>
     <string name="select_end_time">終了時刻を選択</string>
     <string name="link_time_group">時間グループに制限</string>

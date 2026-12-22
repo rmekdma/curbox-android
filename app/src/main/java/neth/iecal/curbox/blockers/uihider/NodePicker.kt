@@ -19,6 +19,7 @@ import neth.iecal.curbox.R
 import neth.iecal.curbox.blockers.BaseBlocker
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.services.NodePickerService
+import neth.iecal.curbox.services.containFeatureStep
 
 /**
  * Lets a user inspect the live accessibility tree of whatever app is in the foreground. It runs
@@ -76,9 +77,11 @@ class NodePicker : BaseBlocker(), NodePickerOverlay.Listener {
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                ACTION_OPEN -> startPicker()
-                ACTION_STOP -> stopPicker()
+            containFeatureStep {
+                when (intent?.action) {
+                    ACTION_OPEN -> startPicker()
+                    ACTION_STOP -> stopPicker()
+                }
             }
         }
     }

@@ -92,9 +92,7 @@
     <string name="view_crash_logs">Ver registros de falhas</string>
     <string name="group_name">Nome</string>
     <string name="desc_10_apps_usage_based">10 apps • Por uso</string>
-    <string name="no_app_groups_yet_create_one">Ainda não há grupos de apps. Crie um!</string>
     <string name="create_group">Criar grupo</string>
-    <string name="apps_to_block">APPS PARA BLOQUEAR</string>
     <string name="select_apps_0">Selecionar apps (0)</string>
     <string name="blocking_configuration">CONFIGURAÇÃO DE BLOQUEIO</string>
     <string name="usage_based">Por uso</string>
@@ -300,7 +298,6 @@
     <string name="dialog_title_select_date_range">Selecione o período</string>
     <string name="dialog_title_select_export_range">Selecione o período de exportação</string>
     <string name="toast_unsupported_browser">Navegador não compatível</string>
-    <string name="notification_title_remaining_usage">Uso restante antes do bloqueio</string>
     <string name="notification_title_focus_mode_on">O modo foco está ativo</string>
     <string name="onboarding_non_session_title">Instalação fora de loja detectada</string>
     <string name="onboarding_restricted_settings_desc">O Android 13 e versões mais recentes restringem serviços de acessibilidade para apps instalados fora de lojas de apps (como F-Droid ou Play Store). Para ativar as permissões, você vai precisar permitir manualmente as \'Configurações restritas\' para o Curbox. Outra opção é instalar pelo app F-Droid (não pelo site) para evitar isso.</string>
@@ -379,7 +376,6 @@
     <string name="label_reducer_analytics">Estatísticas dos redutores</string>
     <string name="label_logged_intents">Registros de desbloqueio</string>
     <string name="label_logged_intents_desc">Revise seus motivos de desbloqueio anteriores.</string>
-    <string name="label_app_pause">Pausa de app</string>
     <string name="label_rather_spend_time">Eu prefiro usar esse tempo com...</string>
     <string name="label_recommended">Recomendado</string>
     <string name="crash_title">Ops! O Curbox travou</string>
@@ -388,7 +384,6 @@
     <string name="btn_restart">Reiniciar</string>
     <string name="btn_share">Compartilhar</string>
     <string name="focus_add_websites_desc">Digite sites específicos (por exemplo, facebook.com/*) ou use palavras-chave para bloquear ou permitir durante essa sessão de foco.</string>
-    <string name="create_app_group_title">Criar grupo de apps</string>
     <string name="label_on_each_open">A cada abertura</string>
     <string name="label_configure_allowed_schedule">Configurar horário permitido</string>
     <string name="hint_picker_query">pkg:com.app id:btn</string>
@@ -593,7 +588,6 @@
     <string name="select_apps_count">Selecionar apps (%1$d)</string>
     <string name="group_type_time_based">Por horário</string>
     <string name="group_type_usage_based">Por uso</string>
-    <string name="group_details_apps">%1$d apps • %2$s</string>
     <string name="group_details_keywords">%1$d palavras-chave • %2$s</string>
     <string name="group_details_apps_only">%1$d apps</string>
     <string name="account_sync_title">Sincronizar entre meus dispositivos</string>
@@ -717,7 +711,6 @@
     <string name="warning_proceed_limit_reached">O limite de %1$d continuações a cada %2$d minutos foi atingido. Tente de novo em %3$d minutos.</string>
     <string name="warning_typing_quote">\"%1$s\"</string>
     <string name="warning_scan_qr_code">Escanear código QR</string>
-    <string name="app_group_edit_title">Editar grupo de apps</string>
     <string name="grayscale_group_edit_title">Editar grupo de escala de cinza</string>
     <string name="autodnd_group_edit_title">Editar grupo de não perturbe automático</string>
     <string name="keyword_group_edit_title">Editar grupo de palavras-chave</string>
@@ -782,25 +775,12 @@
     <string name="configure_group_schedule">Horários ativos</string>
     <string name="configure_group_usage">Limite de uso durante os horários ativos</string>
     <string name="configure_reel_count_limit">Configurar limite de vídeos curtos</string>
-    <string name="schedule_section_title">HORÁRIO</string>
     <string name="schedule_mode_title">Horários ativos</string>
     <string name="schedule_mode_all_day">O dia todo</string>
     <string name="schedule_mode_daily">Diariamente</string>
     <string name="schedule_mode_custom">Personalizado</string>
-    <string name="schedule_summary_all_day">O dia todo, todos os dias</string>
-    <string name="schedule_summary_daily">Diariamente, das %1$s às %2$s</string>
-    <string name="schedule_summary_weekdays">De segunda a sexta, das %1$s às %2$s</string>
-    <string name="schedule_summary_custom">Horário personalizado</string>
     <string name="schedule_overlap_not_saved">Os períodos de tempo sobrepostos não foram salvos</string>
     <string name="schedule_no_room_for_range">Não há espaço para outro período de tempo</string>
-    <string name="schedule_conflict_title">Conflito de horário</string>
-    <string name="schedule_conflict_item">Estes apps também estão em %2$s no mesmo período: %1$s. As duas regras serão aplicadas.</string>
-    <string name="schedule_conflict_edit_apps">Editar apps</string>
-    <string name="schedule_conflict_edit_schedule">Editar horário</string>
-    <string name="schedule_conflict_keep_both">Manter as duas</string>
-    <string name="schedule_conflict_edit_group">Editar grupo</string>
-    <string name="schedule_conflict_cancel">Cancelar</string>
-    <string name="warning_section_title">QUANDO O BLOQUEIO É ATIVADO</string>
     <string name="select_start_time">Selecionar horário de início</string>
     <string name="select_end_time">Selecionar horário de término</string>
     <string name="link_time_group">Limitar a um grupo de horário</string>

@@ -35,6 +35,7 @@ import neth.iecal.curbox.blockers.AppRuleBlocker
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.data.models.GuardianApprovalGrantOrigin
+import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.databinding.ActivityGuardianApprovalBinding
 import neth.iecal.curbox.databinding.DialogGuardianAccumulatedTimeBinding
 import neth.iecal.curbox.domain.apprules.GuardianAccumulatedTimeFormState
@@ -82,7 +83,9 @@ class GuardianApprovalActivity : AppCompatActivity() {
     private var denials: List<AppRuleGuardianDenial> = emptyList()
     private var targetPackageName: String = ""
     private var selectedRuleId: String? = null
-    private var hasPassword = false
+    // Null means the settings could not be read, so it must never count as "no password".
+    private lateinit var passwordConfigured: Deferred<Boolean?>
+    private var settingsUnreadable = false
     private var grantInProgress = false
     private var grantPickerLoading = false
     private var grantDialogOpen = false
@@ -555,9 +558,27 @@ class GuardianApprovalActivity : AppCompatActivity() {
             )
         }
         sendGuardianScreenOpened()
-        lifecycleScope.launch {
-            hasPassword = dataStore.settings.first().guardianAuthConfig.isConfigured
+        readPasswordConfigured()
+    }
+
+    private fun readPasswordConfigured() {
+        passwordConfigured = lifecycleScope.async {
+            readSettings()?.guardianAuthConfig?.isConfigured
         }
+    }
+
+    private suspend fun readSettings(): Settings? = try {
+        dataStore.settings.first()
+    } catch (error: IOException) {
+        showSettingsUnreadable(error)
+        null
+    }
+
+    private fun showSettingsUnreadable(error: IOException) {
+        if (settingsUnreadable) return
+        settingsUnreadable = true
+        CrashLogger(applicationContext).logNonFatalError(error)
+        renderConfirmationState()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -716,7 +737,9 @@ class GuardianApprovalActivity : AppCompatActivity() {
         closeReason = REASON_INTERRUPTED
         guardianClosedBroadcastSent = false
         selectedRuleId = denials.first().ruleId
+        settingsUnreadable = false
         render()
+        readPasswordConfigured()
         testLog(
             "screen_reused previous=$previousScreenRequestId current=$screenRequestId " +
                 "package=$targetPackageName denials=${denials.joinToString("|") { it.ruleName }}"
@@ -844,7 +867,8 @@ class GuardianApprovalActivity : AppCompatActivity() {
         binding.approvalAddTime.visibility = View.GONE
         val requestId = screenRequestId
         lifecycleScope.launch {
-            val allowed = dataStore.settings.first().appRuleSnapshot.appRules.any {
+            val settings = readSettings() ?: return@launch
+            val allowed = settings.appRuleSnapshot.appRules.any {
                 it.isActive && it.guardianExtraTimeAllowed
             }
             if (!isCurrentScreenRequest(requestId)) return@launch
@@ -863,7 +887,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
         }
         val requestId = screenRequestId
         lifecycleScope.launch {
-            val state = resolveAccumulatedState(ruleId)
+            val state = resolveAccumulatedState(ruleId) ?: return@launch
             if (!isCurrentScreenRequest(requestId)) return@launch
             if (selectedRuleId != ruleId) return@launch
 
@@ -881,8 +905,8 @@ class GuardianApprovalActivity : AppCompatActivity() {
 
     private suspend fun resolveAccumulatedState(
         ruleId: String
-    ): GuardianApprovalSelection.AccumulatedTimeButtonState {
-        val settings = dataStore.settings.first()
+    ): GuardianApprovalSelection.AccumulatedTimeButtonState? {
+        val settings = readSettings() ?: return null
         val now = System.currentTimeMillis()
         val calculator = ConfigurableUseDayCalculator(resetTime = settings.useDayResetTime)
         val useDayId = calculator.idAt(now)
@@ -1009,7 +1033,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
         if (requestId.isBlank()) return
         val ruleId = selectedRuleId ?: return
         lifecycleScope.launch {
-            val state = resolveAccumulatedState(ruleId)
+            val state = resolveAccumulatedState(ruleId) ?: return@launch
             if (!isCurrentScreenRequest(requestId)) return@launch
 
             if (!state.isVisible || state.accumulatedMinutes <= 0L) {
@@ -1150,36 +1174,51 @@ class GuardianApprovalActivity : AppCompatActivity() {
             onAuthenticated(ruleId, password)
         }
 
-        if (!hasPassword) {
-            completeAuthentication("")
-            return
-        }
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            hint = getString(R.string.guardian_password_hint)
-        }
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.guardian_enter_password)
-            .setView(input)
-            .setPositiveButton(R.string.common_continue) { _, _ ->
-                lifecycleScope.launch {
-                    val password = input.text.toString()
-                    if (completed || !canHandleCallbacks()) return@launch
-                    val isValid = dataStore.guardianPasswordIsValid(password)
-                    if (completed || !canHandleCallbacks()) return@launch
-                    if (isValid) {
-                        completeAuthentication(password)
-                    } else {
-                        cancelAuthentication()
-                        if (isCurrentScreenRequest(screenRequestId)) {
-                            toast(R.string.guardian_wrong_password)
+        // A finished read resumes at once on Main.immediate, so a normal tap is not delayed.
+        lifecycleScope.launch {
+            val hasPassword = passwordConfigured.await()
+            if (completed || !canHandleCallbacks()) return@launch
+            if (hasPassword == null) {
+                cancelAuthentication()
+                return@launch
+            }
+            if (!hasPassword) {
+                completeAuthentication("")
+                return@launch
+            }
+            val input = EditText(this@GuardianApprovalActivity).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                hint = getString(R.string.guardian_password_hint)
+            }
+            val dialog = MaterialAlertDialogBuilder(this@GuardianApprovalActivity)
+                .setTitle(R.string.guardian_enter_password)
+                .setView(input)
+                .setPositiveButton(R.string.common_continue) { _, _ ->
+                    lifecycleScope.launch {
+                        val password = input.text.toString()
+                        if (completed || !canHandleCallbacks()) return@launch
+                        val isValid = try {
+                            dataStore.guardianPasswordIsValid(password)
+                        } catch (error: IOException) {
+                            showSettingsUnreadable(error)
+                            cancelAuthentication()
+                            return@launch
+                        }
+                        if (completed || !canHandleCallbacks()) return@launch
+                        if (isValid) {
+                            completeAuthentication(password)
+                        } else {
+                            cancelAuthentication()
+                            if (isCurrentScreenRequest(screenRequestId)) {
+                                toast(R.string.guardian_wrong_password)
+                            }
                         }
                     }
                 }
-            }
-            .setNegativeButton(R.string.cancel) { _, _ -> cancelAuthentication() }
-            .create()
-        showOwnedDialog(dialog, onCancel = ::cancelAuthentication)
+                .setNegativeButton(R.string.cancel) { _, _ -> cancelAuthentication() }
+                .create()
+            showOwnedDialog(dialog, onCancel = ::cancelAuthentication)
+        }
     }
 
     private fun writeGrant(
@@ -1757,21 +1796,21 @@ class GuardianApprovalActivity : AppCompatActivity() {
     }
 
     private fun renderConfirmationState() {
-        val blocked = confirmationChecking || confirmationFailed
-        binding.approvalConfirmationProgress.visibility = if (confirmationChecking) {
+        val blocked = isConfirmationUiBlocking()
+        binding.approvalConfirmationProgress.visibility = if (confirmationChecking && !settingsUnreadable) {
             View.VISIBLE
         } else {
             View.GONE
         }
         binding.approvalConfirmationMessage.visibility = if (blocked) View.VISIBLE else View.GONE
         binding.approvalConfirmationMessage.setText(
-            if (confirmationChecking) {
-                R.string.guardian_confirmation_checking
-            } else {
-                R.string.guardian_confirmation_failed
+            when {
+                settingsUnreadable -> R.string.settings_unreadable_title
+                confirmationChecking -> R.string.guardian_confirmation_checking
+                else -> R.string.guardian_confirmation_failed
             }
         )
-        binding.approvalConfirmationRetry.visibility = if (confirmationFailed) {
+        binding.approvalConfirmationRetry.visibility = if (confirmationFailed && !settingsUnreadable) {
             View.VISIBLE
         } else {
             View.GONE
@@ -1788,7 +1827,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
     }
 
     private fun isConfirmationUiBlocking(): Boolean =
-        confirmationChecking || confirmationFailed
+        settingsUnreadable || confirmationChecking || confirmationFailed
 
     override fun onStop() {
         super.onStop()

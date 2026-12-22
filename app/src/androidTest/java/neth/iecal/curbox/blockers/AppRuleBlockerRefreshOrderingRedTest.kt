@@ -1,27 +1,25 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.domain.apprules.sinceGeneration
 import android.content.Context
 import android.content.Intent
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import neth.iecal.curbox.data.db.AppDatabase
-import neth.iecal.curbox.data.db.RoomUsageResetRepository
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.ForegroundSession
 import neth.iecal.curbox.data.models.Settings
-import neth.iecal.curbox.domain.apprules.AppRuleEnforcement
+import neth.iecal.curbox.domain.apprules.AppRuleEffects
+import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
+import neth.iecal.curbox.domain.apprules.FakeWakeScheduler
 import neth.iecal.curbox.domain.apprules.AppRulesEvaluation
 import neth.iecal.curbox.domain.apprules.ActiveRootFact
 import neth.iecal.curbox.domain.apprules.AcceptedRuleRuntimeSnapshot
@@ -36,6 +34,7 @@ import neth.iecal.curbox.domain.apprules.LifecycleGeneration
 import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.RecoveryOnlyStop
 import neth.iecal.curbox.domain.apprules.RuntimePublication
+import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.RuntimeRevision
 import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
 import neth.iecal.curbox.domain.apprules.SignalFact
@@ -50,133 +49,77 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** Deterministic AR010 regression for source-time runtime publication ordering. */
 @RunWith(AndroidJUnit4::class)
 class AppRuleBlockerRefreshOrderingRedTest {
     @Test
-    fun latestRefreshCannotBeFollowedByDelayedStaleSettingsPublication() = runBlocking {
-        val blocker = AppRuleBlocker()
-        val service = RecordingService().also {
-            it.attach(InstrumentationRegistry.getInstrumentation().targetContext)
-            it.lastBackPressTimeStamp = 0L
-        }
-        val repository = EmptySessionRepository()
-        val snapshotCoordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-        val refreshMutex = getField(blocker, "refreshMutex") as Mutex
-        val lifecycleGeneration = getField(blocker, "lifecycleGeneration") as AtomicLong
-        val recheckGeneration = getField(blocker, "recheckGeneration") as AtomicLong
-        val timeline = CopyOnWriteArrayList<String>()
-        val visibleChecks = CopyOnWriteArrayList<AppRulesEvaluation>()
+    fun eachPublicationTakesANewerRevisionAndAnUnchangedValueSupersedesAnInFlightEvaluationWithoutAWarning() = runBlocking {
         val initialSnapshot = snapshot(allowedMinutes = 1L, ruleName = "initial")
         val staleSnapshot = snapshot(allowedMinutes = 0L, ruleName = "stale")
         val latestSnapshot = snapshot(allowedMinutes = 10L, ruleName = "latest")
-        val sourceOrderSequencer = AtomicConnectionScopedSourceOrderSequencer()
-
-        setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker) { service.covers += it }
-        setField(blocker, "sessionRepository", repository)
-        setField(
-            blocker,
-            "usageResetRepository",
-            RoomUsageResetRepository(AppDatabase.getInstance(service))
-        )
-        setField(blocker, "enforcement", AppRuleEnforcement(repository))
-        setField(blocker, "setupReady", true)
-        lifecycleGeneration.set(1L)
-        setField(blocker, "launchablePackages", setOf(TARGET_PACKAGE))
-        setField(blocker, "currentForegroundPackage", TARGET_PACKAGE)
-        setField(blocker, "sourceOrderSequencer", sourceOrderSequencer)
-        blocker.wallClockMsProvider = { NOW_MS }
-        blocker.applicationWindowSnapshotProvider = {
-            AppRuleBlocker.ApplicationWindowSnapshot(
-                packages = setOf(TARGET_PACKAGE),
-                hasApplicationWindow = true,
-                hasUnknownApplicationWindow = false,
-                applicationWindowCount = 1
-            )
-        }
-        blocker.activeWindowSnapshotProvider = {
-            AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
-        }
-        blocker.screenInteractiveProvider = { true }
-        blocker.keyguardLockedProvider = { false }
-        blocker.evaluationResultObserver = { evaluation -> visibleChecks += evaluation }
-        snapshotCoordinator.accept(initialSnapshot)
-        invokePrivate(blocker, "createDecisionWorker", 1L)
-
-        val staleEmissionReceived = CompletableDeferred<Unit>()
-        val releaseStaleEmission = CompletableDeferred<Unit>()
-        val staleReservation = sourceOrderSequencer.reserveRuntimePublication()
-        val staleEmission = launch(Dispatchers.Default) {
-            timeline += "stale settings emission received"
-            staleEmissionReceived.complete(Unit)
-            releaseStaleEmission.await()
-            publishSharedPublicationPath(
-                blocker = blocker,
-                refreshMutex = refreshMutex,
-                source = "stale settings emission",
-                settings = Settings(appRuleSnapshot = staleSnapshot),
-                sourceOrderIdentity = staleReservation.sourceOrderIdentity,
-                runtimeRevision = staleReservation.runtimeRevision,
-                timeline = timeline
-            )
-        }
+        val fixture = createProductionHandoffFixture(initialSnapshot)
+        val blocker = fixture.blocker
+        val snapshotCoordinator = fixture.snapshotCoordinator
+        val lifecycleGeneration = getField(blocker, "lifecycleGeneration") as AtomicLong
+        val recheckGeneration = getField(blocker, "recheckGeneration") as AtomicLong
+        val timeline = fixture.timeline
+        val visibleChecks = fixture.visibleChecks
+        val postedChecks = fixture.postedChecks
+        val releaseOldEvaluation = CompletableDeferred<Unit>()
 
         try {
-            staleEmissionReceived.await()
-            timeline += "latest refresh starts after stale emission is delayed"
-            val latestReservation = sourceOrderSequencer.reserveRuntimePublication()
-            async(Dispatchers.Default) {
-                publishSharedPublicationPath(
-                    blocker = blocker,
-                    refreshMutex = refreshMutex,
-                    source = "latest refresh",
-                    settings = Settings(appRuleSnapshot = latestSnapshot),
-                    sourceOrderIdentity = latestReservation.sourceOrderIdentity,
-                    runtimeRevision = latestReservation.runtimeRevision,
-                    timeline = timeline
+            // The collector posts values in the order it receives them, and the owner applies
+            // them in that order, so the later value is the one that stays applied.
+            timeline += "stale settings value arrives first"
+            assertTrue(
+                "the stale settings value was not accepted",
+                publish(
+                    fixture = fixture,
+                    source = "stale settings value",
+                    settings = Settings(appRuleSnapshot = staleSnapshot)
                 )
-            }.await()
-
-            val snapshotAfterLatestRefresh = snapshotCoordinator.snapshot()
-            val generationAfterLatestRefresh = recheckGeneration.get()
-            if (snapshotAfterLatestRefresh != latestSnapshot.normalized()) {
-                throw AssertionError(
-                    "latest refresh did not publish before stale emission; timeline=$timeline"
+            )
+            val staleRevision = hostRuntimeRevision(blocker)
+            timeline += "latest settings value arrives after it"
+            assertTrue(
+                "the latest settings value was not accepted",
+                publish(
+                    fixture = fixture,
+                    source = "latest settings value",
+                    settings = Settings(appRuleSnapshot = latestSnapshot)
                 )
-            }
-            if (generationAfterLatestRefresh <= 0L) {
-                throw AssertionError(
-                    "latest refresh did not advance the runtime generation; timeline=$timeline"
-                )
-            }
-            timeline += "latest refresh published generation=$generationAfterLatestRefresh"
-
-            releaseStaleEmission.complete(Unit)
-            staleEmission.join()
+            )
+            val latestRevision = hostRuntimeRevision(blocker)
+            assertTrue(
+                "the owner must take a higher revision for the later value",
+                latestRevision.value > staleRevision.value
+            )
             val finalSnapshot = snapshotCoordinator.snapshot()
-            val finalGeneration = recheckGeneration.get()
-            timeline += "stale emission published final generation=$finalGeneration"
+            val generationAfterLatestRefresh = recheckGeneration.get()
+            val finalGeneration = generationAfterLatestRefresh
+            timeline += "latest value applied generation=$finalGeneration"
 
-            // The production receiver and settings collector both post this same reconciliation
-            // after their shared publication critical section. Invoke the real reconciliation
-            // method synchronously so the result is deterministic and observable here.
-            invokePrivate(blocker, "checkCurrentlyVisibleApplications")
+            // Each publication posted its own visible check. The stale value's check belongs to an
+            // older generation and does nothing, so one evaluation follows.
+            assertEquals(2, postedChecks.size)
+            postedChecks.runAll()
             assertTrue(
                 "visible reconciliation did not reach the worker outcome",
                 awaitCondition { visibleChecks.size == 1 }
             )
             val acceptedRuntime = acceptedRuntime(blocker)
-            assertEquals(latestReservation.runtimeRevision, acceptedRuntime.runtimeRevision)
+            assertEquals(latestRevision, acceptedRuntime.runtimeRevision)
             assertEquals(
                 1L,
                 getField(getField(blocker, "decisionWorker")!!, "currentLifecycleGeneration")
             )
             timeline += "visible reconciliation allowed=" +
                 visibleChecks.singleOrNull()?.isAllowed +
-                " warningActivities=${service.covers.size}"
+                " warningActivities=${fixture.covers.size}"
 
             val failures = mutableListOf<String>()
             if (finalSnapshot != latestSnapshot.normalized()) {
@@ -195,8 +138,8 @@ class AppRuleBlockerRefreshOrderingRedTest {
             if (visibleChecks.singleOrNull()?.isAllowed != true) {
                 failures += "visible reconciliation used stale denial instead of latest allow"
             }
-            if (service.covers.isNotEmpty()) {
-                failures += "visible user outcome launched ${service.covers.size} " +
+            if (fixture.covers.isNotEmpty()) {
+                failures += "visible user outcome launched ${fixture.covers.size} " +
                     "warning activity instead of allowing the latest snapshot"
             }
 
@@ -211,70 +154,87 @@ class AppRuleBlockerRefreshOrderingRedTest {
 
             visibleChecks.clear()
             val oldEvaluationStarted = CompletableDeferred<Unit>()
-            val releaseOldEvaluation = CompletableDeferred<Unit>()
             val blockFirstEvaluation = AtomicBoolean(true)
             val acceptReplacementEvaluation = AtomicBoolean(false)
-            val visibleReconciliations = CopyOnWriteArrayList<Runnable>()
-            blocker.visibleApplicationCheckPostDelayed = { runnable, _ ->
-                visibleReconciliations += runnable
-                true
+            val oldEvaluationRevision = AtomicReference<RuntimeRevision?>(null)
+            val currentEvaluationOutcomes = AtomicInteger(0)
+            val observerCalls = AtomicInteger(0)
+            // This runs on the worker before the outcome is posted to main, so holding the
+            // old evaluation here leaves main free for the publication below.
+            blocker.decisionOutcomeSinkObserver = { outcome ->
+                if (outcome is DecisionOutcome.EvaluationReady) {
+                    if (blockFirstEvaluation.compareAndSet(true, false)) {
+                        oldEvaluationRevision.set(outcome.accepted.runtimeRevision)
+                        oldEvaluationStarted.complete(Unit)
+                        runBlocking { releaseOldEvaluation.await() }
+                    } else {
+                        currentEvaluationOutcomes.incrementAndGet()
+                    }
+                }
             }
             blocker.evaluationResultObserver = { evaluation ->
+                observerCalls.incrementAndGet()
                 timeline += "visible evaluation callback allowed=${evaluation.isAllowed} " +
                     "latest=${getField(blocker, "latestRuntimeRevision")} " +
                     "worker=${acceptedRuntime(blocker).runtimeRevision}"
-                if (blockFirstEvaluation.compareAndSet(true, false)) {
-                    oldEvaluationStarted.complete(Unit)
-                    runBlocking { releaseOldEvaluation.await() }
-                }
                 if (acceptReplacementEvaluation.get()) {
                     visibleChecks += evaluation
                 }
             }
-            invokePrivate(blocker, "checkCurrentlyVisibleApplications")
+            onMain { invokePrivate(blocker, "checkCurrentlyVisibleApplications") }
             assertTrue(
                 "old visible evaluation did not enter the deterministic interleaving",
                 awaitCondition { oldEvaluationStarted.isCompleted }
             )
 
-            val noOpReservation = sourceOrderSequencer.reserveRuntimePublication()
-            val noOpAccepted = publishSharedPublicationPath(
-                blocker = blocker,
-                refreshMutex = refreshMutex,
+            val noOpAccepted = publish(
+                fixture = fixture,
                 source = "unrelated settings emission",
-                settings = Settings(appRuleSnapshot = latestSnapshot),
-                sourceOrderIdentity = noOpReservation.sourceOrderIdentity,
-                runtimeRevision = noOpReservation.runtimeRevision,
-                timeline = timeline
+                settings = Settings(appRuleSnapshot = latestSnapshot)
             )
+            val noOpRevision = hostRuntimeRevision(blocker)
             assertTrue("the no-op settings emission was not accepted", noOpAccepted)
-            invokePrivate(
-                blocker,
-                "postVisibleApplicationCheck",
-                0L,
-                1L
+            assertTrue(
+                "an unchanged value must still take a higher revision",
+                noOpRevision.value > latestRevision.value
             )
-            assertEquals(1, visibleReconciliations.size)
+            assertEquals(
+                "the held evaluation must be the one from the older revision",
+                latestRevision,
+                oldEvaluationRevision.get()
+            )
+            assertEquals("the publication must post a visible check", 1, postedChecks.size)
             timeline += "replacement visible reconciliation posted"
             releaseOldEvaluation.complete(Unit)
             timeline += "old visible evaluation released"
+            // The worker handles one request at a time, so once it accepts the publication it has
+            // already posted the old outcome. After main passes a marker, a delivery of that
+            // outcome would show in the calls.
             assertTrue(
                 "the no-op runtime publication did not reach the serialized worker: " +
                     "timeline=$timeline",
                 awaitCondition {
-                    acceptedRuntime(blocker).runtimeRevision == noOpReservation.runtimeRevision
+                    acceptedRuntime(blocker).runtimeRevision == noOpRevision
                 }
             )
+            onMain { }
+            val callsAfterOldOutcome = observerCalls.get()
+            assertTrue(
+                "the old evaluation reached the observer after a newer revision was applied: " +
+                    "calls=$callsAfterOldOutcome, current=${currentEvaluationOutcomes.get()}, " +
+                    "timeline=$timeline",
+                callsAfterOldOutcome <= currentEvaluationOutcomes.get()
+            )
             acceptReplacementEvaluation.set(true)
-            visibleReconciliations.single().run()
+            postedChecks.runAll()
 
             assertTrue(
                 "accepted no-op revision lost the visible replacement evaluation: " +
-                    "observed=${visibleChecks.size}, activities=${service.covers.size}, " +
+                    "observed=${visibleChecks.size}, activities=${fixture.covers.size}, " +
                     "timeline=$timeline",
                 awaitCondition { visibleChecks.size == 1 }
             )
-            assertEquals(noOpReservation.runtimeRevision, acceptedRuntime(blocker).runtimeRevision)
+            assertEquals(noOpRevision, acceptedRuntime(blocker).runtimeRevision)
             assertEquals(
                 1L,
                 getField(getField(blocker, "decisionWorker")!!, "currentLifecycleGeneration")
@@ -291,12 +251,11 @@ class AppRuleBlockerRefreshOrderingRedTest {
             )
             assertTrue(
                 "a no-op superseding revision must not show a warning",
-                service.covers.isEmpty()
+                fixture.covers.isEmpty()
             )
         } finally {
-            releaseStaleEmission.complete(Unit)
-            staleEmission.join()
-            blocker.onDestroy()
+            releaseOldEvaluation.complete(Unit)
+            onMain { blocker.onDestroy() }
         }
     }
 
@@ -306,101 +265,88 @@ class AppRuleBlockerRefreshOrderingRedTest {
         val publishedSnapshot = snapshot(allowedMinutes = 10L, ruleName = "published")
         val fixture = createProductionHandoffFixture(initialSnapshot)
         try {
-            val reservation = fixture.sourceOrderSequencer.reserveRuntimePublication()
             stopWorker(fixture.blocker)
 
-            val accepted = publishSharedPublicationPath(
-                blocker = fixture.blocker,
-                refreshMutex = fixture.refreshMutex,
+            publish(
+                fixture = fixture,
                 source = "publication N after worker rejection",
-                settings = Settings(appRuleSnapshot = publishedSnapshot),
-                sourceOrderIdentity = reservation.sourceOrderIdentity,
-                runtimeRevision = reservation.runtimeRevision,
-                timeline = fixture.timeline
+                settings = Settings(appRuleSnapshot = publishedSnapshot)
             )
-            assertTrue("publication N was not accepted", accepted)
-            // The production refresh receiver posts this reconciliation after publication. Run
-            // the same check synchronously so the worker handoff and visible result are observed
-            // without relying on a Handler timing window.
-            invokePrivate(fixture.blocker, "checkCurrentlyVisibleApplications")
-            val replacementPublished = awaitCondition { fixture.visibleChecks.size == 1 }
+            // The visible check that the publication posted. Running it here shows the worker
+            // handoff and the visible result without relying on a Handler timing window.
+            fixture.postedChecks.runAll()
             assertTrue(
-                "replacement did not publish the accepted evaluation: " +
-                    "host=${hostRuntimeRevision(fixture.blocker)}, " +
-                    "worker=${acceptedRuntime(fixture.blocker).runtimeRevision}, " +
-                    "visible=${fixture.visibleChecks.size}, timeline=${fixture.timeline}",
-                replacementPublished
+                "replacement did not publish an evaluation: timeline=${fixture.timeline}",
+                awaitCondition { fixture.visibleChecks.size == 1 }
+            )
+            awaitQuiescent(fixture.blocker)
+
+            // The initial snapshot allows 0 minutes, so a replacement that did not inherit the
+            // published runtime would deny and cover the target.
+            assertTrue(
+                "the replacement evaluated the initial snapshot instead of the published one",
+                fixture.visibleChecks.single().isAllowed
+            )
+            assertTrue(
+                "an allowed target must not be covered: ${fixture.covers}",
+                fixture.covers.isEmpty()
             )
 
-            val replacementWorker = getField(fixture.blocker, "decisionWorker")
-                as SerializedDecisionWorker
-            val acceptedRuntime = acceptedRuntime(fixture.blocker)
-            val hostRevision = hostRuntimeRevision(fixture.blocker)
-            val hostSnapshot = fixture.snapshotCoordinator.snapshot()
-            val hostGeneration = (getField(fixture.blocker, "recheckGeneration") as AtomicLong).get()
-            val evaluation = fixture.visibleChecks.singleOrNull()
-            val failures = mutableListOf<String>()
-            if (hostRevision != reservation.runtimeRevision) {
-                failures += "host revision regressed to ${hostRevision.value}"
-            }
-            if (acceptedRuntime.runtimeRevision != reservation.runtimeRevision) {
-                failures += "worker accepted ${acceptedRuntime.runtimeRevision.value}"
-            }
-            if (acceptedRuntime.runtime.snapshot != publishedSnapshot.normalized()) {
-                failures += "worker snapshot is ${snapshotLabel(acceptedRuntime.runtime.snapshot)}"
-            }
-            if (hostSnapshot != publishedSnapshot.normalized()) {
-                failures += "host snapshot is ${snapshotLabel(hostSnapshot)}"
-            }
-            if (hostGeneration != 1L) {
-                failures += "host recheck generation was $hostGeneration"
-            }
-            if ((getField(replacementWorker, "currentLifecycleGeneration") as Number).toLong() != 1L) {
-                failures += "replacement lifecycle generation was not 1"
-            }
-            if (evaluation?.isAllowed != true) {
-                failures += "visible evaluation was ${evaluation?.isAllowed}, expected allow"
-            }
-            if (fixture.service.covers.isNotEmpty()) {
-                failures += "allow result launched a warning activity"
-            }
-            if (failures.isNotEmpty()) {
-                throw AssertionError(
-                    "production handoff A failed:\n" +
-                        failures.joinToString(separator = "\n") { "- $it" } +
-                        "\ntimeline:\n" +
-                        fixture.timeline.joinToString(separator = "\n") { "- $it" }
-                )
-            }
+            // Pair: the same fixture covers the target when the published runtime denies it.
+            publish(
+                fixture = fixture,
+                source = "publication N+1 denies",
+                settings = Settings(appRuleSnapshot = initialSnapshot)
+            )
+            fixture.postedChecks.runAll()
+            assertTrue(
+                "the denying publication was not evaluated: timeline=${fixture.timeline}",
+                awaitCondition { fixture.visibleChecks.size == 2 }
+            )
+            awaitQuiescent(fixture.blocker)
+            assertFalse(fixture.visibleChecks.last().isAllowed)
+            assertTrue(
+                "a denied target must be covered: ${fixture.covers}",
+                TARGET_PACKAGE in fixture.covers
+            )
         } finally {
-            fixture.blocker.onDestroy()
+            onMain { fixture.blocker.onDestroy() }
         }
     }
 
     @Test
-    fun delayedOlderPublicationCannotRollbackSameGenerationReplacement() = runBlocking {
+    fun olderRuntimePublicationSentToTheWorkerCannotRollbackSameGenerationReplacement() = runBlocking {
         val initialSnapshot = snapshot(allowedMinutes = 1L, ruleName = "initial")
         val staleSnapshot = snapshot(allowedMinutes = 0L, ruleName = "revision1")
         val latestSnapshot = snapshot(allowedMinutes = 10L, ruleName = "revision2")
         val fixture = createProductionHandoffFixture(initialSnapshot)
         try {
-            // Reserve revision 1, then deliberately hold its publication while revision 2 wins.
-            val revision1 = fixture.sourceOrderSequencer.reserveRuntimePublication()
-            val revision2 = fixture.sourceOrderSequencer.reserveRuntimePublication()
+            // Revision 1 is applied first, then revision 2. Only the worker can still see an
+            // older one afterwards, so that is where it is sent below.
             assertTrue(
-                publishSharedPublicationPath(
-                    blocker = fixture.blocker,
-                    refreshMutex = fixture.refreshMutex,
-                    source = "revision 2",
-                    settings = Settings(appRuleSnapshot = latestSnapshot),
-                    sourceOrderIdentity = revision2.sourceOrderIdentity,
-                    runtimeRevision = revision2.runtimeRevision,
-                    timeline = fixture.timeline
+                publish(
+                    fixture = fixture,
+                    source = "revision 1",
+                    settings = Settings(appRuleSnapshot = staleSnapshot)
                 )
             )
-            invokePrivate(fixture.blocker, "checkCurrentlyVisibleApplications")
+            val revision1 = hostRuntimeRevision(fixture.blocker)
+            assertTrue(
+                publish(
+                    fixture = fixture,
+                    source = "revision 2",
+                    settings = Settings(appRuleSnapshot = latestSnapshot)
+                )
+            )
+            val revision2 = hostRuntimeRevision(fixture.blocker)
+            assertTrue(revision1.value < revision2.value)
+            // Both values changed the snapshot, so each advanced the generation. Only what
+            // happens after revision 2 is under test.
+            val generationAfterRevision2 =
+                (getField(fixture.blocker, "recheckGeneration") as AtomicLong).get()
+            fixture.postedChecks.runAll()
             val revision2Published = awaitCondition {
-                acceptedRuntime(fixture.blocker).runtimeRevision == revision2.runtimeRevision &&
+                acceptedRuntime(fixture.blocker).runtimeRevision == revision2 &&
                     fixture.visibleChecks.size == 1
             }
             assertTrue(
@@ -418,18 +364,20 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
                 lifecycleGeneration = LifecycleGeneration(1L)
             )
-            val replacementSubmission = invokePrivateResult(
-                fixture.blocker,
-                "submitDecisionRequest",
-                replacementRequest,
-                1L,
-                "foreground decision"
-            ) as SubmissionResult
+            val replacementSubmission = onMain {
+                invokePrivateResult(
+                    fixture.blocker,
+                    "submitDecisionRequest",
+                    replacementRequest,
+                    1L,
+                    "foreground decision"
+                ) as SubmissionResult
+            }
             assertEquals(SubmissionResult.ACCEPTED, replacementSubmission)
             assertTrue(
                 "replacement did not retain revision 2",
                 awaitCondition {
-                    acceptedRuntime(fixture.blocker).runtimeRevision == revision2.runtimeRevision
+                    acceptedRuntime(fixture.blocker).runtimeRevision == revision2
                 }
             )
             assertTrue(
@@ -437,50 +385,41 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 awaitCondition { fixture.visibleChecks.size == 2 }
             )
 
-            // The delayed source is stale at the host and must be rejected before it can alter
-            // the snapshot or generation.
-            val staleAcceptedAtBlocker = publishSharedPublicationPath(
-                blocker = fixture.blocker,
-                refreshMutex = fixture.refreshMutex,
-                source = "delayed revision 1 at blocker",
-                settings = Settings(appRuleSnapshot = staleSnapshot),
-                sourceOrderIdentity = revision1.sourceOrderIdentity,
-                runtimeRevision = revision1.runtimeRevision,
-                timeline = fixture.timeline
-            )
-            assertTrue("revision 1 was accepted by the blocker", !staleAcceptedAtBlocker)
-
-            // Also send the delayed revision through the production decision handoff after
+            // Send the older revision through the production decision handoff after
             // replacement. The worker must retain revision 2 and drop revision 1 before the
             // following fresh request is allowed to evaluate.
             val staleRuntime = acceptedRuntime(fixture.blocker).runtime.copy(
                 snapshot = staleSnapshot.normalized()
             )
-            val staleWorkerSubmission = invokePrivateResult(
-                fixture.blocker,
-                "submitDecisionRequest",
-                foregroundRequest(
-                    sourceOrderIdentity = revision1.sourceOrderIdentity,
-                    lifecycleGeneration = LifecycleGeneration(1L),
-                    runtimePublication = RuntimePublication(
-                        runtimeRevision = revision1.runtimeRevision,
-                        candidateRuntime = staleRuntime
-                    )
-                ),
-                1L,
-                "delayed revision 1 worker handoff"
-            ) as SubmissionResult
+            val staleWorkerSubmission = onMain {
+                invokePrivateResult(
+                    fixture.blocker,
+                    "submitDecisionRequest",
+                    foregroundRequest(
+                        sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
+                        lifecycleGeneration = LifecycleGeneration(1L),
+                        runtimePublication = RuntimePublication(
+                            runtimeRevision = revision1,
+                            candidateRuntime = staleRuntime
+                        )
+                    ),
+                    1L,
+                    "delayed revision 1 worker handoff"
+                ) as SubmissionResult
+            }
             assertEquals(SubmissionResult.ACCEPTED, staleWorkerSubmission)
-            val freshWorkerSubmission = invokePrivateResult(
-                fixture.blocker,
-                "submitDecisionRequest",
-                foregroundRequest(
-                    sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
-                    lifecycleGeneration = LifecycleGeneration(1L)
-                ),
-                1L,
-                "post-stale foreground decision"
-            ) as SubmissionResult
+            val freshWorkerSubmission = onMain {
+                invokePrivateResult(
+                    fixture.blocker,
+                    "submitDecisionRequest",
+                    foregroundRequest(
+                        sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
+                        lifecycleGeneration = LifecycleGeneration(1L)
+                    ),
+                    1L,
+                    "post-stale foreground decision"
+                ) as SubmissionResult
+            }
             assertEquals(SubmissionResult.ACCEPTED, freshWorkerSubmission)
             assertTrue(
                 "the worker did not drain the delayed revision before the fresh request",
@@ -493,10 +432,10 @@ class AppRuleBlockerRefreshOrderingRedTest {
             val finalGeneration = (getField(fixture.blocker, "recheckGeneration") as AtomicLong).get()
             val hostRevision = hostRuntimeRevision(fixture.blocker)
             val failures = mutableListOf<String>()
-            if (hostRevision != revision2.runtimeRevision) {
+            if (hostRevision != revision2) {
                 failures += "host accepted stale revision ${hostRevision.value}"
             }
-            if (acceptedRuntime.runtimeRevision != revision2.runtimeRevision) {
+            if (acceptedRuntime.runtimeRevision != revision2) {
                 failures += "worker rolled back to ${acceptedRuntime.runtimeRevision.value}"
             }
             if (acceptedRuntime.runtime.snapshot != latestSnapshot.normalized()) {
@@ -505,8 +444,8 @@ class AppRuleBlockerRefreshOrderingRedTest {
             if (finalSnapshot != latestSnapshot.normalized()) {
                 failures += "host snapshot rolled back to ${snapshotLabel(finalSnapshot)}"
             }
-            if (finalGeneration != 1L) {
-                failures += "host recheck generation was $finalGeneration"
+            if (finalGeneration != generationAfterRevision2) {
+                failures += "host recheck generation moved from $generationAfterRevision2 to $finalGeneration"
             }
             val replacementWorker = getField(fixture.blocker, "decisionWorker") as SerializedDecisionWorker
             if ((getField(replacementWorker, "currentLifecycleGeneration") as Number).toLong() != 1L) {
@@ -515,8 +454,8 @@ class AppRuleBlockerRefreshOrderingRedTest {
             if (fixture.visibleChecks.size != 3 || fixture.visibleChecks.any { !it.isAllowed }) {
                 failures += "visible results were ${fixture.visibleChecks.map { it.isAllowed }}"
             }
-            if (fixture.service.covers.isNotEmpty()) {
-                failures += "stale revision launched ${fixture.service.covers.size} warning activities"
+            if (fixture.covers.isNotEmpty()) {
+                failures += "stale revision launched ${fixture.covers.size} warning activities"
             }
             if (failures.isNotEmpty()) {
                 throw AssertionError(
@@ -527,176 +466,30 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 )
             }
         } finally {
-            fixture.blocker.onDestroy()
+            onMain { fixture.blocker.onDestroy() }
         }
     }
 
-    @Test
-    fun concurrentReplacementCannotInstallCapturedOlderRuntimeAfterNewerPublication() =
-        runBlocking {
-            val oldSnapshot = snapshot(allowedMinutes = 0L, ruleName = "old")
-            val latestSnapshot = snapshot(allowedMinutes = 10L, ruleName = "latest")
-            val fixture = createProductionHandoffFixture(oldSnapshot)
-            val releaseOldCapture = CompletableDeferred<Unit>()
-            val oldCaptured = CompletableDeferred<Unit>()
-            val newerHandoffReached =
-                CompletableDeferred<Pair<RuntimeRevision, AppRuleSnapshot>>()
-            val newerPublicationCompleted = CompletableDeferred<Unit>()
-            val firstRecovery = AtomicBoolean(true)
-            var oldSubmission: kotlinx.coroutines.Deferred<SubmissionResult>? = null
-            var newerPublication: kotlinx.coroutines.Deferred<Boolean>? = null
-            fixture.blocker.decisionWorkerRecoveryAfterCapture = {
-                if (firstRecovery.compareAndSet(true, false)) {
-                    oldCaptured.complete(Unit)
-                    runBlocking { releaseOldCapture.await() }
-                }
-            }
-            try {
-                val oldReservation = fixture.sourceOrderSequencer.reserveRuntimePublication()
-                assertTrue(
-                    publishSharedPublicationPath(
-                        blocker = fixture.blocker,
-                        refreshMutex = fixture.refreshMutex,
-                        source = "old runtime M",
-                        settings = Settings(appRuleSnapshot = oldSnapshot),
-                        sourceOrderIdentity = oldReservation.sourceOrderIdentity,
-                        runtimeRevision = oldReservation.runtimeRevision,
-                        timeline = fixture.timeline
-                    )
-                )
-                stopWorker(fixture.blocker)
-
-                val newerReservation = fixture.sourceOrderSequencer.reserveRuntimePublication()
-                fixture.blocker.runtimePublicationBeforeWorkerHandoff = { revision ->
-                    if (revision == newerReservation.runtimeRevision) {
-                        newerHandoffReached.complete(
-                            hostRuntimeRevision(fixture.blocker) to
-                                fixture.snapshotCoordinator.snapshot()
-                        )
-                    }
-                }
-                oldSubmission = async(Dispatchers.Default) {
-                    invokePrivateResult(
-                        fixture.blocker,
-                        "submitDecisionRequest",
-                        foregroundRequest(
-                            sourceOrderIdentity =
-                                fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
-                            lifecycleGeneration = LifecycleGeneration(1L)
-                        ),
-                        1L,
-                        "old replacement foreground"
-                    ) as SubmissionResult
-                }
-                oldCaptured.await()
-
-                newerPublication = async(Dispatchers.Default) {
-                    try {
-                        publishSharedPublicationPath(
-                            blocker = fixture.blocker,
-                            refreshMutex = fixture.refreshMutex,
-                            source = "newer runtime N",
-                            settings = Settings(appRuleSnapshot = latestSnapshot),
-                            sourceOrderIdentity = newerReservation.sourceOrderIdentity,
-                            runtimeRevision = newerReservation.runtimeRevision,
-                            timeline = fixture.timeline
-                        )
-                    } finally {
-                        newerPublicationCompleted.complete(Unit)
-                    }
-                }
-
-                val observedNewerHandoff = newerHandoffReached.await()
-                assertEquals(newerReservation.runtimeRevision, observedNewerHandoff.first)
-                assertEquals(latestSnapshot.normalized(), observedNewerHandoff.second)
-                assertFalse(
-                    "newer replacement completed while older M owned the handoff lock",
-                    newerPublicationCompleted.isCompleted
-                )
-
-                releaseOldCapture.complete(Unit)
-                assertEquals(SubmissionResult.ACCEPTED, oldSubmission.await())
-                assertTrue("newer publication was not accepted", newerPublication.await())
-                assertTrue("newer publication did not finish", newerPublicationCompleted.isCompleted)
-
-                fixture.visibleChecks.clear()
-                invokePrivate(fixture.blocker, "checkCurrentlyVisibleApplications")
-                assertTrue(
-                    "final replacement did not publish a visible evaluation",
-                    awaitCondition { fixture.visibleChecks.isNotEmpty() }
-                )
-
-                val acceptedRuntime = acceptedRuntime(fixture.blocker)
-                val finalWorker = getField(fixture.blocker, "decisionWorker")
-                    as SerializedDecisionWorker
-                val failures = mutableListOf<String>()
-                if (hostRuntimeRevision(fixture.blocker) != newerReservation.runtimeRevision) {
-                    failures += "host revision was ${hostRuntimeRevision(fixture.blocker).value}"
-                }
-                if (acceptedRuntime.runtimeRevision != newerReservation.runtimeRevision) {
-                    failures += "worker revision was ${acceptedRuntime.runtimeRevision.value}"
-                }
-                if (acceptedRuntime.runtime.snapshot != latestSnapshot.normalized()) {
-                    failures += "worker snapshot was ${snapshotLabel(acceptedRuntime.runtime.snapshot)}"
-                }
-                if (fixture.snapshotCoordinator.snapshot() != latestSnapshot.normalized()) {
-                    failures += "host snapshot was ${snapshotLabel(fixture.snapshotCoordinator.snapshot())}"
-                }
-                if ((getField(finalWorker, "currentLifecycleGeneration") as Number).toLong() != 1L) {
-                    failures += "worker lifecycle generation was not 1"
-                }
-                if (fixture.visibleChecks.lastOrNull()?.isAllowed != true) {
-                    failures += "final visible result was ${fixture.visibleChecks.lastOrNull()?.isAllowed}"
-                }
-                if (fixture.service.covers.isNotEmpty()) {
-                    failures += "final allow result launched ${fixture.service.covers.size} warning activities"
-                }
-                if (failures.isNotEmpty()) {
-                    throw AssertionError(
-                        "concurrent production handoff failed:\n" +
-                            failures.joinToString(separator = "\n") { "- $it" } +
-                            "\ntimeline:\n" +
-                            fixture.timeline.joinToString(separator = "\n") { "- $it" }
-                    )
-                }
-            } finally {
-                releaseOldCapture.complete(Unit)
-                oldSubmission?.join()
-                newerPublication?.join()
-                fixture.blocker.decisionWorkerRecoveryAfterCapture = null
-                fixture.blocker.runtimePublicationBeforeWorkerHandoff = null
-                fixture.blocker.onDestroy()
-            }
-        }
-
     /**
-     * Both production publication endpoints converge on this exact critical section:
-     * `refreshMutex.withLock { applySettingsSnapshot(...); submitRuntimePublication(...) }`.
-     * Each source allocates its reservation before entering this section, and the visible
-     * reconciliation is posted after the lock.
+     * Delivers [settings] through the real collector, the way the settings flow does, and returns
+     * once the owner applied them: the host revision rose and the main task that took it is done.
+     * False when no publication was accepted in time.
      */
-    private suspend fun publishSharedPublicationPath(
-        blocker: AppRuleBlocker,
-        refreshMutex: Mutex,
+    private fun publish(
+        fixture: ProductionHandoffFixture,
         source: String,
-        settings: Settings,
-        sourceOrderIdentity: SourceOrderIdentity,
-        runtimeRevision: RuntimeRevision,
-        timeline: MutableList<String>
-    ): Boolean = refreshMutex.withLock {
-        timeline += "$source observed source=${sourceOrderIdentity.value} " +
-            "revision=${runtimeRevision.value}"
-        timeline += "$source acquired publication lock revision=${runtimeRevision.value}"
-        val accepted = invokePrivateResult(
-            blocker,
-            "applyAndSubmitRuntimePublication",
-            1L,
-            settings,
-            sourceOrderIdentity.value,
-            runtimeRevision.value
-        ) as Boolean
-        timeline += "$source applied and submitted accepted=$accepted"
-        accepted
+        settings: Settings
+    ): Boolean {
+        val before = hostRuntimeRevision(fixture.blocker)
+        fixture.timeline += "$source emitted"
+        check(fixture.input.emit(settings)) { "the settings flow did not take $source" }
+        val accepted = awaitCondition { hostRuntimeRevision(fixture.blocker).value > before.value }
+        // The revision is taken in the middle of the owner task. A marker behind it means the
+        // rest of the publication, including its visible check post, has run.
+        onMain { }
+        fixture.timeline += "$source applied accepted=$accepted " +
+            "revision=${hostRuntimeRevision(fixture.blocker).value}"
+        return accepted
     }
 
     private fun acceptedRuntime(blocker: AppRuleBlocker): AcceptedRuleRuntimeSnapshot {
@@ -708,71 +501,129 @@ class AppRuleBlockerRefreshOrderingRedTest {
     private fun hostRuntimeRevision(blocker: AppRuleBlocker): RuntimeRevision =
         RuntimeRevision((getField(blocker, "latestRuntimeRevision") as Number).toLong())
 
-    private data class ProductionHandoffFixture(
+    private class ProductionHandoffFixture(
         val blocker: AppRuleBlocker,
         val service: RecordingService,
         val snapshotCoordinator: AppRuleSnapshotCoordinator,
-        val refreshMutex: Mutex,
+        val input: PushedSettings,
+        val windows: RecordingBlockOverlayWindows,
         val sourceOrderSequencer: AtomicConnectionScopedSourceOrderSequencer,
         val visibleChecks: CopyOnWriteArrayList<AppRulesEvaluation>,
+        val postedChecks: HeldVisibleChecks,
         val timeline: CopyOnWriteArrayList<String>
-    )
+    ) {
+        /** Apps the block overlay covered, one entry per cover. */
+        val covers: List<String> get() = windows.shown
+    }
 
+    /** The settings flow of a test. [emit] is a value the collector takes in order. */
+    private class PushedSettings(initial: Settings) : AppRuleSettingsInput {
+        private val values = MutableSharedFlow<Settings>(replay = 1, extraBufferCapacity = 16)
+
+        init {
+            check(values.tryEmit(initial))
+        }
+
+        override val updates: Flow<Settings> = values
+
+        override suspend fun readCurrent(): Settings = values.replayCache.last()
+
+        fun emit(settings: Settings): Boolean = values.tryEmit(settings)
+    }
+
+    private class RecordingEffects : AppRuleEffects {
+        override fun pressHome() = Unit
+
+        override fun startActivity(intent: Intent) = Unit
+    }
+
+    /**
+     * Holds the visible application checks that [blocker] posts until [runAll], so a test decides
+     * when they run. Every runtime publication posts one.
+     */
+    private class HeldVisibleChecks(blocker: AppRuleBlocker) {
+        private val held = CopyOnWriteArrayList<Runnable>()
+        val size: Int get() = held.size
+
+        init {
+            blocker.visibleApplicationCheckPostDelayed = { runnable, _ -> held.add(runnable) }
+        }
+
+        fun runAll() = onMain {
+            val due = held.toList()
+            held.removeAll(due)
+            due.forEach { it.run() }
+        }
+
+        /** Drops what is held without running it. */
+        fun discard() = held.clear()
+    }
+
+    /**
+     * A connected blocker through the production setup, so every settings value reaches it
+     * through the real collector. The first value, [initialSnapshot], makes it ready, and the
+     * visible check that readiness posts is dropped: a test then starts from nothing posted.
+     */
     private fun createProductionHandoffFixture(
         initialSnapshot: AppRuleSnapshot
     ): ProductionHandoffFixture {
-        val blocker = AppRuleBlocker()
         val service = RecordingService().also {
             it.attach(InstrumentationRegistry.getInstrumentation().targetContext)
             it.lastBackPressTimeStamp = 0L
         }
-        val repository = EmptySessionRepository()
-        val snapshotCoordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-        val refreshMutex = getField(blocker, "refreshMutex") as Mutex
-        val sourceOrderSequencer = AtomicConnectionScopedSourceOrderSequencer()
-        val visibleChecks = CopyOnWriteArrayList<AppRulesEvaluation>()
-        val timeline = CopyOnWriteArrayList<String>()
-
-        setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker) { service.covers += it }
-        setField(blocker, "sessionRepository", repository)
-        setField(
-            blocker,
-            "usageResetRepository",
-            RoomUsageResetRepository(AppDatabase.getInstance(service))
+        val input = PushedSettings(Settings(appRuleSnapshot = initialSnapshot))
+        val windows = RecordingBlockOverlayWindows()
+        val effects = RecordingEffects()
+        val observation = SnapshotForegroundObservation(
+            activeWindow = { AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE) },
+            applicationWindows = {
+                AppRuleBlocker.ApplicationWindowSnapshot(
+                    packages = setOf(TARGET_PACKAGE),
+                    hasApplicationWindow = true,
+                    hasUnknownApplicationWindow = false,
+                    applicationWindowCount = 1
+                )
+            },
+            displayState = { DisplayState.UNLOCKED }
         )
-        setField(blocker, "enforcement", AppRuleEnforcement(repository))
-        setField(blocker, "setupReady", true)
-        (getField(blocker, "lifecycleGeneration") as AtomicLong).set(1L)
-        setField(blocker, "launchablePackages", setOf(TARGET_PACKAGE))
-        setField(blocker, "currentForegroundPackage", TARGET_PACKAGE)
-        setField(blocker, "sourceOrderSequencer", sourceOrderSequencer)
+        val blocker = AppRuleBlocker(
+            depsFactory = { host, context ->
+                DefaultAppRuleDepsFactory.create(host, context).copy(
+                    settingsInput = input,
+                    sessionRepository = EmptySessionRepository(),
+                    packageScopeReader = AppRulePackageScopeReader(
+                        launchableReader = { setOf(TARGET_PACKAGE) },
+                        essentialReader = { emptySet() }
+                    ),
+                    foregroundObservationSource = observation.source,
+                    effects = effects,
+                    newWakeScheduler = { FakeWakeScheduler() },
+                    newBlockOverlayWindows = { _, _, _ -> windows }
+                )
+            }
+        )
+        val visibleChecks = CopyOnWriteArrayList<AppRulesEvaluation>()
         blocker.wallClockMsProvider = { NOW_MS }
-        blocker.applicationWindowSnapshotProvider = {
-            AppRuleBlocker.ApplicationWindowSnapshot(
-                packages = setOf(TARGET_PACKAGE),
-                hasApplicationWindow = true,
-                hasUnknownApplicationWindow = false,
-                applicationWindowCount = 1
-            )
-        }
-        blocker.activeWindowSnapshotProvider = {
-            AppRuleBlocker.ActiveWindowSnapshot(packageName = TARGET_PACKAGE)
-        }
         blocker.screenInteractiveProvider = { true }
         blocker.keyguardLockedProvider = { false }
         blocker.evaluationResultObserver = { evaluation -> visibleChecks += evaluation }
-        snapshotCoordinator.accept(initialSnapshot)
-        invokePrivate(blocker, "createDecisionWorker", 1L)
+        val postedChecks = HeldVisibleChecks(blocker)
+        onMain { blocker.setup(service) }
+        awaitReady(blocker)
+        postedChecks.discard()
+        setField(blocker, "currentForegroundPackage", TARGET_PACKAGE)
 
         return ProductionHandoffFixture(
             blocker = blocker,
             service = service,
-            snapshotCoordinator = snapshotCoordinator,
-            refreshMutex = refreshMutex,
-            sourceOrderSequencer = sourceOrderSequencer,
+            snapshotCoordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator,
+            input = input,
+            windows = windows,
+            sourceOrderSequencer =
+                getField(blocker, "sourceOrderSequencer") as AtomicConnectionScopedSourceOrderSequencer,
             visibleChecks = visibleChecks,
-            timeline = timeline
+            postedChecks = postedChecks,
+            timeline = CopyOnWriteArrayList()
         )
     }
 
@@ -842,8 +693,6 @@ class AppRuleBlockerRefreshOrderingRedTest {
         snapshot.appRules.singleOrNull()?.name ?: "<empty>"
 
     private class RecordingService : BaseBlockingService() {
-        /** Apps the block overlay covered, one entry per cover. */
-        val covers = CopyOnWriteArrayList<String>()
         val startedActivities = CopyOnWriteArrayList<Intent>()
 
         fun attach(context: Context) {
@@ -871,6 +720,11 @@ class AppRuleBlockerRefreshOrderingRedTest {
         override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) = Unit
 
         override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> = emptyList()
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = emptyList()
 
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
     }

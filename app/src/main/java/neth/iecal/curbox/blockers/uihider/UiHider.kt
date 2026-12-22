@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers.uihider
 
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.utils.AppLog
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
@@ -12,11 +13,11 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.blockers.BaseBlocker
 import neth.iecal.curbox.blockers.uihider.script.Budget
 import neth.iecal.curbox.blockers.uihider.script.Interpreter
@@ -48,6 +49,7 @@ class UiHider : BaseBlocker() {
 
     private var config = UiHiderConfig()
     private var settingsJob: Job? = null
+    private val scope = featureScope(Dispatchers.IO)
 
     private var screenWidth = 0
     private var screenHeight = 0
@@ -73,8 +75,8 @@ class UiHider : BaseBlocker() {
         screenMap = mapOf("width" to screenWidth.toDouble(), "height" to screenHeight.toDouble())
 
         settingsJob?.cancel()
-        settingsJob = CoroutineScope(Dispatchers.IO).launch {
-            service.dataStoreManager.settings.collectLatest { settings ->
+        settingsJob = scope.launch {
+            collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 config = settings.uiHiderConfig
                 recompile()
             }
@@ -201,8 +203,10 @@ class UiHider : BaseBlocker() {
 
     private val refreshReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == INTENT_ACTION_REFRESH_UI_HIDER) {
-                clearOverlays()
+            containFeatureStep {
+                if (intent?.action == INTENT_ACTION_REFRESH_UI_HIDER) {
+                    clearOverlays()
+                }
             }
         }
     }

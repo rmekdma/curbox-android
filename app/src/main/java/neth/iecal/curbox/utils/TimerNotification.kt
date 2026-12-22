@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import neth.iecal.curbox.services.featureScope
 
 
 class TimerNotification(
@@ -42,7 +43,7 @@ class TimerNotification(
     }
 
     private val timerDispatcher = Dispatchers.Default
-    private val scope = CoroutineScope(SupervisorJob() + timerDispatcher)
+    private val scope = featureScope(timerDispatcher)
     private var timerJob: Job? = null
 
     private var currentTimerId = ""

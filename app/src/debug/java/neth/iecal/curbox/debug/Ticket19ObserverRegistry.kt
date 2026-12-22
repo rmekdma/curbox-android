@@ -1,14 +1,9 @@
 package neth.iecal.curbox.debug
 
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
-import androidx.core.content.ContextCompat
 import com.google.gson.Gson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,8 +23,6 @@ import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.DecisionRequest
 import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.RuntimeRevision
-import neth.iecal.curbox.domain.apprules.SourceOrderIdentity
-import neth.iecal.curbox.domain.apprules.SourceOrderReservation
 import neth.iecal.curbox.services.AppBlockerService
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,14 +46,8 @@ internal object Ticket19ObserverRegistry {
     private const val TEMP_GROUP_PREFIX = "ticket19-calculator-group-"
     private const val TEMP_RULE_PREFIX = "ticket19-calculator-rule-"
     private const val EXTERNAL_OUTCOME_WINDOW_MS = 10_000L
-    private const val PRODUCTION_BOUNDARY_TIMEOUT_MS = 5_000L
-    private const val MUTATION_TOKEN_EXTRA = "ticket19_run_token"
-    private const val MUTATION_OPERATION_EXTRA = "ticket19_mutation_operation"
-    private const val MUTATION_RULE_TOKEN_EXTRA = "ticket19_mutation_rule_token"
-    private const val MUTATION_BROADCAST_KEY_EXTRA = "ticket19_mutation_broadcast_key"
 
     private val lock = Any()
-    private val mutationReceiverTransitionLock = Any()
     private val gson = Gson()
     private val processToken = UUID.randomUUID().toString()
     private val processStartedAtElapsedMs = SystemClock.elapsedRealtime()
@@ -90,31 +77,6 @@ internal object Ticket19ObserverRegistry {
     private var ruleMutationPreflightReady = false
     private var ruleMutationPreflightReason = "not checked"
     private var ruleCleanupCompletionCount = 0L
-    private var mutationRefreshRuleToken = ""
-    private var mutationRefreshToken = ""
-    private var mutationRefreshOperation = ""
-    private var mutationRefreshState = "DISARMED"
-    private var mutationRefreshProductionReceiverDetached = false
-    private var mutationRefreshBoundaryRevisionBefore: Long? = null
-    private var mutationRefreshPid = 0
-    private var mutationRefreshDeliveryCount = 0L
-    private var mutationRefreshReservationCount = 0L
-    private var mutationRefreshPublicationCount = 0L
-    private var mutationRefreshCompletionCount = 0L
-    private var mutationRefreshSourceIdentity: Long? = null
-    private var mutationRefreshRuntimeRevision: Long? = null
-    private val mutationRefreshObservedRevisions = mutableSetOf<Long>()
-    private var mutationRefreshReceiver: BroadcastReceiver? = null
-    private var mutationRefreshPassThroughReceiver: BroadcastReceiver? = null
-    private val mutationPassThroughObservations = linkedMapOf<String, PassThroughMutationObservation>()
-    private val mutationPassThroughByRevision = mutableMapOf<Long, PassThroughMutationObservation>()
-    private val mutationPassThroughObservedRevisions = mutableSetOf<Long>()
-    private val pendingProductionBoundaryCaptures = mutableMapOf<Long, ProductionBoundaryCapture>()
-    private val productionBoundaryCapturesByRevision = mutableMapOf<Long, ProductionBoundaryCapture>()
-    private var mutationRefreshUncorrelatedDeliveryCount = 0L
-    private var failNextMutationReceiverUnregister = false
-    private var mutationRefreshCleanupRetryCount = 0L
-    private var forceImmediatePublicationBeforeReady = false
     private var failNextRuntimePublication = false
     private var runtimeBarrier: RuntimeBarrier? = null
     private val failures = mutableListOf<FailureRecord>()
@@ -133,324 +95,11 @@ internal object Ticket19ObserverRegistry {
         val detail: String
     )
 
-    private data class MutationRefreshContext(
-        val ruleToken: String,
-        val refreshToken: String,
-        val operation: String
-    )
-
-    private data class PassThroughMutationObservation(
-        val key: String,
-        val ruleToken: String,
-        var reservationCount: Long = 0L,
-        var publicationCount: Long = 0L,
-        var revisionBefore: Long? = null,
-        var reservation: SourceOrderReservation? = null
-    )
-
-    private data class ProductionBoundaryCapture(
-        val broadcastKey: String,
-        val ruleToken: String,
-        val ownedCorrelation: MutationRefreshContext?,
-        val revisionBefore: Long,
-        val publicationWaiterEntered: CountDownLatch?,
-        val reservationReady: CountDownLatch = CountDownLatch(1),
-        var state: String = "PENDING",
-        var reservation: SourceOrderReservation? = null,
-        var failure: Throwable? = null,
-        var diagnosticRecorded: Boolean = false
-    )
-
-    private data class SequencerSnapshot(
-        val sourceOrder: Long,
-        val runtimeRevision: Long
-    )
-
     private class RuntimeBarrier(val timeoutMs: Long) {
         val release = CountDownLatch(1)
         var state: String = "ARMED"
         var enteredAtElapsedMs: Long? = null
         var releasedAtElapsedMs: Long? = null
-    }
-
-    private fun captureMutationRefreshReservation(
-        correlation: MutationRefreshContext,
-        reservation: SourceOrderReservation
-    ) {
-        synchronized(lock) {
-            if (mutationRefreshState != "DELIVERED" ||
-                mutationRefreshToken != correlation.refreshToken ||
-                mutationRefreshOperation != correlation.operation ||
-                mutationRefreshRuleToken != correlation.ruleToken
-            ) return
-            mutationRefreshReservationCount += 1L
-            mutationRefreshSourceIdentity = reservation.sourceOrderIdentity.value
-            mutationRefreshRuntimeRevision = reservation.runtimeRevision.value
-            mutationRefreshState = "RESERVED"
-            recordEventLocked(
-                "mutation_refresh_reservation",
-                "operation=${correlation.operation} ruleToken=${correlation.ruleToken} " +
-                    "refreshToken=${correlation.refreshToken} " +
-                    "sourceIdentity=${reservation.sourceOrderIdentity.value} " +
-                    "runtimeRevision=${reservation.runtimeRevision.value}"
-            )
-            acknowledgeMutationPublicationLocked(reservation.runtimeRevision.value)
-        }
-    }
-
-    private fun acknowledgeMutationPublicationLocked(revision: Long) {
-        if (mutationRefreshState != "RESERVED" ||
-            mutationRefreshRuntimeRevision != revision ||
-            revision !in mutationRefreshObservedRevisions
-        ) return
-        mutationRefreshPublicationCount += 1L
-        mutationRefreshState = "PUBLISHED"
-        recordEventLocked(
-            "mutation_refresh_exact_publication",
-            "operation=$mutationRefreshOperation ruleToken=$mutationRefreshRuleToken " +
-                "refreshToken=$mutationRefreshToken " +
-                "sourceIdentity=$mutationRefreshSourceIdentity runtimeRevision=$revision"
-        )
-    }
-
-    private fun acknowledgePassThroughPublicationLocked(revision: Long) {
-        val observation = mutationPassThroughByRevision[revision] ?: return
-        observation.publicationCount += 1L
-        recordEventLocked(
-            "mutation_pass_through_publication",
-            "key=${observation.key} ruleToken=${observation.ruleToken} " +
-                "sourceIdentity=${observation.reservation?.sourceOrderIdentity?.value} " +
-                "runtimeRevision=$revision " +
-                "count=${observation.publicationCount}"
-        )
-    }
-
-    private fun sequencerSnapshot(sequencer: Any): SequencerSnapshot {
-        val sourceOrder = readField(sequencer, "sourceOrder") as java.util.concurrent.atomic.AtomicLong
-        val runtimeRevision =
-            readField(sequencer, "runtimeRevision") as java.util.concurrent.atomic.AtomicLong
-        return SequencerSnapshot(
-            sourceOrder = sourceOrder.get(),
-            runtimeRevision = runtimeRevision.get()
-        )
-    }
-
-    private fun failProductionBoundaryCapture(
-        capture: ProductionBoundaryCapture,
-        stage: String,
-        error: Throwable
-    ) {
-        var shouldRecordDiagnostic = false
-        synchronized(lock) {
-            if (capture.state != "FAILED") {
-                capture.state = "FAILED"
-                capture.failure = capture.failure ?: error
-            }
-            if (pendingProductionBoundaryCaptures[capture.revisionBefore + 1L] === capture) {
-                pendingProductionBoundaryCaptures.remove(capture.revisionBefore + 1L)
-            }
-            if (productionBoundaryCapturesByRevision[capture.revisionBefore + 1L] === capture) {
-                productionBoundaryCapturesByRevision.remove(capture.revisionBefore + 1L)
-            }
-            if (!capture.diagnosticRecorded) {
-                capture.diagnosticRecorded = true
-                shouldRecordDiagnostic = true
-            }
-        }
-        capture.reservationReady.countDown()
-        if (shouldRecordDiagnostic) recordFailure(stage, error)
-    }
-
-    private fun clearProductionBoundaryCapturesLocked(cause: Throwable) {
-        val captures = pendingProductionBoundaryCaptures.values.toList() +
-            productionBoundaryCapturesByRevision.values.toList()
-        captures.forEach { capture ->
-            capture.state = "FAILED"
-            capture.failure = capture.failure ?: cause
-            capture.reservationReady.countDown()
-        }
-        pendingProductionBoundaryCaptures.clear()
-        productionBoundaryCapturesByRevision.clear()
-    }
-
-    private fun markProductionBoundaryCaptureReady(
-        capture: ProductionBoundaryCapture,
-        reservation: SourceOrderReservation
-    ) {
-        synchronized(lock) {
-            check(capture.state == "PENDING" &&
-                pendingProductionBoundaryCaptures[capture.revisionBefore + 1L] === capture &&
-                productionBoundaryCapturesByRevision[capture.revisionBefore + 1L] === capture
-            ) { "production boundary placeholder was no longer pending" }
-            check(reservation.runtimeRevision.value == capture.revisionBefore + 1L) {
-                "production boundary reservation revision mismatch: " +
-                    "expected=${capture.revisionBefore + 1L} actual=${reservation.runtimeRevision.value}"
-            }
-            capture.reservation = reservation
-            capture.state = "READY"
-            pendingProductionBoundaryCaptures.remove(capture.revisionBefore + 1L)
-            if (capture.ownedCorrelation != null) {
-                mutationRefreshBoundaryRevisionBefore = capture.revisionBefore
-                captureMutationRefreshReservation(capture.ownedCorrelation, reservation)
-            } else {
-                val observation = mutationPassThroughObservations.getOrPut(
-                    capture.broadcastKey
-                ) {
-                    PassThroughMutationObservation(
-                        key = capture.broadcastKey,
-                        ruleToken = capture.ruleToken
-                    )
-                }
-                observation.reservationCount += 1L
-                observation.revisionBefore = capture.revisionBefore
-                observation.reservation = reservation
-                mutationPassThroughByRevision[reservation.runtimeRevision.value] = observation
-                recordEventLocked(
-                    "mutation_pass_through_reservation",
-                    "key=${capture.broadcastKey} ruleToken=${capture.ruleToken} " +
-                        "revisionBefore=${capture.revisionBefore} " +
-                        "sourceIdentity=${reservation.sourceOrderIdentity.value} " +
-                        "runtimeRevision=${reservation.runtimeRevision.value} " +
-                        "count=${observation.reservationCount}"
-                )
-            }
-        }
-        capture.reservationReady.countDown()
-    }
-
-    private fun invokeProductionReceiverWithExactCapture(
-        blocker: AppRuleBlocker,
-        productionReceiver: BroadcastReceiver,
-        context: Context?,
-        intent: Intent?,
-        broadcastKey: String,
-        ruleToken: String,
-        ownedCorrelation: MutationRefreshContext?
-    ): ProductionBoundaryCapture {
-        val sequencer = readField(blocker, "sourceOrderSequencer")
-        val allocationLock = readField(sequencer, "allocationLock")
-        var capture: ProductionBoundaryCapture? = null
-        try {
-            synchronized(allocationLock) {
-                val before = sequencerSnapshot(sequencer)
-                val expectedRevision = before.runtimeRevision + 1L
-                capture = synchronized(lock) {
-                    check(productionBoundaryCapturesByRevision[expectedRevision] == null) {
-                        "duplicate production boundary placeholder revision=$expectedRevision"
-                    }
-                    val waiter = if (forceImmediatePublicationBeforeReady) {
-                        forceImmediatePublicationBeforeReady = false
-                        CountDownLatch(1)
-                    } else {
-                        null
-                    }
-                    ProductionBoundaryCapture(
-                        broadcastKey = broadcastKey,
-                        ruleToken = ruleToken,
-                        ownedCorrelation = ownedCorrelation,
-                        revisionBefore = before.runtimeRevision,
-                        publicationWaiterEntered = waiter
-                    ).also { placeholder ->
-                        pendingProductionBoundaryCaptures[expectedRevision] = placeholder
-                        productionBoundaryCapturesByRevision[expectedRevision] = placeholder
-                    }
-                }
-                val placeholder = capture ?: error("production boundary placeholder was not created")
-                productionReceiver.onReceive(context, intent)
-                val after = sequencerSnapshot(sequencer)
-                check(after.sourceOrder == before.sourceOrder + 1L &&
-                    after.runtimeRevision == before.runtimeRevision + 1L
-                ) {
-                    "production receiver did not reserve exactly one source/revision pair: " +
-                        "before=$before after=$after"
-                }
-                placeholder.publicationWaiterEntered?.let { waiter ->
-                    check(waiter.await(PRODUCTION_BOUNDARY_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                        "publication observer did not wait for revision=$expectedRevision before READY"
-                    }
-                }
-                val reservation = SourceOrderReservation(
-                    sourceOrderIdentity = SourceOrderIdentity(after.sourceOrder),
-                    runtimeRevision = RuntimeRevision(after.runtimeRevision)
-                )
-                markProductionBoundaryCaptureReady(placeholder, reservation)
-            }
-        } catch (error: Throwable) {
-            val failedCapture = capture
-            if (failedCapture != null) {
-                failProductionBoundaryCapture(
-                    failedCapture,
-                    "mutation_refresh_boundary_capture",
-                    error
-                )
-            } else {
-                recordFailure("mutation_refresh_boundary_capture", error)
-            }
-            throw error
-        }
-        return capture ?: error("production boundary capture was not created")
-    }
-
-    private fun awaitProductionBoundaryCapture(capture: ProductionBoundaryCapture) {
-        if (!capture.reservationReady.await(PRODUCTION_BOUNDARY_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-            val error = IllegalStateException(
-                "production boundary reservation timed out for key=${capture.broadcastKey}"
-            )
-            failProductionBoundaryCapture(capture, "mutation_refresh_boundary_timeout", error)
-            throw error
-        }
-        capture.failure?.let { throw IllegalStateException("production boundary capture failed", it) }
-        check(capture.state == "READY" && capture.reservation != null) {
-            "production boundary did not expose a READY reservation for key=${capture.broadcastKey}"
-        }
-    }
-
-    private fun awaitProductionBoundaryReservation(revision: RuntimeRevision) {
-        val capture = synchronized(lock) {
-            productionBoundaryCapturesByRevision[revision.value]?.also { placeholder ->
-                if (placeholder.state == "PENDING") {
-                    placeholder.publicationWaiterEntered?.countDown()
-                    recordEventLocked(
-                        "mutation_refresh_boundary_placeholder_wait",
-                        "revision=${revision.value} revisionBefore=${placeholder.revisionBefore}"
-                    )
-                }
-            }
-        } ?: return
-        val ready = capture.reservationReady.await(PRODUCTION_BOUNDARY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        val failure = capture.failure
-        val reservation = capture.reservation
-        synchronized(lock) {
-            if (pendingProductionBoundaryCaptures[revision.value] === capture) {
-                pendingProductionBoundaryCaptures.remove(revision.value)
-            }
-            if (productionBoundaryCapturesByRevision[revision.value] === capture) {
-                productionBoundaryCapturesByRevision.remove(revision.value)
-            }
-        }
-        if (!ready) {
-            failProductionBoundaryCapture(
-                capture,
-                "mutation_refresh_boundary_timeout",
-                IllegalStateException(
-                    "production boundary reservation was not ready for revision=${revision.value}"
-                )
-            )
-            return
-        }
-        if (failure != null || capture.state != "READY") {
-            return
-        }
-        if (reservation?.runtimeRevision?.value != revision.value) {
-            failProductionBoundaryCapture(
-                capture,
-                "mutation_refresh_boundary_publication",
-                IllegalStateException(
-                    "production boundary reservation revision mismatch: " +
-                        "expected=${revision.value} actual=${reservation?.runtimeRevision?.value}"
-                )
-            )
-        }
     }
 
     fun attach(service: AppBlockerService) {
@@ -461,9 +110,6 @@ internal object Ticket19ObserverRegistry {
                 serviceRef = WeakReference(service)
                 blockerRef = WeakReference(blocker)
                 serviceIdentity = System.identityHashCode(service)
-                mutationRefreshReceiver = null
-                mutationRefreshPassThroughReceiver = null
-                mutationRefreshProductionReceiverDetached = false
                 resetObservationLocked(clearEvents = false)
                 recordEventLocked(
                     name = "service_instantiated",
@@ -496,22 +142,11 @@ internal object Ticket19ObserverRegistry {
                     failNextRuntimePublication = true
                     recordEventLocked("runtime_failure_armed", "")
                 }
-                "inject_mutation_unregister_failure" -> synchronized(lock) {
-                    failNextMutationReceiverUnregister = true
-                    recordEventLocked("mutation_unregister_failure_armed", "debugReceiver")
-                }
-                "force_mutation_publication_before_ready" -> synchronized(lock) {
-                    forceImmediatePublicationBeforeReady = true
-                    recordEventLocked("mutation_refresh_boundary_ready_gate_armed", "")
-                }
-                "retry_mutation_receiver_cleanup" -> retryMutationReceiverCleanup()
                 "reapply_app_rule_receivers" -> reapplyAppRuleReceivers()
                 "preflight_calculator_rule" -> preflightCalculatorRuleMutation()
-                "arm_mutation_probe" -> armMutationProbe(argument)
                 "install_calculator_denial_rule" -> installCalculatorDenialRule(argument)
                 "remove_calculator_denial_rule" -> removeCalculatorDenialRule(argument)
                 "await_calculator_rule_cleanup" -> awaitCalculatorRuleCleanup(argument)
-                "await_mutation_refresh" -> awaitMutationRefresh(argument)
                 "verify_calculator_rule_absent" -> verifyCalculatorRuleAbsent(argument)
                 "arm_external_outcome" -> armExternalOutcome(argument)
                 "terminate_process" -> terminateProcess(longArgument(name, argument))
@@ -526,7 +161,6 @@ internal object Ticket19ObserverRegistry {
     private fun installPublicationObservers(blocker: AppRuleBlocker) {
         val previousRuntimeObserver = blocker.runtimePublicationBeforeWorkerHandoff
         blocker.runtimePublicationBeforeWorkerHandoff = { revision ->
-            awaitProductionBoundaryReservation(revision)
             previousRuntimeObserver?.invoke(revision)
             observeRuntimePublication(revision)
         }
@@ -589,18 +223,6 @@ internal object Ticket19ObserverRegistry {
         }
     }
 
-    private fun armMutationProbe(argument: String?) {
-        val pieces = argument.orEmpty().split(':', limit = 2)
-        require(pieces.size == 2) { "arm_mutation_probe requires operation:ruleToken" }
-        val operation = pieces[0]
-        val ruleToken = requireUuid(pieces[1])
-        val service = synchronized(lock) { serviceRef?.get() }
-            ?: error("no current AppBlockerService")
-        val blocker = synchronized(lock) { blockerRef?.get() }
-            ?: error("no current AppRuleBlocker")
-        dispatchMutationRefresh(service, blocker, ruleToken, operation)
-    }
-
     private fun installCalculatorDenialRule(argument: String?) {
         val token = requireUuid(argument)
         val service = synchronized(lock) { serviceRef?.get() }
@@ -648,8 +270,6 @@ internal object Ticket19ObserverRegistry {
             updateTemporaryRuleStateLocked(state)
             recordEventLocked("temporary_rule_installed", "token=$token ruleId=$ruleId")
         }
-        dispatchMutationRefresh(service, blocker = synchronized(lock) { blockerRef?.get() }
-            ?: error("no current AppRuleBlocker"), token, "install")
     }
 
     private fun removeCalculatorDenialRule(argument: String?) {
@@ -685,8 +305,6 @@ internal object Ticket19ObserverRegistry {
                 "token=$token effective=false pending=false editing=false"
             )
         }
-        dispatchMutationRefresh(service, blocker = synchronized(lock) { blockerRef?.get() }
-            ?: error("no current AppRuleBlocker"), token, "remove")
     }
 
     private fun stripOwnedRule(snapshot: AppRuleSnapshot, token: String): AppRuleSnapshot =
@@ -710,541 +328,39 @@ internal object Ticket19ObserverRegistry {
         )
     }
 
-    private fun unregisterMutationReceiver(
-        service: AppBlockerService,
-        receiver: BroadcastReceiver,
-        passThrough: Boolean,
-        stage: String
-    ): Boolean {
-        val registeredReceiver = synchronized(lock) {
-            val current = if (passThrough) {
-                mutationRefreshPassThroughReceiver
-            } else {
-                mutationRefreshReceiver
-            }
-            current?.takeIf { it === receiver }
-        } ?: return false
-        try {
-            val injectFailure = synchronized(lock) {
-                if (failNextMutationReceiverUnregister) {
-                    failNextMutationReceiverUnregister = false
-                    true
-                } else {
-                    false
-                }
-            }
-            if (injectFailure) {
-                error("ticket19 injected mutation receiver unregister failure")
-            }
-            service.unregisterReceiver(registeredReceiver)
-            synchronized(lock) {
-                val current = if (passThrough) {
-                    mutationRefreshPassThroughReceiver
-                } else {
-                    mutationRefreshReceiver
-                }
-                if (current === registeredReceiver) {
-                    if (passThrough) {
-                        mutationRefreshPassThroughReceiver = null
-                    } else {
-                        mutationRefreshReceiver = null
-                    }
-                }
-            }
-            return true
-        } catch (error: Throwable) {
-            synchronized(lock) { mutationRefreshState = "FAILED" }
-            recordFailure(stage, error)
-            return false
-        }
-    }
-
-    private fun restoreProductionRefreshReceiver(
-        service: AppBlockerService,
-        productionReceiver: BroadcastReceiver,
-        stage: String
-    ) {
-        synchronized(mutationReceiverTransitionLock) {
-            val shouldRestore = synchronized(lock) {
-                mutationRefreshProductionReceiverDetached
-            }
-            if (!shouldRestore) return
-            try {
-                ContextCompat.registerReceiver(
-                    service,
-                    productionReceiver,
-                    IntentFilter(REFRESH_ACTION),
-                    ContextCompat.RECEIVER_EXPORTED
-                )
-                synchronized(lock) {
-                    mutationRefreshProductionReceiverDetached = false
-                    recordEventLocked(
-                        "mutation_refresh_production_receiver_restored",
-                        "stage=$stage"
-                    )
-                }
-            } catch (error: Throwable) {
-                synchronized(lock) {
-                    mutationRefreshProductionReceiverDetached = true
-                    mutationRefreshState = "FAILED"
-                }
-                recordFailure(stage, error)
-            }
-        }
-    }
-
-    private fun cleanupMutationReceivers(
-        service: AppBlockerService,
-        productionReceiver: BroadcastReceiver,
-        stage: String
-    ) {
-        synchronized(mutationReceiverTransitionLock) {
-            synchronized(lock) { mutationRefreshReceiver }?.let {
-                unregisterMutationReceiver(service, it, passThrough = false, stage)
-            }
-            synchronized(lock) { mutationRefreshPassThroughReceiver }?.let {
-                unregisterMutationReceiver(service, it, passThrough = true, stage)
-            }
-            if (debugMutationReceiversAreClean()) {
-                restoreProductionRefreshReceiver(service, productionReceiver, stage)
-            }
-            synchronized(lock) {
-                clearProductionBoundaryCapturesLocked(
-                    IllegalStateException("$stage cleared pending production boundary captures")
-                )
-            }
-        }
-    }
-
-    private fun mutationReceiversAreClean(): Boolean = synchronized(lock) {
-        mutationRefreshReceiver == null &&
-            mutationRefreshPassThroughReceiver == null &&
-            !mutationRefreshProductionReceiverDetached
-    }
-
-    private fun debugMutationReceiversAreClean(): Boolean = synchronized(lock) {
-        mutationRefreshReceiver == null && mutationRefreshPassThroughReceiver == null
-    }
-
-    private fun retryMutationReceiverCleanup() {
-        val service = synchronized(lock) { serviceRef?.get() }
-            ?: error("no current AppBlockerService")
-        val blocker = synchronized(lock) { blockerRef?.get() }
-            ?: error("no current AppRuleBlocker")
-        val productionReceiver = readField(blocker, "refreshReceiver") as BroadcastReceiver
-        cleanupMutationReceivers(
-            service,
-            productionReceiver,
-            "mutation_refresh_cleanup_retry"
-        )
-        synchronized(lock) { mutationRefreshCleanupRetryCount += 1L }
-        check(mutationReceiversAreClean()) {
-            "mutation receiver cleanup retry did not remove every debug receiver or restore production"
-        }
-        synchronized(lock) { mutationRefreshState = "DISARMED" }
-    }
-
-    private fun dispatchMutationRefresh(
-        service: AppBlockerService,
-        blocker: AppRuleBlocker,
-        ruleToken: String,
-        operation: String
-    ) {
-        require(operation == "install" || operation == "remove")
-        synchronized(mutationReceiverTransitionLock) {
-            val productionReceiver = readField(blocker, "refreshReceiver") as BroadcastReceiver
-            cleanupMutationReceivers(
-                service,
-                productionReceiver,
-                "mutation_refresh_receiver_cleanup"
-            )
-            check(mutationReceiversAreClean()) {
-                "previous mutation receiver cleanup failed; retry before arming another probe"
-            }
-            val refreshToken = UUID.randomUUID().toString()
-            synchronized(lock) {
-                mutationRefreshRuleToken = ruleToken
-                mutationRefreshToken = refreshToken
-                mutationRefreshOperation = operation
-                mutationRefreshState = "ARMED"
-                mutationRefreshPid = 0
-                mutationRefreshDeliveryCount = 0L
-                mutationRefreshReservationCount = 0L
-                mutationRefreshPublicationCount = 0L
-                mutationRefreshSourceIdentity = null
-                mutationRefreshRuntimeRevision = null
-                mutationRefreshBoundaryRevisionBefore = null
-                mutationRefreshObservedRevisions.clear()
-                mutationPassThroughObservations.clear()
-                mutationPassThroughByRevision.clear()
-                mutationPassThroughObservedRevisions.clear()
-                clearProductionBoundaryCapturesLocked(
-                    IllegalStateException("mutation probe rearmed before boundary capture completed")
-                )
-                recordEventLocked(
-                    "mutation_refresh_sent",
-                    "operation=$operation ruleToken=$ruleToken refreshToken=$refreshToken"
-                )
-            }
-
-            try {
-                service.unregisterReceiver(productionReceiver)
-                synchronized(lock) { mutationRefreshProductionReceiverDetached = true }
-            } catch (error: Throwable) {
-                synchronized(lock) { mutationRefreshState = "FAILED" }
-                recordFailure("mutation_refresh_production_receiver_detach", error)
-                throw error
-            }
-
-        fun readExtra(intent: Intent?, name: String): String = runCatching {
-            intent?.getStringExtra(name).orEmpty()
-        }.getOrDefault("")
-
-        fun discardBoundaryCapture(capture: ProductionBoundaryCapture?) {
-            capture ?: return
-            synchronized(lock) {
-                if (pendingProductionBoundaryCaptures[capture.revisionBefore + 1L] === capture) {
-                    pendingProductionBoundaryCaptures.remove(capture.revisionBefore + 1L)
-                }
-                if (capture.state != "READY" &&
-                    productionBoundaryCapturesByRevision[capture.revisionBefore + 1L] === capture
-                ) {
-                    productionBoundaryCapturesByRevision.remove(capture.revisionBefore + 1L)
-                }
-            }
-        }
-
-        lateinit var taggedReceiver: BroadcastReceiver
-        lateinit var passThroughReceiver: BroadcastReceiver
-        passThroughReceiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                synchronized(mutationReceiverTransitionLock) {
-                val deliveredToken = readExtra(intent, MUTATION_TOKEN_EXTRA)
-                val shouldHandle = synchronized(lock) {
-                    (mutationRefreshState == "ARMED" && deliveredToken != mutationRefreshToken) ||
-                        mutationRefreshState == "FAILED"
-                }
-                if (!shouldHandle) return
-
-                val broadcastKey = readExtra(intent, MUTATION_BROADCAST_KEY_EXTRA)
-                val deliveredRuleToken = readExtra(intent, MUTATION_RULE_TOKEN_EXTRA)
-                synchronized(lock) {
-                    check(mutationRefreshProductionReceiverDetached) {
-                        "unowned mutation refresh reached pass-through while production was attached"
-                    }
-                    recordEventLocked(
-                        "mutation_pass_through_delegation",
-                        "key=$broadcastKey ruleToken=$deliveredRuleToken " +
-                            "token=$deliveredToken productionDetached=$mutationRefreshProductionReceiverDetached"
-                    )
-                }
-                var boundaryCapture: ProductionBoundaryCapture? = null
-                try {
-                    if (broadcastKey.isEmpty() || deliveredRuleToken.isEmpty()) {
-                        productionReceiver.onReceive(context, intent)
-                    } else {
-                        boundaryCapture = invokeProductionReceiverWithExactCapture(
-                            blocker,
-                            productionReceiver,
-                            context,
-                            intent,
-                            broadcastKey = broadcastKey,
-                            ruleToken = deliveredRuleToken,
-                            ownedCorrelation = null
-                        )
-                    }
-                    if (boundaryCapture != null) {
-                        awaitProductionBoundaryCapture(boundaryCapture)
-                    } else {
-                        synchronized(lock) {
-                            mutationRefreshUncorrelatedDeliveryCount += 1L
-                            recordEventLocked(
-                                "mutation_refresh_unowned_without_correlation",
-                                "token=$deliveredToken"
-                            )
-                        }
-                    }
-                } catch (error: Throwable) {
-                    recordFailure("mutation_refresh_pass_through_observer", error)
-                } finally {
-                    discardBoundaryCapture(boundaryCapture)
-                    val cleanupAfterDelivery = synchronized(lock) {
-                        mutationRefreshState == "FAILED"
-                    }
-                    if (cleanupAfterDelivery) {
-                        val passThroughUnregistered = unregisterMutationReceiver(
-                            service,
-                            passThroughReceiver,
-                            passThrough = true,
-                            "mutation_refresh_pass_through_cleanup"
-                        )
-                        if (passThroughUnregistered && debugMutationReceiversAreClean()) {
-                            restoreProductionRefreshReceiver(
-                                service,
-                                productionReceiver,
-                                "mutation_refresh_production_receiver_restore"
-                            )
-                        }
-                    }
-                }
-                synchronized(lock) {
-                    recordEventLocked(
-                        "mutation_pass_through_delivery_completed",
-                        "key=$broadcastKey ruleToken=$deliveredRuleToken " +
-                            "passThroughRegistered=${mutationRefreshPassThroughReceiver != null} " +
-                            "taggedRegistered=${mutationRefreshReceiver != null} " +
-                            "productionDetached=$mutationRefreshProductionReceiverDetached"
-                    )
-                }
-                }
-            }
-        }
-        taggedReceiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                synchronized(mutationReceiverTransitionLock) {
-                val deliveredToken = readExtra(intent, MUTATION_TOKEN_EXTRA)
-                val ownsDelivery = synchronized(lock) {
-                    mutationRefreshState == "ARMED" && mutationRefreshToken == deliveredToken
-                }
-                if (!ownsDelivery) return
-
-                var boundaryCapture: ProductionBoundaryCapture? = null
-                try {
-                    val deliveredOperation = readExtra(intent, MUTATION_OPERATION_EXTRA)
-                    val deliveredRuleToken = readExtra(intent, MUTATION_RULE_TOKEN_EXTRA)
-                    val correlation = synchronized(lock) {
-                        check(intent?.action == REFRESH_ACTION) {
-                            "owned mutation refresh action mismatch: ${intent?.action}"
-                        }
-                        check(mutationRefreshState == "ARMED" &&
-                            mutationRefreshToken == deliveredToken
-                        ) { "owned mutation refresh was no longer armed" }
-                        check(mutationRefreshOperation == deliveredOperation &&
-                            operation == deliveredOperation
-                        ) { "owned mutation refresh operation mismatch: $deliveredOperation" }
-                        check(mutationRefreshRuleToken == deliveredRuleToken &&
-                            ruleToken == deliveredRuleToken
-                        ) { "owned mutation refresh rule token mismatch: $deliveredRuleToken" }
-                        check(context?.packageName == service.packageName &&
-                            context?.applicationContext === service.applicationContext
-                        ) { "owned mutation refresh context/process mismatch" }
-                        mutationRefreshDeliveryCount += 1L
-                        mutationRefreshPid = Process.myPid()
-                        mutationRefreshState = "DELIVERED"
-                        MutationRefreshContext(ruleToken, refreshToken, operation).also {
-                            recordEventLocked(
-                                "mutation_refresh_framework_delivery",
-                                "operation=$operation ruleToken=$ruleToken " +
-                                    "refreshToken=$refreshToken pid=$mutationRefreshPid"
-                            )
-                        }
-                    }
-                    boundaryCapture = invokeProductionReceiverWithExactCapture(
-                        blocker,
-                        productionReceiver,
-                        context,
-                        intent,
-                        broadcastKey = readExtra(intent, MUTATION_BROADCAST_KEY_EXTRA),
-                        ruleToken = deliveredRuleToken,
-                        ownedCorrelation = correlation
-                    )
-                    awaitProductionBoundaryCapture(boundaryCapture!!)
-                    val reservation = boundaryCapture?.reservation
-                    synchronized(lock) {
-                        check((mutationRefreshState == "RESERVED" &&
-                            mutationRefreshPublicationCount == 0L) ||
-                            (mutationRefreshState == "PUBLISHED" &&
-                                mutationRefreshPublicationCount == 1L)
-                        ) { "owned mutation refresh publication state mismatch" }
-                        check(
-                            mutationRefreshToken == deliveredToken &&
-                            mutationRefreshOperation == deliveredOperation &&
-                            mutationRefreshRuleToken == deliveredRuleToken &&
-                            mutationRefreshDeliveryCount == 1L &&
-                            mutationRefreshReservationCount == 1L &&
-                            mutationRefreshSourceIdentity == reservation?.sourceOrderIdentity?.value &&
-                            mutationRefreshRuntimeRevision == reservation?.runtimeRevision?.value
-                        ) { "owned mutation refresh source/revision chain mismatch" }
-                    }
-                } catch (error: Throwable) {
-                    synchronized(lock) {
-                        mutationRefreshState = "FAILED"
-                    }
-                    recordFailure("mutation_refresh_owned_delivery", error)
-                } finally {
-                    discardBoundaryCapture(boundaryCapture)
-                    try {
-                        abortBroadcast()
-                    } catch (error: Throwable) {
-                        synchronized(lock) { mutationRefreshState = "FAILED" }
-                        recordFailure("mutation_refresh_abort", error)
-                    } finally {
-                        unregisterMutationReceiver(
-                            service,
-                            taggedReceiver,
-                            passThrough = false,
-                            "mutation_refresh_receiver_cleanup"
-                        )
-                        val keepPassThroughReceiver = synchronized(lock) {
-                            mutationRefreshState == "FAILED"
-                        }
-                        if (!keepPassThroughReceiver) {
-                            val passThroughUnregistered = unregisterMutationReceiver(
-                                service,
-                                passThroughReceiver,
-                                passThrough = true,
-                                "mutation_refresh_pass_through_cleanup"
-                            )
-                            if (passThroughUnregistered && debugMutationReceiversAreClean()) {
-                                restoreProductionRefreshReceiver(
-                                    service,
-                                    productionReceiver,
-                                    "mutation_refresh_production_receiver_restore"
-                                )
-                            }
-                        }
-                    }
-                }
-                }
-            }
-        }
-            val passThroughFilter = IntentFilter(REFRESH_ACTION).apply { priority = -1 }
-            ContextCompat.registerReceiver(
-                service,
-                passThroughReceiver,
-                passThroughFilter,
-                ContextCompat.RECEIVER_EXPORTED
-            )
-            synchronized(lock) { mutationRefreshPassThroughReceiver = passThroughReceiver }
-            try {
-                val filter = IntentFilter(REFRESH_ACTION).apply { priority = 1_000 }
-                ContextCompat.registerReceiver(
-                    service,
-                    taggedReceiver,
-                    filter,
-                    ContextCompat.RECEIVER_EXPORTED
-                )
-            } catch (error: Throwable) {
-                val passThroughUnregistered = unregisterMutationReceiver(
-                    service,
-                    passThroughReceiver,
-                    passThrough = true,
-                    "mutation_refresh_pass_through_cleanup"
-                )
-                if (passThroughUnregistered && debugMutationReceiversAreClean()) {
-                    restoreProductionRefreshReceiver(
-                        service,
-                        productionReceiver,
-                        "mutation_refresh_production_receiver_restore"
-                    )
-                }
-                throw error
-            }
-            synchronized(lock) {
-                mutationRefreshReceiver = taggedReceiver
-            }
-        }
-    }
-
-    private fun awaitMutationRefresh(argument: String?) {
-        val pieces = argument.orEmpty().split(':', limit = 2)
-        require(pieces.size == 2) { "await_mutation_refresh requires operation:refreshToken" }
-        val operation = pieces[0]
-        val refreshToken = requireUuid(pieces[1])
-        synchronized(lock) {
-            require(mutationRefreshOperation == operation && mutationRefreshToken == refreshToken) {
-                "mutation refresh does not match current operation/token"
-            }
-        }
-        val blocker = synchronized(lock) { blockerRef?.get() }
-            ?: error("no current AppRuleBlocker")
-        val deadline = SystemClock.elapsedRealtime() + 15_000L
-        while (SystemClock.elapsedRealtime() < deadline) {
-            val state = synchronized(lock) {
-                mutationRefreshState
-            }
-            if (state == "FAILED") {
-                return
-            }
-            val published = synchronized(lock) {
-                mutationRefreshState == "PUBLISHED" &&
-                    mutationRefreshDeliveryCount == 1L &&
-                    mutationRefreshReservationCount == 1L &&
-                    mutationRefreshPublicationCount == 1L
-            }
-            if (published) break
-            Thread.sleep(10L)
-        }
-        synchronized(lock) {
-            check(mutationRefreshState == "PUBLISHED") {
-                "tagged mutation refresh did not reach its exact production publication"
-            }
-        }
-        val completedWork = awaitRuleCleanupWork(blocker, 15_000L)
-        runOnMainThread("mutation_refresh_main_queue_ack") { Unit }
-        val quiescentWork = awaitRuleCleanupWork(blocker, 15_000L)
-        check(completedWork.getValue("callbacks") == quiescentWork.getValue("callbacks")) {
-            "mutation refresh lifecycle callback ownership changed after completion: " +
-                "$completedWork -> $quiescentWork"
-        }
-        synchronized(lock) {
-            check(mutationRefreshDeliveryCount == 1L &&
-                mutationRefreshReservationCount == 1L &&
-                mutationRefreshPublicationCount == 1L
-            ) { "tagged mutation refresh correlation was not one-to-one" }
-            mutationRefreshCompletionCount += 1L
-            mutationRefreshState = "COMPLETED"
-            recordEventLocked(
-                "mutation_refresh_callback_completed",
-                "operation=$operation ruleToken=$mutationRefreshRuleToken " +
-                    "refreshToken=$refreshToken sourceIdentity=$mutationRefreshSourceIdentity " +
-                    "runtimeRevision=$mutationRefreshRuntimeRevision " +
-                    "pendingLifecycleCallbacks=${quiescentWork.getValue("callbacks")}"
-            )
-        }
-    }
-
     private fun awaitCalculatorRuleCleanup(argument: String?) {
         val token = requireUuid(argument)
         val service = synchronized(lock) { serviceRef?.get() }
             ?: error("no current AppBlockerService")
         val blocker = synchronized(lock) { blockerRef?.get() }
             ?: error("no current AppRuleBlocker")
-        val completedWork = awaitRuleCleanupWork(blocker, 15_000L)
+        awaitRuleCleanupWork(blocker, 15_000L)
         val state = runBlocking(Dispatchers.IO) { inspectRuleState(service, token) }
         check(!state.effectivePresent && !state.pendingPresent && !state.editingPresent) {
             "temporary Calculator rule cleanup is not complete: $state"
         }
         runOnMainThread("temporary_rule_cleanup_main_queue_ack") { Unit }
-        val quiescentWork = awaitRuleCleanupWork(blocker, 15_000L)
-        check(completedWork.getValue("callbacks") == quiescentWork.getValue("callbacks")) {
-            "temporary rule lifecycle callback ownership changed after worker completion: " +
-                "$completedWork -> $quiescentWork"
-        }
+        awaitRuleCleanupWork(blocker, 15_000L)
         synchronized(lock) {
             updateTemporaryRuleStateLocked(state)
             ruleCleanupCompletionCount += 1L
             recordEventLocked(
                 "temporary_rule_cleanup_completed",
-                "token=$token count=$ruleCleanupCompletionCount " +
-                    "pendingLifecycleCallbacks=${quiescentWork.getValue("callbacks")}"
+                "token=$token count=$ruleCleanupCompletionCount"
             )
             recordEventLocked(
                 "temporary_rule_cleanup_scoped_quiescence",
-                "token=$token pendingLifecycleCallbacks=${quiescentWork.getValue("callbacks")}"
+                "token=$token"
             )
         }
     }
 
-    private fun awaitRuleCleanupWork(
-        blocker: AppRuleBlocker,
-        timeoutMs: Long
-    ): Map<String, Int> {
+    private fun awaitRuleCleanupWork(blocker: AppRuleBlocker, timeoutMs: Long) {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         var counts = appRuleWorkCounts(blocker)
         while (SystemClock.elapsedRealtime() < deadline) {
             counts = appRuleWorkCounts(blocker)
-            if (counts.filterKeys { it != "callbacks" }.values.all { it == 0 }) return counts
+            if (counts.values.all { it == 0 }) return
             Thread.sleep(10L)
         }
         error("AppRule removal refresh/worker work did not complete within ${timeoutMs}ms: $counts")
@@ -1404,16 +520,6 @@ internal object Ticket19ObserverRegistry {
         synchronized(lock) {
             runtimePublicationCount += 1L
             recordEventLocked("runtime_publication", "count=$runtimePublicationCount")
-            if (mutationRefreshState == "DELIVERED" || mutationRefreshState == "RESERVED") {
-                mutationRefreshObservedRevisions += revision.value
-                acknowledgeMutationPublicationLocked(revision.value)
-            }
-            if (mutationRefreshPassThroughReceiver != null ||
-                mutationPassThroughObservations.isNotEmpty()
-            ) {
-                mutationPassThroughObservedRevisions += revision.value
-                acknowledgePassThroughPublicationLocked(revision.value)
-            }
             if (failNextRuntimePublication) {
                 failNextRuntimePublication = false
                 injectedFailure = IllegalStateException(
@@ -1595,77 +701,6 @@ internal object Ticket19ObserverRegistry {
                 put("ruleMutationPreflightReady", ruleMutationPreflightReady)
                 put("ruleMutationPreflightReason", ruleMutationPreflightReason)
                 put("ruleCleanupCompletionCount", ruleCleanupCompletionCount)
-                put("mutationRefreshRuleToken", mutationRefreshRuleToken)
-                put("mutationRefreshToken", mutationRefreshToken)
-                put("mutationRefreshOperation", mutationRefreshOperation)
-                put("mutationRefreshState", mutationRefreshState)
-                put("mutationRefreshPid", mutationRefreshPid)
-                put("mutationRefreshDeliveryCount", mutationRefreshDeliveryCount)
-                put("mutationRefreshReservationCount", mutationRefreshReservationCount)
-                put("mutationRefreshPublicationCount", mutationRefreshPublicationCount)
-                put("mutationRefreshCompletionCount", mutationRefreshCompletionCount)
-                put(
-                    "mutationRefreshSourceIdentity",
-                    mutationRefreshSourceIdentity ?: JSONObject.NULL
-                )
-                put(
-                    "mutationRefreshRuntimeRevision",
-                    mutationRefreshRuntimeRevision ?: JSONObject.NULL
-                )
-                put(
-                    "mutationRefreshBoundaryRevisionBefore",
-                    mutationRefreshBoundaryRevisionBefore ?: JSONObject.NULL
-                )
-                put("mutationRefreshReceiverRegistered", mutationRefreshReceiver != null)
-                put(
-                    "mutationRefreshPassThroughReceiverRegistered",
-                    mutationRefreshPassThroughReceiver != null
-                )
-                put(
-                    "mutationRefreshProductionReceiverRegistered",
-                    !mutationRefreshProductionReceiverDetached
-                )
-                put(
-                    "mutationRefreshProductionReceiverDetached",
-                    mutationRefreshProductionReceiverDetached
-                )
-                put("mutationRefreshCleanupRetryCount", mutationRefreshCleanupRetryCount)
-                put(
-                    "mutationRefreshImmediatePublicationBeforeReadyArmed",
-                    forceImmediatePublicationBeforeReady
-                )
-                put("mutationRefreshUnregisterFailureInjectionAvailable", true)
-                put(
-                    "mutationRefreshUnregisterFailureInjectionArmed",
-                    failNextMutationReceiverUnregister
-                )
-                put(
-                    "mutationRefreshUncorrelatedDeliveryCount",
-                    mutationRefreshUncorrelatedDeliveryCount
-                )
-                put("mutationPassThroughObservations", JSONArray().apply {
-                    mutationPassThroughObservations.values.forEach { observation ->
-                        put(JSONObject().apply {
-                            put("key", observation.key)
-                            put("ruleToken", observation.ruleToken)
-                            put("reservationCount", observation.reservationCount)
-                            put("publicationCount", observation.publicationCount)
-                            put(
-                                "revisionBefore",
-                                observation.revisionBefore ?: JSONObject.NULL
-                            )
-                            val reservation = observation.reservation
-                            put(
-                                "sourceIdentity",
-                                reservation?.sourceOrderIdentity?.value ?: JSONObject.NULL
-                            )
-                            put(
-                                "runtimeRevision",
-                                reservation?.runtimeRevision?.value ?: JSONObject.NULL
-                            )
-                        })
-                    }
-                })
                 put("refreshContinuationCompletionCount", refreshContinuationCompletionCount)
                 put("workCounts", JSONObject(workCounts))
                 put("barrierState", runtimeBarrier?.state ?: "DISARMED")
@@ -1707,9 +742,7 @@ internal object Ticket19ObserverRegistry {
     }
 
     private fun appRuleWorkCounts(blocker: AppRuleBlocker): Map<String, Int> {
-        val counts = linkedMapOf(
-            "callbacks" to atomicIntField(blocker, "inFlightCallbacks")
-        )
+        val counts = linkedMapOf<String, Int>()
         val worker = readFieldOrNull(blocker, "decisionWorker")
         counts["workerQueued"] = worker?.let { atomicIntField(it, "queuedWorkCount") } ?: 0
         counts["workerInFlight"] = worker?.let { atomicIntField(it, "inFlightWorkCount") } ?: 0
@@ -1843,15 +876,6 @@ internal object Ticket19ObserverRegistry {
         externalOutcomeEvaluationDenied = false
         externalOutcomeDeniedPublished = false
         failNextRuntimePublication = false
-        failNextMutationReceiverUnregister = false
-        forceImmediatePublicationBeforeReady = false
-        mutationRefreshBoundaryRevisionBefore = null
-        mutationRefreshUncorrelatedDeliveryCount = 0L
-        mutationRefreshCleanupRetryCount = 0L
-        clearProductionBoundaryCapturesLocked(IllegalStateException("observation reset"))
-        mutationPassThroughObservations.clear()
-        mutationPassThroughByRevision.clear()
-        mutationPassThroughObservedRevisions.clear()
         failures.clear()
         if (clearEvents) events.clear()
     }

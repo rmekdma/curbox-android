@@ -1,8 +1,6 @@
 param(
-    [ValidateSet('Functional', 'Performance')][string]$Mode = 'Functional',
     [string]$DeviceId = '', [string]$TargetApkPath = '', [string]$ExpectedApkSha256 = '',
-    [string]$BuildToolsDirectory = '', [string]$PseudonymousDeviceId = '',
-    [string]$SourceCommit = '', [string]$HarnessCommit = '',
+    [string]$BuildToolsDirectory = '',
     [string]$InstrumentationApkPath = '', [string]$InstrumentationApkSha256 = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -32,21 +30,13 @@ function Assert-TargetApk([string]$ApkPath, [string]$ExpectedHash, [string]$Buil
 
 function Invoke-CurboxInstrumentation {
     param(
-        [string]$Mode, [string]$DeviceId, [string]$TargetApkPath, [string]$ExpectedApkSha256,
-        [string]$BuildToolsDirectory, [string]$PseudonymousDeviceId, [string]$SourceCommit,
-        [string]$HarnessCommit, [string]$InstrumentationApkPath, [string]$InstrumentationApkSha256
+        [string]$DeviceId, [string]$TargetApkPath, [string]$ExpectedApkSha256,
+        [string]$BuildToolsDirectory, [string]$InstrumentationApkPath, [string]$InstrumentationApkSha256
     )
-    if ($Mode -notin @('Functional', 'Performance')) { throw 'Invalid mode.' }
     foreach ($value in @($DeviceId, $TargetApkPath, $ExpectedApkSha256, $BuildToolsDirectory, $InstrumentationApkPath, $InstrumentationApkSha256)) {
         if ([string]::IsNullOrWhiteSpace($value)) { throw 'Device and target debug APK identity are required.' }
     }
     if ($DeviceId -notmatch '^[A-Za-z0-9._:-]+$' -or $ExpectedApkSha256 -notmatch '^[a-fA-F0-9]{64}$' -or $InstrumentationApkSha256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'Invalid device or APK identity.' }
-    if ($Mode -eq 'Performance') {
-        foreach ($value in @($PseudonymousDeviceId, $SourceCommit, $HarnessCommit, $InstrumentationApkSha256, $InstrumentationApkPath)) {
-            if ([string]::IsNullOrWhiteSpace($value)) { throw 'All measurement identity arguments are required.' }
-        }
-        if ($PseudonymousDeviceId -notmatch '^[A-Za-z0-9._:-]+$' -or $SourceCommit -notmatch '^[a-fA-F0-9]{7,64}$' -or $HarnessCommit -notmatch '^[a-fA-F0-9]{7,64}$' -or $InstrumentationApkSha256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'Invalid measurement identity.' }
-    }
     $previousSerial = $env:ANDROID_SERIAL
     try {
         $env:ANDROID_SERIAL = $DeviceId
@@ -62,15 +52,10 @@ function Invoke-CurboxInstrumentation {
         if ($installed -notmatch '^package:(/data/app/[A-Za-z0-9_./~=-]+/base\.apk)$') { throw 'Cannot identify installed instrumentation APK.' }
         $installedHash = Get-TestDeviceShellOutput -Command "sha256sum $($Matches[1])"
         if ($installedHash -notmatch '^([a-fA-F0-9]{64})\s' -or $Matches[1] -ne $InstrumentationApkSha256) { throw 'Installed instrumentation APK hash mismatch.' }
-        $runner = 'neth.iecal.curbox.debug.test/androidx.test.runner.AndroidJUnitRunner'
-        if ($Mode -eq 'Functional') {
-            $selector = '-e notAnnotation neth.iecal.curbox.blockers.PerformanceMeasurement'
-        } else {
-            $selector = "-e class neth.iecal.curbox.blockers.AppRuleBlockerFixedFixtureP95MeasurementTest#measureFixedSyntheticFixtureP95 -e t27RawDeviceSerial $DeviceId -e t27PseudonymousDeviceId $PseudonymousDeviceId -e t27SourceCommit $SourceCommit -e t27HarnessCommit $HarnessCommit -e t27TargetApkSha256 $ExpectedApkSha256 -e t27InstrumentationApkSha256 $InstrumentationApkSha256"
-        }
-        $output = Get-TestDeviceShellOutput -Command "am instrument -w -r $selector $runner"
+        $runner = 'neth.iecal.curbox.debug.test/neth.iecal.curbox.testing.CurboxTestRunner'
+        $output = Get-TestDeviceShellOutput -Command "am instrument -w -r $runner"
         Write-Output $output
         if ($output -notmatch '(?m)^OK \([1-9][0-9]* tests?\)' -or $output -match '(?m)^(FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED)') { throw 'Instrumentation did not report success.' }
     } finally { $env:ANDROID_SERIAL = $previousSerial }
 }
-if ($MyInvocation.InvocationName -ne '.') { $PSBoundParameters['Mode'] = $Mode; Invoke-CurboxInstrumentation @PSBoundParameters }
+if ($MyInvocation.InvocationName -ne '.') { Invoke-CurboxInstrumentation @PSBoundParameters }

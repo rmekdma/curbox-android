@@ -700,7 +700,7 @@ class SerializedDecisionWorkerTest {
                     )
                 )
             )
-            assertTrue("delayed old settings publication did not drain", outcomes.awaitIdle())
+            assertTrue("delayed old settings publication did not drain", outcomes.awaitIdle(worker))
 
             assertEquals(
                 SubmissionResult.ACCEPTED,
@@ -970,7 +970,7 @@ class SerializedDecisionWorkerTest {
             oldWorker.stop(
                 RecoveryOnlyStop(
                     requestedAtElapsedMs = 1_000L,
-                    reason = StopReason.RECONNECT,
+                    reason = StopReason.REPLACEMENT,
                     lifecycleGeneration = LifecycleGeneration(2L)
                 )
             )
@@ -984,7 +984,7 @@ class SerializedDecisionWorkerTest {
             currentWorker.stop(
                 RecoveryOnlyStop(
                     requestedAtElapsedMs = 2_000L,
-                    reason = StopReason.RECONNECT,
+                    reason = StopReason.REPLACEMENT,
                     lifecycleGeneration = LifecycleGeneration(3L)
                 )
             )
@@ -1122,8 +1122,11 @@ class SerializedDecisionWorkerTest {
             onNonFatalError = { errors += it }
         )
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
-            assertTrue(outcomes.awaitIdle())
+            assertEquals(
+                SubmissionResult.ACCEPTED,
+                worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            )
+            assertTrue(outcomes.awaitIdle(worker))
             assertTrue(outcomes.values.isEmpty())
             assertEquals(1, errors.size)
 
@@ -1390,8 +1393,11 @@ class SerializedDecisionWorkerTest {
         )
         workerReference.set(worker)
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
-            assertTrue(outcomes.awaitIdle())
+            assertEquals(
+                SubmissionResult.ACCEPTED,
+                worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            )
+            assertTrue(outcomes.awaitIdle(worker))
             assertTrue(outcomes.evaluations.isEmpty())
             assertTrue(outcomes.values.isEmpty())
 
@@ -1875,7 +1881,7 @@ class SerializedDecisionWorkerTest {
             )
             repository.releaseRead()
             assertTrue(repository.firstReadFinished.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-            assertTrue(outcomes.awaitIdle())
+            assertTrue(outcomes.awaitIdle(worker))
             assertTrue("stale request published: ${outcomes.values}", outcomes.values.isEmpty())
             assertTrue("stale request scheduled: ${outcomes.recheckPlans}", outcomes.recheckPlans.isEmpty())
 
@@ -1889,7 +1895,7 @@ class SerializedDecisionWorkerTest {
                 )
             )
             assertEquals(SubmissionResult.ACCEPTED, worker.submit(staleRevisionRequest))
-            assertTrue(outcomes.awaitIdle())
+            assertTrue(outcomes.awaitIdle(worker))
             assertTrue("stale revision published: ${outcomes.values}", outcomes.values.isEmpty())
             assertTrue("stale revision scheduled: ${outcomes.recheckPlans}", outcomes.recheckPlans.isEmpty())
 
@@ -1944,7 +1950,7 @@ class SerializedDecisionWorkerTest {
                     )
                 )
             )
-            assertTrue(outcomes.awaitIdle())
+            assertTrue(outcomes.awaitIdle(worker))
             assertEquals(
                 "stale runtime publication must not publish a second visible outcome",
                 1,
@@ -2634,10 +2640,13 @@ class SerializedDecisionWorkerTest {
         fun awaitTotalCount(expected: Int): Boolean =
             awaitCondition { values.size >= expected }
 
-        fun awaitIdle(): Boolean {
-            Thread.sleep(50L)
-            return true
-        }
+        /**
+         * Waits until [worker] has no queued or in-flight work. Callers must have submitted
+         * already: submit counts the work before returning, so an accepted request cannot be
+         * missed by this check.
+         */
+        fun awaitIdle(worker: SerializedDecisionWorker): Boolean =
+            awaitCondition { !worker.drainSnapshot().hasWork }
     }
 
     private open class RecordingRepository : CurrentUseDaySessionRepository {

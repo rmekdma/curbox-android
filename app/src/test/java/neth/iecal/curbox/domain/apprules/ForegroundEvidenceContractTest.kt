@@ -10,33 +10,26 @@ import java.util.concurrent.TimeUnit
 
 class ForegroundEvidenceContractTest {
     @Test
-    fun runtimePublicationReservationKeepsPairsTogetherAcrossConcurrentObservations() {
+    fun concurrentObservationsGetDistinctConsecutiveSourceOrderIdentities() {
         val sequencer = AtomicConnectionScopedSourceOrderSequencer()
         val observationBarrier = CyclicBarrier(2)
         val executor = Executors.newFixedThreadPool(2)
         try {
             val first = executor.submit(Callable {
                 observationBarrier.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                sequencer.reserveRuntimePublication()
+                sequencer.nextSourceOrderIdentity()
             })
             val second = executor.submit(Callable {
                 observationBarrier.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                sequencer.reserveRuntimePublication()
+                sequencer.nextSourceOrderIdentity()
             })
 
-            val reservations = listOf(
+            val identities = listOf(
                 first.get(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS),
                 second.get(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            ).sortedBy { it.sourceOrderIdentity.value }
+            ).sortedBy { it.value }
 
-            assertEquals(
-                listOf(SourceOrderIdentity(1L), SourceOrderIdentity(2L)),
-                reservations.map { it.sourceOrderIdentity }
-            )
-            assertEquals(
-                listOf(RuntimeRevision(1L), RuntimeRevision(2L)),
-                reservations.map { it.runtimeRevision }
-            )
+            assertEquals(listOf(SourceOrderIdentity(1L), SourceOrderIdentity(2L)), identities)
         } finally {
             executor.shutdownNow()
         }
@@ -453,6 +446,63 @@ class ForegroundEvidenceContractTest {
                     readState = ForegroundReadState.EMPTY
                 )
             ),
+            ForegroundEvidencePolicySnapshot()
+        )
+
+        assertEquals(
+            listOf(
+                ForegroundEvidenceOutcome.Unknown(
+                    candidatePackage = targetPackage,
+                    evidenceBasis = EvidenceBasis.NO_RELIABLE_EVIDENCE,
+                    sessionEffect = SessionEvidenceEffect.PRESERVE,
+                    decisionPermission = DecisionPermission.EVALUATE_FAIL_CLOSED,
+                    evidenceValidity = EvidenceValidity.NotRenewed,
+                    followUp = FollowUpKind.RETRY_FOR_RELIABLE_EVIDENCE
+                )
+            ),
+            result.outcomes
+        )
+    }
+
+    @Test
+    fun syntheticRecheckDoesNotExtendTheLastRealEventValidity() {
+        val targetPackage = "com.example.reader"
+        val module = ForegroundEvidenceModule()
+
+        fun emptyFacts(
+            signal: SignalFact,
+            capturedAtElapsedMs: Long
+        ) = ForegroundFacts(
+            capturedAtWallMs = capturedAtElapsedMs,
+            capturedAtElapsedMs = capturedAtElapsedMs,
+            signal = signal,
+            activeRoot = ActiveRootFact(readState = ForegroundReadState.EMPTY),
+            applicationWindows = ApplicationWindowsFact(readState = ForegroundReadState.EMPTY)
+        )
+
+        module.classify(
+            emptyFacts(
+                SignalFact(
+                    kind = ObservationKind.REAL_EVENT,
+                    eventPackage = targetPackage,
+                    eventWallMs = 1_000L,
+                    eventElapsedMs = 1_000L
+                ),
+                capturedAtElapsedMs = 1_000L
+            ),
+            ForegroundEvidencePolicySnapshot()
+        )
+        // Within 5s of the event: the pairing guard so the final assertion cannot pass vacuously.
+        val withinWindow = module.classify(
+            emptyFacts(SignalFact(kind = ObservationKind.SYNTHETIC_RECHECK), 4_000L),
+            ForegroundEvidencePolicySnapshot()
+        ).outcomes.single() as ForegroundEvidenceOutcome.Visible
+        assertEquals(EvidenceBasis.RECENT_REAL_EVENT, withinWindow.evidenceBasis)
+        assertEquals(DecisionPermission.EVALUATE, withinWindow.decisionPermission)
+
+        // 6s after the event but only 3s after the previous recheck.
+        val result = module.classify(
+            emptyFacts(SignalFact(kind = ObservationKind.SYNTHETIC_RECHECK), 7_000L),
             ForegroundEvidencePolicySnapshot()
         )
 

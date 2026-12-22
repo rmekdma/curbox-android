@@ -1,0 +1,3 @@
+# TLC full output: timestamps, seeds and pids make it differ on every run. results/*.tsv is the tracked table.
+results/*.txt
+retired/**/*.txt

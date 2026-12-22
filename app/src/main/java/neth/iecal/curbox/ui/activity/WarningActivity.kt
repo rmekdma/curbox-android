@@ -27,7 +27,6 @@ import com.journeyapps.barcodescanner.ScanOptions
 import neth.iecal.curbox.Constants
 import neth.iecal.curbox.nfc.NfcUnlockUtils
 import neth.iecal.curbox.R
-import neth.iecal.curbox.blockers.AppBlocker
 import neth.iecal.curbox.blockers.KeywordBlocker
 import neth.iecal.curbox.blockers.ReelBlocker
 import neth.iecal.curbox.data.db.AppDatabase
@@ -406,19 +405,6 @@ class WarningActivity : AppCompatActivity() {
             if (mode == Constants.WARNING_SCREEN_MODE_APP_BLOCKER) {
                 intent.getStringExtra("result_id")
                     ?.let { it1 ->
-                        val hasUnlockChallenge = warningScreenConfig.isQrUnlockRequirementEnabled ||
-                            warningScreenConfig.isNfcUnlockRequirementEnabled
-                        val finalTime = when {
-                            warningScreenConfig.isOnOpenConfig -> 1440
-                            hasUnlockChallenge && scannedValidDuration != -1L -> (scannedValidDuration / 60000).toInt()
-                            hasUnlockChallenge -> binding.minsPicker.getValue()
-                            else -> binding.minsPicker.getValue()
-                        }
-                        sendRefreshRequest(
-                            it1,
-                            AppBlocker.INTENT_ACTION_REFRESH_APP_BLOCKER_COOLDOWN,
-                            finalTime
-                        )
                         val launchPackage = intent.getStringExtra("launch_package") ?: it1
                         val intent = packageManager.getLaunchIntentForPackage(launchPackage)
                         if (intent != null) {

@@ -14,11 +14,12 @@ import android.provider.Settings
 import android.util.LruCache
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.FeatureFailures
+import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.containFeatureStep
+import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.ReelStatsDao
@@ -42,7 +43,7 @@ class ReelsCountTracker {
     private lateinit var reelStatsDao: ReelStatsDao
     private lateinit var crashLogger: CrashLogger
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = featureScope(Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var isOnDisplayCounter = true
@@ -73,7 +74,7 @@ class ReelsCountTracker {
         this.reelStatsDao = db.reelStatsDao()
 
         scope.launch {
-            service.dataStoreManager.settings.collectLatest { settings ->
+            collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 isOnDisplayCounter = settings.isReelCounterOn
                 overlayConfig = settings.reelCounterOverlayConfig
             }
@@ -197,12 +198,14 @@ class ReelsCountTracker {
 
     private val refreshReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                INTENT_ACTION_REFRESH_REEL_COUNTER -> setup(
-                    service,
-                    overlayManager,
-                    reelCountedCallback
-                )
+            containFeatureStep {
+                when (intent?.action) {
+                    INTENT_ACTION_REFRESH_REEL_COUNTER -> setup(
+                        service,
+                        overlayManager,
+                        reelCountedCallback
+                    )
+                }
             }
         }
     }
@@ -236,7 +239,8 @@ class ReelsCountTracker {
             try {
                 block()
             } catch (error: Exception) {
-                crashLogger.logNonFatalError(error)
+                // onDestroy can post this before setup ran, when crashLogger does not exist yet.
+                FeatureFailures.report(error)
             }
         }
     }

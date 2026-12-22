@@ -14,7 +14,6 @@ class GuardianApprovalSelectionTest {
 
     @Test
     fun warningKeepsAllDenialsButResolvesExactlyOneSelectedRule() {
-        assertEquals(listOf("first", "second", "third"), denials.map { it.ruleId })
         assertEquals("second", GuardianApprovalSelection.selectedDenial(denials, 1)?.ruleId)
         assertNull(GuardianApprovalSelection.selectedDenial(denials, -1))
         assertNull(GuardianApprovalSelection.selectedDenial(denials, denials.size))

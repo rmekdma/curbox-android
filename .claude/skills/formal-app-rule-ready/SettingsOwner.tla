@@ -1,0 +1,273 @@
+---- MODULE SettingsOwner ----
+\* What this model is: one AppRuleBlocker connection (one instance, single-use setup) and the
+\* main looper that owns its enforcement state. Settings VALUES reach the owner only from the
+\* settings collector. The FIRST value the collector delivers makes the connection ready
+\* (applyFirstSettings, ARB:756-795); there is no separate initial read (removed by SC2,
+\* 5cfa52a5). Not modelled: AppRuleSettingsInput.prepare (compaction of app rule overrides).
+\* It runs once BEFORE the collector starts (collectSettingsWithRetry), and a failure there only
+\* logs. So when prepare succeeds the first collector value already sees the compacted store;
+\* compaction itself is not a step here and the store simply starts at version 1.
+\* The model describes the code since 508928c1..5a68144b, checked at 7dbac63e (C1a 2b, 2c, 2d, 04d, c1b-a to c1b-f, A2, ticket 10, SC3 and SC4 are in), one
+\* connection only. ARB = AppRuleBlocker.kt at 7dbac63e. c1b-c..e removed runtimeLock, decisionWorkerLock,
+\* wakeSchedulerLock, the coordinator lock and the external effect permits; that changed no step here,
+\* because each main step (Observe/CollPost, RunTask, GateDecide, Timeout task, ...) is one posted owner task and
+\* the IO steps (GateRead, the Timeout delay) only read or wait and then post. checkOwner is debug only.
+\* This is the only SettingsOwner.tla in git. An older, untracked draft of the same name in the
+\* author's scratch notes (cited by ADR 4) is a different model.
+\*
+\* Messages to the owner (main looper, one task = one atomic step, FIFO):
+\*   coll v  : settings value from the collector (ARB:697-734). Owner applies it, revision+1
+\*             (applyAndSubmitRuntimePublication ARB:1085, latestRuntimeRevision+1, ARB:1092).
+\*   trig    : value-less "re-evaluate with the applied settings" (refresh broadcast ARB:1880-1909,
+\*             guardian refresh ARB:2733-2771 (launchGuardianRuntimeRefresh 2733-2746, trigger post 2748-2771), both -> publishTriggerPublication ARB:1134, which
+\*             republishes appliedSettings ARB:1137). Owner revision+1, applied unchanged.
+\*   (DropGuard "guardPostsValue" only) gval v : guardian reads the store on IO and posts the value.
+\*             That is the guardian refresh before 89bb423f (removed code, kept as a vacuity variant).
+\* No off-main reservation and no `<=` rejection of settings: revision is a counter the owner bumps.
+\*
+\* Guardian check (GuardianApprovalCoordinator): CHECKING -> ALLOWED (offered) / TIMED_OUT / FAILED.
+\* Every owner task while the check is CHECKING or ALLOWED produces an outcome whose settings are
+\* the owner's applied settings. Freshness gate (classifyGuardianOutcome ARB:3358-3372):
+\* before ALLOWED the outcome launcher reads the store on IO (GateRead, ARB:2941) and the handler
+\* compares it with the outcome's settings (GateDecide). Since C1a-2c (f4af5eea) the compare, the
+\* gates after it and the offer are ONE main task (ARB:2942 post, handler 3037-3102, offer 3104-3211),
+\* so GateDecide is one atomic step. Before 2c they ran on IO in several runtimeLock blocks. Since c1b-d1/e there is no lock or permit: the gate (ARB:3133) and the re-check before the offer (3159, offer 3168) are plain calls in that one task. Mismatch: no publish of the read value, no failure; the check keeps
+\* waiting for the collector's value, which re-evaluates. Timeout may end the wait at any time.
+\* Gate order in the code: CHECK_NOT_CURRENT, WORKER_REPLACED, SUPERSEDED, SETTINGS_DIFFER, MATCH.
+\* SUPERSEDED (outcome.acceptedRuntimeRevision != latestRuntimeRevision, ARB:3369) ends the outcome
+\* with no trigger and no failure (9b820411); the newer publication already queued a new outcome.
+\* GateDecide models it with o.rev # rev. WORKER_REPLACED is not modeled (one worker only).
+\* GateRead and GateDecide are separate steps (a read and a send are separate steps, rule 2), so
+\* the store can change between them. AllowedFresh is therefore stated at the gate read.
+\* AllowedFreshAtSend (store equals outcome settings at the send instant) is the stronger
+\* statement; it is expected violated, which documents the unavoidable read-then-send window.
+\*
+\* ASSUMPTION (collector; inferred from androidx DataStore source, holds while a collector is active): the collector may skip
+\* intermediate store versions but never delivers an older version after a newer one, and always
+\* eventually delivers the latest store version. The first is the Observe guard (seen < v); the
+\* second is the definition of Quiescent (seen = store), so no fairness is needed (rule 6).
+\* Step size: Observe and CollPost are separate (the handler suspends between), so the posted
+\* value may be lagging relative to the store.
+\* Readiness: the first "coll" task the owner runs sets ready. The owner then applies every later
+\* collector value (applyFirstSettings returns false once ready, ARB:761-764, so the same post
+\* runs applyAndSubmitRuntimePublication). The retired variant with the initial read is in
+\* retired/SettingsOwnerInitRead/ (line numbers there are 87850621).
+EXTENDS Naturals, Sequences, FiniteSets
+
+CONSTANTS MaxVer,     \* settings versions 1..MaxVer, init store = 1
+          Bs,         \* ids of refresh broadcasts (value-less triggers)
+          Gs,         \* ids of guardian refreshes (value-less triggers)
+          DropGuard   \* "none"
+                      \* "noGate"          drop the freshness gate
+                      \* "gateFail"        mismatch fails the check instead of waiting
+                      \* "guardPostsValue" guardian posts its IO-read value
+                      \* "collReorder"     collector may deliver an older version after a newer one
+                      \* "noEvalOnApply"   applying a collector value does not re-evaluate
+                      \* "noRevGate"       drop the SUPERSEDED check (outcome of an older revision)
+
+VARIABLES store, seen, coll, g, b, queue, rev, applied, ready, gPhase, outs,
+          maxCons, regress, failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad,
+          mismatched, allowedSent, allowedAfterMismatch, trigRan
+
+vars == <<store, seen, coll, g, b, queue, rev, applied, ready, gPhase, outs,
+          maxCons, regress, failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad,
+          mismatched, allowedSent, allowedAfterMismatch, trigRan>>
+
+Init ==
+    /\ store = 1 /\ seen = 0
+    /\ coll = [st |-> "idle", v |-> 0]
+    /\ g = [i \in Gs |-> [st |-> "none", v |-> 0]]
+    /\ b = [j \in Bs |-> "none"]
+    /\ queue = <<>> /\ rev = 0 /\ applied = 0 /\ ready = FALSE
+    /\ gPhase = "none" /\ outs = {}
+    /\ maxCons = 0 /\ regress = FALSE /\ failedByRuntime = FALSE /\ allowedThenFailed = FALSE
+    /\ freshGateBad = FALSE /\ freshSendBad = FALSE /\ mismatched = FALSE
+    /\ freshRevBad = FALSE
+    /\ allowedSent = FALSE /\ allowedAfterMismatch = FALSE /\ trigRan = FALSE
+
+\* Environment: DataStore written by another process or the UI.
+StoreWrite ==
+    /\ store < MaxVer /\ store' = store + 1
+    /\ UNCHANGED <<seen, coll, g, b, queue, rev, applied, ready, gPhase, outs, maxCons, regress,
+                   failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
+                   allowedSent, allowedAfterMismatch, trigRan>>
+
+\* ---- collector (ARB:697-734), strictly sequential ----
+Observe(v) ==
+    /\ coll.st = "idle" /\ v <= store
+    /\ IF DropGuard = "collReorder" THEN v # seen ELSE seen < v
+    /\ seen' = v /\ coll' = [st |-> "got", v |-> v]
+    /\ UNCHANGED <<store, g, b, queue, rev, applied, ready, gPhase, outs, maxCons, regress,
+                   failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
+                   allowedSent, allowedAfterMismatch, trigRan>>
+
+\* postToOwner with the emitted value (not a fresh read).
+CollPost ==
+    /\ coll.st = "got"
+    /\ queue' = Append(queue, [kind |-> "coll", v |-> coll.v])
+    /\ coll' = [st |-> "idle", v |-> 0]
+    /\ UNCHANGED <<store, seen, g, b, rev, applied, ready, gPhase, outs, maxCons, regress,
+                   failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
+                   allowedSent, allowedAfterMismatch, trigRan>>
+
+\* ---- refresh broadcast (ARB:1880-1909): posts a value-less trigger when ready ----
+BPost(j) ==
+    /\ ready /\ b[j] = "none"
+    /\ b' = [b EXCEPT ![j] = "done"]
+    /\ queue' = Append(queue, [kind |-> "trig", v |-> 0])
+    /\ UNCHANGED <<store, seen, coll, g, rev, applied, ready, gPhase, outs, maxCons, regress,
+                   failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
+                   allowedSent, allowedAfterMismatch, trigRan>>
+
+\* ---- guardian check lifecycle ----
+GStart ==
+    /\ ready /\ gPhase = "none" /\ gPhase' = "checking"
+    /\ UNCHANGED <<store, seen, coll, g, b, queue, rev, applied, ready, outs, maxCons, regress,
+                   failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
+                   allowedSent, allowedAfterMismatch, trigRan>>
+
+\* Timeout bounds the wait: it may end a CHECKING or OFFERED check at any time.
+\* Code: the delay runs on IO (ARB:2577-2588) and then posts timeOutGuardianConfirmationIfCurrent
+\* (ARB:3281) to main as one task (C1a-2b, 43fe9f69): the phase change and the result broadcast are
+\* atomic, and the task re-checks that the check is still current, so the model's 'any time' covers the
+\* IO-to-main gap. OFFERED is included because the coordinator times it out too
+\* (GuardianApprovalCoordinator.kt:215-218). Until d24e307e the model had CHECKING only, which
+\* could have hidden a violation, since a model must allow every behaviour of the code.
+Timeout ==
+    /\ gPhase \in {"checking", "offered"} /\ gPhase' = "timedOut"
+    /\ UNCHANGED <<store, seen, coll, g, b, queue, rev, applied, ready, outs, maxCons, regress,
+                   failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
+                   allowedSent, allowedAfterMismatch, trigRan>>
+
+\* Every code caller goes through launchGuardianRuntimeRefresh (ARB:2733): check start, reopen after
+\* a rejected offer, WORKER_REPLACED, evaluation-window expiry (call sites in SKILL.md). Some of them now
+\* run inside the main outcome task (C1a-2c). The model allows a launch at any time while checking.
+GLaunch(i) ==
+    /\ g[i].st = "none" /\ ready /\ gPhase \in {"checking", "offered"}
+    /\ g' = [g EXCEPT ![i].st = "launched"]
+    /\ UNCHANGED <<store, seen, coll, b, queue, rev, applied, ready, gPhase, outs, maxCons, regress,
+                   failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
+                   allowedSent, allowedAfterMismatch, trigRan>>
+
+\* Only the vacuity variant reads the store on IO (the guardian refresh before 89bb423f).
+GRead(i) ==
+    /\ DropGuard = "guardPostsValue" /\ g[i].st = "launched"
+    /\ g' = [g EXCEPT ![i] = [st |-> "read", v |-> store]]
+    /\ UNCHANGED <<store, seen, coll, b, queue, rev, applied, ready, gPhase, outs, maxCons, regress,
+                   failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
+                   allowedSent, allowedAfterMismatch, trigRan>>
+
+GPost(i) ==
+    /\ IF DropGuard = "guardPostsValue" THEN g[i].st = "read" ELSE g[i].st = "launched"
+    /\ queue' = Append(queue, IF DropGuard = "guardPostsValue"
+                              THEN [kind |-> "gval", v |-> g[i].v] ELSE [kind |-> "trig", v |-> 0])
+    /\ g' = [g EXCEPT ![i].st = "done"]
+    /\ UNCHANGED <<store, seen, coll, b, rev, applied, ready, gPhase, outs, maxCons, regress,
+                   failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
+                   allowedSent, allowedAfterMismatch, trigRan>>
+
+\* ---- freshness gate (GateRead ARB:2941 on IO; GateDecide = main task ARB:2942-3211, classify 3056, gate 3133, re-gate 3159, offer 3168) ----
+GateRead(o) ==
+    /\ o \in outs /\ o.st = "new"
+    /\ outs' = (outs \ {o}) \cup {[o EXCEPT !.st = "read", !.gv = store]}
+    /\ UNCHANGED <<store, seen, coll, g, b, queue, rev, applied, ready, gPhase, maxCons, regress,
+                   failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
+                   allowedSent, allowedAfterMismatch, trigRan>>
+
+GateDecide(o) ==
+    /\ o \in outs /\ o.st = "read"
+    /\ outs' = outs \ {o}
+    /\ LET live == gPhase \in {"checking", "offered"}
+           \* GuardianOutcomeGate.SUPERSEDED: same worker, older runtime revision. The outcome ends
+           \* without a trigger and without a failure; the newer publication queued a new one.
+           sup == DropGuard # "noRevGate" /\ o.rev # rev
+           act == live /\ ~sup
+           ok == DropGuard = "noGate" \/ o.s = o.gv
+       IN /\ gPhase' = IF ~act THEN gPhase
+                       ELSE IF ok THEN "offered"
+                       ELSE IF DropGuard = "gateFail" THEN "finished" ELSE gPhase
+          /\ freshGateBad' = (freshGateBad \/ (act /\ ok /\ o.s # o.gv))
+          /\ freshSendBad' = (freshSendBad \/ (act /\ ok /\ o.s # store))
+          /\ freshRevBad' = (freshRevBad \/ (act /\ ok /\ o.rev # rev))
+          /\ mismatched' = (mismatched \/ (act /\ ~ok))
+          /\ allowedSent' = (allowedSent \/ (act /\ ok))
+          /\ allowedAfterMismatch' = (allowedAfterMismatch \/ (act /\ ok /\ mismatched))
+          /\ failedByRuntime' = (failedByRuntime \/ (act /\ ~ok /\ DropGuard = "gateFail"))
+          /\ allowedThenFailed' = (allowedThenFailed \/
+                                   (act /\ ~ok /\ DropGuard = "gateFail" /\ gPhase = "offered"))
+    /\ UNCHANGED <<store, seen, coll, g, b, queue, rev, applied, ready, maxCons, regress, trigRan>>
+
+\* ---- owner (main looper) runs one task atomically ----
+\* Since 04b37c8e (FO3) applyAndSubmitRuntimePublication also posts a visible application check
+\* (ARB:1110). It is a later main task, and its worker request carries no publication: it changes
+\* neither rev nor applied and starts no guardian evaluation, so it has no step here.
+RunTask ==
+    /\ queue # <<>>
+    /\ LET t == Head(queue)
+           val == t.kind \in {"coll", "gval"}
+           newApplied == IF val THEN t.v ELSE applied
+           evalNow == gPhase \in {"checking", "offered"}
+                      /\ ~(t.kind = "coll" /\ DropGuard = "noEvalOnApply")
+       IN /\ queue' = Tail(queue)
+          /\ applied' = newApplied
+          /\ rev' = rev + 1
+          /\ ready' = (ready \/ val)
+          /\ regress' = (regress \/ (val /\ t.v < applied))
+          /\ maxCons' = IF t.kind = "coll" /\ t.v > maxCons THEN t.v ELSE maxCons
+          /\ trigRan' = (trigRan \/ t.kind = "trig")
+          /\ outs' = IF evalNow
+                     THEN outs \cup {[s |-> newApplied, rev |-> rev + 1, st |-> "new", gv |-> 0]}
+                     ELSE outs
+    /\ UNCHANGED <<store, seen, coll, g, b, gPhase, failedByRuntime, allowedThenFailed,
+                   freshGateBad, freshSendBad, freshRevBad, mismatched, allowedSent, allowedAfterMismatch>>
+
+Next ==
+    \/ StoreWrite
+    \/ \E v \in 1..MaxVer : Observe(v)
+    \/ CollPost
+    \/ \E j \in Bs : BPost(j)
+    \/ GStart \/ Timeout
+    \/ \E i \in Gs : GLaunch(i) \/ GRead(i) \/ GPost(i)
+    \/ \E o \in outs : GateRead(o) \/ GateDecide(o)
+    \/ RunTask
+
+\* ---- Properties ----
+TypeOK == /\ store \in 1..MaxVer /\ applied \in 0..MaxVer
+          /\ gPhase \in {"none", "checking", "offered", "finished", "timedOut"}
+
+Quiescent ==
+    /\ ready /\ queue = <<>> /\ coll.st = "idle" /\ seen = store
+    /\ \A j \in Bs : b[j] \in {"none", "done"}
+    /\ \A i \in Gs : g[i].st \in {"none", "done"}
+
+\* Strict: the applied value never drops below a value the owner took from the collector.
+NoLostUpdate == applied >= maxCons
+\* Strict: the owner never applies an older value than the one it has applied.
+NoRegress == ~regress
+\* Observable: Quiescent (collector caught up, nothing in flight) means applied = store.
+SettingsConverge == Quiescent => applied = store
+\* Observable: a check never ends FAILED because of settings or revision handling.
+NoRuntimeRefusalFail == ~failedByRuntime
+NoAllowedThenFailed == ~allowedThenFailed
+\* Observable: every ALLOWED was sent for an outcome whose settings equal the store value read by
+\* the gate (ARB:2941 read, SETTINGS_DIFFER at ARB:3371).
+AllowedFresh == ~freshGateBad
+\* Stronger, expected violated: equals the store at the send instant (read-then-send window).
+AllowedFreshAtSend == ~freshSendBad
+\* Observable: every ALLOWED was sent for an outcome of the latest runtime revision.
+AllowedCurrentRevision == ~freshRevBad
+\* Observable: after all refreshes are done and nothing is in flight, a CHECKING check has
+\* either been offered ALLOWED or the wait is only bounded by the timeout (never a stuck gate).
+\* Stated as: no state is quiescent, with a processed trigger and no pending gate, while CHECKING.
+NoStuckCheck ==
+    ~(gPhase = "checking" /\ Quiescent /\ outs = {} /\ trigRan
+      /\ \E i \in Gs : g[i].st = "done")
+
+\* Reachability witnesses (expected violated).
+WitnessAllowed == ~allowedSent
+WitnessMismatch == ~mismatched
+WitnessAllowedAfterMismatch == ~allowedAfterMismatch
+WitnessTimeout == gPhase # "timedOut"
+WitnessTimeoutAfterMismatch == ~(gPhase = "timedOut" /\ mismatched)
+WitnessConverged == ~(Quiescent /\ applied = store /\ store = MaxVer)
+====

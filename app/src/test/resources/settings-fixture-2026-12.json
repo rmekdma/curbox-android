@@ -1,0 +1,385 @@
+{
+  "blockedAppGroups": [
+    {
+      "id": "blocked-fx-1",
+      "name": "Fixture blocked",
+      "selectedPackages": [
+        "com.fixture.blocked"
+      ],
+      "isActive": true,
+      "temporarilyDisabledUntilMs": 1800006000111
+    }
+  ],
+  "manualFocusGroups": [
+    {
+      "groupId": "manual-fx-1",
+      "groupName": "Fixture deep work",
+      "packages": [
+        "com.fixture.chat"
+      ],
+      "keywords": [
+        "fixture.example"
+      ],
+      "blockMode": "BLOCK_ALL_EXCEPT_SELECTED",
+      "exitable": false,
+      "autoTurnOnDnd": true
+    }
+  ],
+  "autoDndGroups": [
+    {
+      "groupId": "dnd-fx-1",
+      "groupName": "Fixture quiet hours",
+      "autoTurnOnDnd": false,
+      "timeConfig": {
+        "isEveryday": false,
+        "everydayIntervals": [],
+        "dailyIntervals": {
+          "3": [
+            {
+              "startHour": 22,
+              "startMinute": 13,
+              "endHour": 23,
+              "endMinute": 41
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "activeManualFocusGroupId": {
+    "first": "focus-fx-1",
+    "second": 1800000000123
+  },
+  "reelBlockerConfig": {
+    "warningScreenConfig": {
+      "message": "You can setup a custom message to appear here!",
+      "timeInterval": 120000,
+      "isDynamicIntervalSettingAllowed": false,
+      "isProceedDisabled": false,
+      "isWarningDialogHidden": false,
+      "proceedDelayInSecs": 15,
+      "vibrateAndIncBrightness": false,
+      "proceedLimitEnabled": false,
+      "allowedProceeds": 3,
+      "proceedsTimeWindowMn": 60,
+      "isQrUnlockRequirementEnabled": false,
+      "qrKeys": {},
+      "isNfcUnlockRequirementEnabled": false,
+      "nfcKeys": {},
+      "isTypingRequirementEnabled": false,
+      "typingSentence": "",
+      "isIntentRequirementEnabled": false,
+      "minIntentLength": 1,
+      "isAdaptiveMathRequirementEnabled": false,
+      "adaptiveMathQuestionCount": 3,
+      "adaptiveMathStartingLevel": 3,
+      "isFocusGoalRequirementEnabled": false,
+      "focusGoalGroupId": "",
+      "focusGoalRequiredMinutes": 60,
+      "isOnOpenConfig": false
+    },
+    "config": {
+      "schedule": {
+        "isEveryday": true,
+        "everydayIntervals": [],
+        "dailyIntervals": {}
+      },
+      "usage": {
+        "isDailyUniform": true,
+        "uniformLimit": 17,
+        "dailyLimits": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "reelCount": {
+        "isDailyUniform": true,
+        "uniformLimit": 0,
+        "dailyLimits": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "blockingType": "USAGE",
+    "settings": "",
+    "isActive": true,
+    "temporarilyDisabledUntilMs": 1800000555000,
+    "excludedPackages": [
+      "com.fixture.keepreels"
+    ]
+  },
+  "keywordBlockerConfig": {
+    "isActive": true,
+    "keywordGroups": [
+      {
+        "id": "kw-fx-1",
+        "name": "Fixture words",
+        "selectedKeywords": [
+          "zebrafish",
+          "quokka"
+        ],
+        "isActive": true,
+        "temporarilyDisabledUntilMs": 0,
+        "warningScreenConfig": {
+          "message": "You can setup a custom message to appear here!",
+          "timeInterval": 120000,
+          "isDynamicIntervalSettingAllowed": false,
+          "isProceedDisabled": false,
+          "isWarningDialogHidden": false,
+          "proceedDelayInSecs": 15,
+          "vibrateAndIncBrightness": false,
+          "proceedLimitEnabled": false,
+          "allowedProceeds": 3,
+          "proceedsTimeWindowMn": 60,
+          "isQrUnlockRequirementEnabled": false,
+          "qrKeys": {},
+          "isNfcUnlockRequirementEnabled": false,
+          "nfcKeys": {},
+          "isTypingRequirementEnabled": false,
+          "typingSentence": "",
+          "isIntentRequirementEnabled": false,
+          "minIntentLength": 1,
+          "isAdaptiveMathRequirementEnabled": false,
+          "adaptiveMathQuestionCount": 3,
+          "adaptiveMathStartingLevel": 3,
+          "isFocusGoalRequirementEnabled": false,
+          "focusGoalGroupId": "",
+          "focusGoalRequiredMinutes": 60,
+          "isOnOpenConfig": false
+        },
+        "blockingType": "Usage",
+        "setting": ""
+      }
+    ],
+    "blockAllExceptSupported": true
+  },
+  "isReelCounterOn": false,
+  "grayscaleGroups": [
+    {
+      "groupId": "gray-fx-1",
+      "groupName": "Fixture gray",
+      "packages": [
+        "com.fixture.video"
+      ],
+      "timeConfig": {
+        "isEveryday": true,
+        "everydayIntervals": [
+          {
+            "startHour": 6,
+            "startMinute": 7,
+            "endHour": 8,
+            "endMinute": 9
+          }
+        ],
+        "dailyIntervals": {}
+      },
+      "isActive": false
+    }
+  ],
+  "usageTrackerIgnoredApps": [
+    "com.fixture.ignored"
+  ],
+  "isAppUsageTrackingEnabled": false,
+  "isWebsiteUsageTrackingEnabled": false,
+  "mindfulMessageConfig": {
+    "isActive": true,
+    "selectedApps": [
+      "com.fixture.mindful"
+    ],
+    "messages": "Is this really important? \n App Usage: {app_usage_today} \n Screen Time: {screentime_today} \n Session: {live_session_duration}",
+    "textSize": 23.0,
+    "textOpacity": 100,
+    "bgColor": 0,
+    "bgOpacity": 37,
+    "positionX": 0.5,
+    "positionY": 0.05
+  },
+  "uiHiderConfig": {
+    "isActive": true,
+    "scripts": [
+      {
+        "id": "script-fx-1",
+        "packageName": "com.fixture.social",
+        "label": "Fixture hide feed",
+        "source": "fixture script source",
+        "isEnabled": false
+      }
+    ],
+    "enabledPresetIds": [
+      "preset-fx-1"
+    ]
+  },
+  "reelCounterOverlayConfig": {
+    "textSize": 41.0,
+    "textOpacity": 63,
+    "bgColor": 1193046,
+    "bgOpacity": 29,
+    "positionX": 0.25,
+    "positionY": 0.75
+  },
+  "nextWebsiteRecheckTime": 1800001000999,
+  "serviceProtectionConfig": {
+    "isEnabled": true,
+    "selfHealWithShizuku": false,
+    "appBlockerLastAliveMs": 0
+  },
+  "antiUninstallConfig2": {
+    "isEnabled": true,
+    "mode": "COOLDOWN",
+    "passwordHash": "hash-fx-sha256",
+    "timedUnlockDays": 13,
+    "unlockRequestedAtMs": 1800007000222
+  },
+  "settingsChangeDelayConfig2": {
+    "isEnabled": true,
+    "delayMinutes": 1234,
+    "pendingChanges": [
+      {
+        "field": "APP_RULES",
+        "newValueJson": "{\"fixture\":true}",
+        "requestedAtMs": 1800002000111,
+        "appliesAtMs": 1800002999222,
+        "appGroupEditModes": {
+          "grp-fx-7a1": "CURRENT_USE_DAY_START"
+        }
+      }
+    ],
+    "requireTamperProtectionOff": true
+  },
+  "appRuleSnapshot": {
+    "appGroups": [
+      {
+        "id": "grp-fx-7a1",
+        "name": "Fixture Readers",
+        "selectedPackages": [
+          "com.fixture.reader",
+          "com.fixture.news"
+        ],
+        "membershipHistory": [
+          {
+            "effectiveFromMs": 1700000001234,
+            "selectedPackages": [
+              "com.fixture.reader"
+            ]
+          }
+        ]
+      }
+    ],
+    "appRules": [
+      {
+        "id": "rule-fx-9c3",
+        "name": "Fixture Reader limit",
+        "isActive": false,
+        "weekdays": [
+          1,
+          3,
+          5
+        ],
+        "startMinute": 421,
+        "endMinute": 1013,
+        "appGroupId": "grp-fx-7a1",
+        "allowedMinutes": 37,
+        "scope": {
+          "includeAllApps": false,
+          "includedGroupIds": [
+            "grp-fx-7a1"
+          ],
+          "excludedGroupIds": [
+            "grp-fx-excl"
+          ]
+        },
+        "timeRanges": [
+          {
+            "startMinute": 421,
+            "endMinute": 600
+          },
+          {
+            "startMinute": 700,
+            "endMinute": 1013
+          }
+        ],
+        "contributorGroupIds": [
+          "grp-fx-contrib"
+        ],
+        "usageConditionEnabled": true,
+        "usageConditionMinutes": 11,
+        "contributorGroupConditionMinutes": {
+          "grp-fx-contrib": 13
+        },
+        "earnedAllowanceEnabled": true,
+        "rolloverEnabled": true,
+        "unlockDays": [
+          0,
+          6
+        ],
+        "guardianExtraTimeAllowed": false,
+        "restConfig": {
+          "usageLimitMinutes": 45,
+          "restWindowMinutes": 90,
+          "requiredRestMinutes": 15
+        }
+      }
+    ]
+  },
+  "appRuleMigrationVersion": 4,
+  "useDayResetHour": 5,
+  "useDayResetMinute": 47,
+  "useDayGenerationStartedAtMs": 1800003000333,
+  "guardianAuthConfig": {
+    "passwordSalt": "salt-fx-b64",
+    "passwordVerifier": "verifier-fx-b64",
+    "kdfAlgorithm": "PBKDF2WithHmacSHA256",
+    "kdfIterations": 99991
+  },
+  "appRuleOverrideState": {
+    "useDayId": "2026-12-08",
+    "useDayGenerationStartedAtMs": 1800003000333,
+    "grants": [
+      {
+        "ruleId": "rule-fx-9c3",
+        "useDayId": "2026-12-08",
+        "grantedAtMs": 1800004000444,
+        "grantedMillis": 600000,
+        "isFromAccumulatedPool": true,
+        "contributedMillisByPlugin": {
+          "plugin-fx": 42000
+        }
+      }
+    ],
+    "skips": [
+      {
+        "ruleId": "rule-fx-9c3",
+        "useDayId": "2026-12-08",
+        "skipUntilMs": 1800005000555,
+        "skipFromMs": 1800004500000
+      }
+    ]
+  },
+  "appRuleRolloverState": {
+    "pools": {
+      "rule-fx-9c3": {
+        "ruleId": "rule-fx-9c3",
+        "accumulatedMinutes": 71,
+        "lastSettledUseDayId": "2026-12-07"
+      }
+    }
+  },
+  "pluginTimes": {
+    "plugin-fx": {
+      "data": "{\"fixtureMinutes\":19}",
+      "linkedRuleId": "rule-fx-9c3",
+      "revision": "revision-fx-2"
+    }
+  }
+}

@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import neth.iecal.curbox.domain.apprules.sinceGeneration
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.os.SystemClock
@@ -11,6 +12,7 @@ import neth.iecal.curbox.data.models.AppRuleRestConfig
 import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.ForegroundSession
+import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.AtomicRestCycleStore
 import neth.iecal.curbox.domain.apprules.AppRuleEnforcement
 import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
@@ -21,9 +23,13 @@ import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.fail
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -54,6 +60,110 @@ class AppRuleBlockerRestRuleTest {
             fixture.awaitWakeIn(60_000L)
             fixture.advance(60_000L)
             fixture.awaitApproval(GAME)
+        }
+    }
+
+    @Test
+    fun anOpenGuardianIsNotDismissedWhileTheStoredRulesDifferFromTheAppliedOnes() {
+        RestService().use { fixture ->
+            fixture.observe(READER)
+            fixture.advance(40_000L)
+            fixture.observe(GAME)
+            fixture.awaitWakeIn(20_000L)
+            fixture.advance(20_000L)
+            val request = fixture.awaitApproval(GAME)
+            fixture.openApproval(request)
+            fixture.observe(fixture.service.packageName)
+            fixture.awaitWakeIn(60_000L)
+
+            // Another rule reached the store, but the collector has not applied it yet. The applied
+            // rules say the rest is over, and that verdict is out of date.
+            fixture.store.settings = fixture.store.settings.copy(
+                appRuleSnapshot = fixture.store.settings.appRuleSnapshot.let { stored ->
+                    stored.copy(appRules = stored.appRules + stored.appRules.single().copy(id = "stricter"))
+                }
+            )
+            val readsBefore = fixture.store.reads
+            fixture.advance(60_000L)
+
+            fixture.awaitStoreRead(readsBefore)
+            SystemClock.sleep(300L)
+            assertNull(
+                "an evaluation of rules older than the store must not close the guardian screen",
+                fixture.dismissal()
+            )
+        }
+    }
+
+    @Test
+    fun anOpenGuardianIsDismissedWhenTheStoredRulesEqualTheAppliedOnes() {
+        RestService().use { fixture ->
+            fixture.observe(READER)
+            fixture.advance(40_000L)
+            fixture.observe(GAME)
+            fixture.awaitWakeIn(20_000L)
+            fixture.advance(20_000L)
+            val request = fixture.awaitApproval(GAME)
+            fixture.openApproval(request)
+            fixture.observe(fixture.service.packageName)
+            fixture.awaitWakeIn(60_000L)
+
+            fixture.advance(60_000L)
+
+            fixture.awaitDismissal(request)
+        }
+    }
+
+    @Test
+    fun aDismissalIsNotSentWhenTheRulesChangeOnMainAfterTheStoreRead() {
+        RestService().use { fixture ->
+            fixture.reachOpenGuardianAtTheEndOfRest()
+            fixture.holdDismissalPostAfterTheStoreRead()
+            fixture.advance(60_000L)
+            val held = fixture.awaitHeldDismissalPost()
+
+            // The store read matched the rules the runtime had. Main then applies a stricter rule
+            // set, so the verdict that waits in the post is out of date.
+            fixture.applyStricterRulesOnMain()
+            fixture.runOnMain(held)
+            awaitQuiescent(fixture.blocker)
+
+            assertNull(
+                "a verdict made before the rules changed on main must not close the guardian screen",
+                fixture.dismissal()
+            )
+        }
+    }
+
+    @Test
+    fun aDismissalPostPendingAtDestroySendsNothing() {
+        RestService().use { fixture ->
+            fixture.reachOpenGuardianAtTheEndOfRest()
+            fixture.holdDismissalPostAfterTheStoreRead()
+            fixture.advance(60_000L)
+            val held = fixture.awaitHeldDismissalPost()
+
+            fixture.destroy()
+            fixture.runOnMain(held)
+            awaitQuiescent(fixture.blocker)
+
+            assertNull("a destroyed blocker closed the guardian screen", fixture.dismissal())
+        }
+    }
+
+    @Test
+    fun aHeldDismissalPostSendsExactlyOneDismissalWhenNothingChanged() {
+        RestService().use { fixture ->
+            val request = fixture.reachOpenGuardianAtTheEndOfRest()
+            fixture.holdDismissalPostAfterTheStoreRead()
+            fixture.advance(60_000L)
+            val held = fixture.awaitHeldDismissalPost()
+
+            fixture.runOnMain(held)
+            fixture.awaitDismissal(request)
+            awaitQuiescent(fixture.blocker)
+
+            assertEquals(1, fixture.dismissalCount())
         }
     }
 
@@ -192,37 +302,69 @@ class AppRuleBlockerRestRuleTest {
     private class RestService(
         restConfig: AppRuleRestConfig = AppRuleRestConfig(1L, 2L, 1L),
         scope: AppRuleScope = AppRuleScope.allApps(),
-        groups: List<AppRuleAppGroup> = emptyList()
+        groups: List<AppRuleAppGroup> = emptyList(),
+        private val ownerPost: HoldingOwnerPost = HoldingOwnerPost()
     ) : AutoCloseable {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         val approval = AtomicReference<Intent?>()
         private val storageDirectory = java.io.File(service.cacheDir, "rest-rule-test-${System.nanoTime()}").apply { mkdirs() }
-        private val clock = FakeWakeScheduler(initialWallClockMs = System.currentTimeMillis())
+        // Noon, because the tests move the clock by up to a few hours. From the real time an advance
+        // can cross the 04:00 use day boundary, which wakes a second dismissal check of its own.
+        private val clock = FakeWakeScheduler(
+            initialWallClockMs = LocalDate.now().atTime(12, 0)
+                .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        )
         private val processed = AtomicInteger()
         private val screens = AtomicInteger()
         @Volatile private var rootPackage = READER
         @Volatile private var interactive = true
-
-        private val blocker = AppRuleBlocker(wakeScheduler = clock).apply {
-            restCycleStoreProvider = { AtomicRestCycleStore(storageDirectory) }
-            wallClockMsProvider = { clock.currentWallClockMs }
-            elapsedRealtimeMsProvider = { clock.currentElapsedRealtimeMs }
-            screenInteractiveProvider = { interactive }
-            keyguardLockedProvider = { false }
-            activeWindowSnapshotProvider = { AppRuleBlocker.ActiveWindowSnapshot(rootPackage) }
-            applicationWindowSnapshotProvider = {
+        // The blocker's own screen provider stays for its non observation reads. Display state is
+        // explicit here and follows the same flag, so screenOff() flips both together.
+        private val observation = SnapshotForegroundObservation(
+            activeWindow = { AppRuleBlocker.ActiveWindowSnapshot(rootPackage) },
+            applicationWindows = {
                 AppRuleBlocker.ApplicationWindowSnapshot(
                     packages = setOf(rootPackage),
                     hasApplicationWindow = true,
                     hasUnknownApplicationWindow = false
                 )
+            },
+            displayState = {
+                SnapshotForegroundObservation.displayStateOf(interactive, keyguardLocked = false)
             }
+        )
+
+        // The runtime and the settings store start from this one snapshot, so the store equals what
+        // the runtime applied until a test changes it.
+        private val appliedSnapshot = AppRuleSnapshot(
+            appGroups = groups,
+            appRules = listOf(
+                AppRule(
+                    id = "break",
+                    name = "Rest",
+                    scope = scope,
+                    restConfig = restConfig,
+                    guardianExtraTimeAllowed = false
+                )
+            )
+        )
+        val store = StoredSettingsInput(Settings(appRuleSnapshot = appliedSnapshot))
+
+        val blocker = AppRuleBlocker(wakeScheduler = clock, ownerPost = ownerPost).apply {
+            restCycleStoreProvider = { AtomicRestCycleStore(storageDirectory) }
+            wallClockMsProvider = { clock.currentWallClockMs }
+            elapsedRealtimeMsProvider = { clock.currentElapsedRealtimeMs }
+            screenInteractiveProvider = { interactive }
+            keyguardLockedProvider = { false }
             decisionOutcomeSinkObserver = { if (it is DecisionOutcome.EnforcementOutcome) processed.incrementAndGet() }
         }
+
+        private val snapshots = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
 
         init {
             val repository = EmptySessions()
             service.lastBackPressTimeStamp = 0L
+            setField(blocker, "foregroundObservationSource", observation.source)
             setField(blocker, "service", service)
             // The first denied observation after the screen is gone stands for the guardian screen
             // the Activity would report, so the tests can keep driving its OPENED and CLOSED signals.
@@ -239,22 +381,72 @@ class AppRuleBlockerRestRuleTest {
             setField(blocker, "setupReady", true)
             setField(blocker, "launchablePackages", setOf(READER, GAME))
             setField(blocker, "serviceConnectionId", CONNECTION)
-            val snapshots = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-            snapshots.accept(
-                AppRuleSnapshot(
-                    appGroups = groups,
-                    appRules = listOf(
-                        AppRule(
-                            id = "break",
-                            name = "Rest",
-                            scope = scope,
-                            restConfig = restConfig,
-                            guardianExtraTimeAllowed = false
-                        )
-                    )
-                )
-            )
-            clock.onWake = blocker::onWakeFromScheduler
+            snapshots.accept(appliedSnapshot)
+            installStoredSettingsInput(blocker, store)
+            clock.deliverWakesOnMain(blocker)
+        }
+
+        /** Takes the guardian screen to the last second of the rest that will dismiss it. */
+        fun reachOpenGuardianAtTheEndOfRest(): Intent {
+            observe(READER)
+            advance(40_000L)
+            observe(GAME)
+            awaitWakeIn(20_000L)
+            advance(20_000L)
+            val request = awaitApproval(GAME)
+            openApproval(request)
+            observe(service.packageName)
+            awaitWakeIn(60_000L)
+            return request
+        }
+
+        /**
+         * Holds the "guardian dismissal" post. Its thread is the IO coroutine that reads the store
+         * for the dismissal, and that coroutine does not suspend between the read and the post.
+         * So the first read after this call arms the hold for that thread, and the next post of
+         * the thread is the dismissal post. The first read is the dismissal's, because the
+         * dismissal is the only thing here that reads the store after the guardian screen opened.
+         */
+        fun holdDismissalPostAfterTheStoreRead() {
+            val armed = AtomicBoolean(true)
+            store.afterRead = {
+                if (armed.compareAndSet(true, false)) ownerPost.holdNextPostOf(Thread.currentThread())
+            }
+        }
+
+        /**
+         * The held dismissal post. A dismissal that left before it means the second check and the
+         * send run on the reading thread, outside one main task.
+         */
+        fun awaitHeldDismissalPost(): Runnable {
+            val deadline = SystemClock.elapsedRealtime() + 5_000L
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (dismissal() != null) {
+                    fail("the dismissal was sent before its main post ran")
+                }
+                val held = ownerPost.drainHeld()
+                if (held.isNotEmpty()) {
+                    assertEquals("one post was held", 1, held.size)
+                    return held.single()
+                }
+                SystemClock.sleep(10L)
+            }
+            fail("no dismissal post was held")
+            error("unreachable")
+        }
+
+        fun applyStricterRulesOnMain() {
+            val stored = appliedSnapshot
+            val stricter = stored.copy(appRules = stored.appRules + stored.appRules.single().copy(id = "stricter"))
+            assertTrue("the stricter rules were refused", onMain { snapshots.accept(stricter) })
+        }
+
+        fun destroy() = onMain { blocker.onDestroy() }
+
+        fun runOnMain(task: Runnable) = onMain { task.run() }
+
+        fun dismissalCount(): Int = service.sentBroadcasts.count {
+            it.action == GuardianApprovalActivity.INTENT_ACTION_AUTO_DISMISS
         }
 
         fun observe(packageName: String) {
@@ -265,7 +457,7 @@ class AppRuleBlockerRestRuleTest {
             )
             try {
                 event.packageName = packageName
-                blocker.doAppRuleCheck(event)
+                onMain { blocker.doAppRuleCheck(event) }
             } finally {
                 AccessibilityFrameworkTestObjects.releaseEvent(event)
             }
@@ -273,10 +465,10 @@ class AppRuleBlockerRestRuleTest {
         }
 
         fun reconnect() {
-            invokePrivate(blocker, "createDecisionWorker", 1L)
+            onMain { invokePrivate(blocker, "createDecisionWorker", 1L) }
         }
 
-        fun advance(millis: Long) = clock.advanceTimeBy(millis)
+        fun advance(millis: Long) = clock.advanceWhenQuiescent(blocker, millis)
 
         fun awaitWakeIn(millis: Long) {
             val expectedTime = clock.currentWallClockMs + millis
@@ -304,30 +496,35 @@ class AppRuleBlockerRestRuleTest {
 
         private fun receiveApprovalLifecycle(action: String, intent: Intent) {
             val receiver = getField(blocker, "guardianReceiver") as BroadcastReceiver
-            receiver.onReceive(
-                service,
-                guardianLifecycleIntent(
-                    action = action,
-                    packageName = requireNotNull(intent.getStringExtra(GuardianApprovalActivity.EXTRA_PACKAGE)),
-                    screenRequestId = requireNotNull(intent.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)),
-                    connectionId = CONNECTION
-                ).putExtra(
-                    GuardianApprovalActivity.EXTRA_CLOSE_REASON,
-                    GuardianApprovalActivity.REASON_AUTO_DISMISSED
-                )
+            val lifecycle = guardianLifecycleIntent(
+                action = action,
+                packageName = requireNotNull(intent.getStringExtra(GuardianApprovalActivity.EXTRA_PACKAGE)),
+                screenRequestId = requireNotNull(intent.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)),
+                connectionId = CONNECTION
+            ).putExtra(
+                GuardianApprovalActivity.EXTRA_CLOSE_REASON,
+                GuardianApprovalActivity.REASON_AUTO_DISMISSED
             )
+            onMain { receiver.onReceive(service, lifecycle) }
         }
 
         fun screenOff() {
             val before = processed.get()
             interactive = false
             val receiver = getField(blocker, "screenReceiver") as BroadcastReceiver
-            receiver.onReceive(service, Intent(Intent.ACTION_SCREEN_OFF))
+            onMain { receiver.onReceive(service, Intent(Intent.ACTION_SCREEN_OFF)) }
             await("screen off observation") { processed.get() > before }
         }
 
         fun dismissal(): Intent? = service.sentBroadcasts.firstOrNull {
             it.action == GuardianApprovalActivity.INTENT_ACTION_AUTO_DISMISS
+        }
+
+        /** Waits until a check read the store after [readsBefore], or sent a dismissal without one. */
+        fun awaitStoreRead(readsBefore: Int) {
+            await("check that reads the settings store") {
+                store.reads > readsBefore || dismissal() != null
+            }
         }
 
         fun awaitDismissal(request: Intent) {
@@ -345,7 +542,7 @@ class AppRuleBlockerRestRuleTest {
         }
 
         override fun close() {
-            blocker.onDestroy()
+            onMain { blocker.onDestroy() }
             storageDirectory.deleteRecursively()
         }
     }
@@ -355,6 +552,11 @@ class AppRuleBlockerRestRuleTest {
         override suspend fun finishSession(id: Long, endedAtMs: Long) = Unit
         override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) = Unit
         override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> = emptyList()
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> = emptyList()
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
     }
 

@@ -92,9 +92,7 @@
     <string name="view_crash_logs">查看崩溃日志</string>
     <string name="group_name">名称</string>
     <string name="desc_10_apps_usage_based">10 个应用 • 按使用量</string>
-    <string name="no_app_groups_yet_create_one">还没有应用分组，创建一个吧！</string>
     <string name="create_group">创建分组</string>
-    <string name="apps_to_block">要拦截的应用</string>
     <string name="select_apps_0">选择应用 (0)</string>
     <string name="blocking_configuration">拦截设置</string>
     <string name="usage_based">按使用量</string>
@@ -300,7 +298,6 @@
     <string name="dialog_title_select_date_range">选择日期范围</string>
     <string name="dialog_title_select_export_range">选择导出范围</string>
     <string name="toast_unsupported_browser">不支持的浏览器</string>
-    <string name="notification_title_remaining_usage">封锁前剩余可用时间</string>
     <string name="notification_title_focus_mode_on">专注模式已开启</string>
     <string name="onboarding_non_session_title">检测到非应用商店安装方式</string>
     <string name="onboarding_restricted_settings_desc">Android 13 及以上系统会限制非应用商店（如 F-Droid 或应用商店以外）安装的应用使用无障碍服务。你需要手动为 Curbox 允许“受限设置”才能开启权限。你也可以改为通过 F-Droid 应用（而不是官网）安装，以避免这个问题。</string>
@@ -379,7 +376,6 @@
     <string name="label_reducer_analytics">舒缓功能统计</string>
     <string name="label_logged_intents">解锁记录</string>
     <string name="label_logged_intents_desc">回顾你过去的解锁理由。</string>
-    <string name="label_app_pause">应用暂停</string>
     <string name="label_rather_spend_time">我更想把这些时间用来……</string>
     <string name="label_recommended">推荐</string>
     <string name="crash_title">糟糕！Curbox 崩溃了</string>
@@ -388,7 +384,6 @@
     <string name="btn_restart">重启</string>
     <string name="btn_share">分享</string>
     <string name="focus_add_websites_desc">输入具体网站（例如 facebook.com/*），或使用关键词，在本次专注中拦截或允许访问。</string>
-    <string name="create_app_group_title">创建应用分组</string>
     <string name="label_on_each_open">每次打开时</string>
     <string name="label_configure_allowed_schedule">设置允许时段</string>
     <string name="hint_picker_query">pkg:com.app id:btn</string>
@@ -593,7 +588,6 @@
     <string name="select_apps_count">选择应用 (%1$d)</string>
     <string name="group_type_time_based">按时间段</string>
     <string name="group_type_usage_based">按使用量</string>
-    <string name="group_details_apps">%1$d 个应用 • %2$s</string>
     <string name="group_details_keywords">%1$d 个关键词 • %2$s</string>
     <string name="group_details_apps_only">%1$d 个应用</string>
     <string name="account_sync_title">在我的设备间同步</string>
@@ -717,7 +711,6 @@
     <string name="warning_proceed_limit_reached">每 %2$d 分钟允许继续 %1$d 次的限制已达到。请在 %3$d 分钟后重试。</string>
     <string name="warning_typing_quote">\"%1$s\"</string>
     <string name="warning_scan_qr_code">扫描二维码</string>
-    <string name="app_group_edit_title">编辑应用分组</string>
     <string name="grayscale_group_edit_title">编辑灰度分组</string>
     <string name="autodnd_group_edit_title">编辑自动勿扰分组</string>
     <string name="keyword_group_edit_title">编辑关键词分组</string>
@@ -780,25 +773,12 @@
     <string name="configure_group_schedule">生效时间</string>
     <string name="configure_group_usage">生效时间内的使用限制</string>
     <string name="configure_reel_count_limit">设置短视频数量限制</string>
-    <string name="schedule_section_title">日程</string>
     <string name="schedule_mode_title">生效时间</string>
     <string name="schedule_mode_all_day">全天</string>
     <string name="schedule_mode_daily">每天</string>
     <string name="schedule_mode_custom">自定义</string>
-    <string name="schedule_summary_all_day">每天全天</string>
-    <string name="schedule_summary_daily">每天，%1$s 至 %2$s</string>
-    <string name="schedule_summary_weekdays">周一至周五，%1$s 至 %2$s</string>
-    <string name="schedule_summary_custom">自定义日程</string>
     <string name="schedule_overlap_not_saved">重叠的时间段未保存</string>
     <string name="schedule_no_room_for_range">没有空间添加其他时间段</string>
-    <string name="schedule_conflict_title">日程冲突</string>
-    <string name="schedule_conflict_item">这些应用在同一时间也属于 %2$s：%1$s。两条规则都会生效。</string>
-    <string name="schedule_conflict_edit_apps">编辑应用</string>
-    <string name="schedule_conflict_edit_schedule">编辑日程</string>
-    <string name="schedule_conflict_keep_both">保留两者</string>
-    <string name="schedule_conflict_edit_group">编辑群组</string>
-    <string name="schedule_conflict_cancel">取消</string>
-    <string name="warning_section_title">触发屏蔽时</string>
     <string name="select_start_time">选择开始时间</string>
     <string name="select_end_time">选择结束时间</string>
     <string name="link_time_group">限制为时间群组</string>

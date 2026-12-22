@@ -14,11 +14,11 @@ Architecture details for Curbox accessibility features, tracking, and service pr
 4. Execute lightweight checks directly in `onAccessibilityEvent`; send node-walking work to the background worker (`Channel.CONFLATED`).
 5. Unregister receivers and release resources in `onDestroy()`.
 
-Broadcast actions use companion constants (e.g. `AppBlocker.INTENT_ACTION_REFRESH_APP_BLOCKER`). Settings screens write to `DataStoreManager` before dispatching the refresh broadcast.
+Broadcast actions use companion constants (e.g. `ReelBlocker.INTENT_ACTION_REFRESH_REEL_BLOCKER`). Settings screens write to `DataStoreManager` before dispatching the refresh broadcast.
 
 ## Feature locations
 
-- `blockers/AppBlocker.kt`: Schedules and usage limits. Packages can belong to multiple groups and block when any group condition matches.
+- `blockers/AppRuleBlocker.kt`: App limits through app rules. See [app-rule-enforcement.md](app-rule-enforcement.md).
 - `blockers/ReelBlocker.kt`: Instagram reels, YouTube shorts, and Facebook reels. Runs in the background worker.
 - `blockers/KeywordBlocker.kt`: Blocks keywords based on website observations from `WebsiteUsageTracker`; does not scan screen text. Unsupported browser checks run in the background worker.
 - `blockers/FocusModeBlocker.kt`: Temporary app and keyword blocking during focus sessions.

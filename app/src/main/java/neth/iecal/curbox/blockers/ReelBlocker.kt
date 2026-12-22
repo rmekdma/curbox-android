@@ -10,11 +10,14 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import com.google.gson.Gson
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.services.FeatureFailures
+import neth.iecal.curbox.services.collectLatestFeatureSettings
+import neth.iecal.curbox.services.containFeatureStep
+import neth.iecal.curbox.services.featureScope
 import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.Constants
 import neth.iecal.curbox.R
@@ -49,8 +52,9 @@ class ReelBlocker : BaseBlocker() {
     private var timeBAsedConfig : ReelTimeConfig? = null
     private var countBasedConfig : ReelCountConfig? = null
     private var currentDailyCount: Int = 0
-    private var currentCountDate: String? = null
+    @Volatile private var currentCountDate: String? = null
     private var settingsJob: Job? = null
+    private val scope = featureScope(Dispatchers.IO)
     private var countJob: Job? = null
     
     private val cooldownViewIdsList = mutableMapOf<String, Long>()
@@ -133,8 +137,8 @@ class ReelBlocker : BaseBlocker() {
         settingsJob?.cancel()
         countJob?.cancel()
 
-        settingsJob = CoroutineScope(Dispatchers.IO).launch {
-            service.dataStoreManager.settings.collectLatest { settings ->
+        settingsJob = scope.launch {
+            collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 reelBlockerConfig = settings.reelBlockerConfig.upgradeLegacyConfig()
                 val config = reelBlockerConfig.config
                 timeBAsedConfig = config?.schedule
@@ -162,9 +166,15 @@ class ReelBlocker : BaseBlocker() {
         countJob?.cancel()
         currentCountDate = date
         val db = AppDatabase.getInstance(service)
-        countJob = CoroutineScope(Dispatchers.IO).launch {
-            db.reelStatsDao().getCountFlow(date).collectLatest { count ->
-                currentDailyCount = count ?: 0
+        countJob = scope.launch {
+            containFeatureStep(report = {
+                FeatureFailures.report(it)
+                // The count would stay frozen until midnight, so the next check subscribes again.
+                currentCountDate = null
+            }) {
+                db.reelStatsDao().getCountFlow(date).collectLatest { count ->
+                    currentDailyCount = count ?: 0
+                }
             }
         }
     }
@@ -191,25 +201,27 @@ class ReelBlocker : BaseBlocker() {
 
     private val refreshReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent == null) return
-            when (intent.action) {
-                INTENT_ACTION_REFRESH_REEL_BLOCKER -> setupBlocker(service)
+            containFeatureStep {
+                if (intent == null) return
+                when (intent.action) {
+                    INTENT_ACTION_REFRESH_REEL_BLOCKER -> setupBlocker(service)
 
-                INTENT_ACTION_REFRESH_REEL_BLOCKER_COOLDOWN -> {
-                    val interval = intent.getLongExtra(
-                        "selected_time",
-                        reelBlockerConfig.warningScreenConfig.timeInterval
-                    )
-                    val currentUptime = SystemClock.uptimeMillis()
-                    val endTime = if (interval > Long.MAX_VALUE - currentUptime) {
-                        Long.MAX_VALUE
-                    } else {
-                        currentUptime + interval
+                    INTENT_ACTION_REFRESH_REEL_BLOCKER_COOLDOWN -> {
+                        val interval = intent.getLongExtra(
+                            "selected_time",
+                            reelBlockerConfig.warningScreenConfig.timeInterval
+                        )
+                        val currentUptime = SystemClock.uptimeMillis()
+                        val endTime = if (interval > Long.MAX_VALUE - currentUptime) {
+                            Long.MAX_VALUE
+                        } else {
+                            currentUptime + interval
+                        }
+                        applyCooldown(
+                            intent.getStringExtra("result_id") ?: "xxxxxxxxxxxxxx",
+                            endTime
+                        )
                     }
-                    applyCooldown(
-                        intent.getStringExtra("result_id") ?: "xxxxxxxxxxxxxx",
-                        endTime
-                    )
                 }
             }
         }

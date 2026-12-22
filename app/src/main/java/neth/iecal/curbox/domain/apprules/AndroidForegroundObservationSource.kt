@@ -5,7 +5,6 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.os.PowerManager
 import android.os.SystemClock
-import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.CancellationException
 import neth.iecal.curbox.CrashLogger
@@ -41,7 +40,28 @@ class AndroidForegroundObservationSource internal constructor(
         errorReporter = onNonFatalError
     )
 
-    override fun capture(trigger: ObservationTrigger): ForegroundFacts = try {
+    override fun capture(trigger: ObservationTrigger): ForegroundFacts {
+        val facts = captureFacts(trigger)
+        val eventElapsedMs = trigger.eventElapsedMs?.takeIf { it > 0L }
+        // The framework stamps the event itself. That is newer evidence than the clock read
+        // above, and it also has to survive a failed read.
+        return if (trigger.kind == ObservationKind.REAL_EVENT &&
+            trigger.eventPackage != null &&
+            eventElapsedMs != null
+        ) {
+            facts.copy(
+                signal = facts.signal.copy(
+                    eventPackage = trigger.eventPackage,
+                    eventWallMs = facts.capturedAtWallMs,
+                    eventElapsedMs = eventElapsedMs
+                )
+            ).normalized()
+        } else {
+            facts
+        }
+    }
+
+    private fun captureFacts(trigger: ObservationTrigger): ForegroundFacts = try {
         if (shouldInvalidateCache(trigger.kind)) {
             windowProvenanceCache.invalidate()
         }
@@ -110,62 +130,6 @@ class AndroidForegroundObservationSource internal constructor(
         ObservationKind.SYNTHETIC_RECHECK,
         ObservationKind.SCREEN_WAKE,
         ObservationKind.USER_PRESENT -> false
-    }
-
-    /**
-     * Captures a callback event without handing a framework object across the value seam. The
-     * incoming callback event remains owned by its host; the adapter always recycles its copy.
-     */
-    @Suppress("DEPRECATION")
-    internal fun captureEvent(
-        event: AccessibilityEvent?,
-        trigger: ObservationTrigger
-    ): ForegroundFacts {
-        var eventCopy: AccessibilityEvent? = null
-        return try {
-            eventCopy = event?.let { AccessibilityEvent.obtain(it) }
-            val packageName = eventCopy?.packageName
-                ?.toString()
-                ?.trim()
-                ?.takeIf(String::isNotEmpty)
-            val eventTime = eventCopy?.eventTime?.takeIf { it > 0L }
-            val effectiveTrigger = if (packageName == null) {
-                trigger
-            } else {
-                trigger.copy(eventPackage = packageName)
-            }
-            capture(effectiveTrigger).let { facts ->
-                if (effectiveTrigger.kind == ObservationKind.REAL_EVENT &&
-                    effectiveTrigger.eventPackage != null &&
-                    eventTime != null
-                ) {
-                    facts.copy(
-                        signal = facts.signal.copy(
-                            eventPackage = effectiveTrigger.eventPackage,
-                            eventWallMs = facts.capturedAtWallMs,
-                            eventElapsedMs = eventTime
-                        )
-                    ).normalized()
-                } else {
-                    facts
-                }
-        }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            reportNonFatal(errorReporter, error)
-            capture(trigger)
-        } finally {
-            eventCopy?.let { copy ->
-                try {
-                    copy.recycle()
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    reportNonFatal(errorReporter, error)
-                }
-            }
-        }
     }
 }
 

@@ -5,7 +5,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.R
+import neth.iecal.curbox.databinding.ActivitySettingsUnreadableBinding
 import neth.iecal.curbox.ui.fragments.installation.AccessibilityGuide
 import neth.iecal.curbox.ui.fragments.installation.onboarding.OnboardingFragment
 import neth.iecal.curbox.ui.fragments.main.focus.FocusFragment
@@ -53,9 +55,11 @@ import neth.iecal.curbox.utils.GuardianActivityGate
 import neth.iecal.curbox.utils.GuardianOwnedDialog
 import neth.iecal.curbox.utils.GuardianRoutePolicy
 import neth.iecal.curbox.utils.GuardianSessionRegistry
+import java.io.IOException
 
 private const val LEGACY_APP_BLOCKER_GROUPS_FRAGMENT_ID = "app_blocker_groups"
 private const val LEGACY_CREATE_APP_GROUP_FRAGMENT_ID = "create_app_group"
+private const val STATE_SETTINGS_UNREADABLE = "settings_unreadable"
 
 class FragmentActivity : AppCompatActivity() {
     private var selectedFragmentId: String = AllAppsUsageFragment.FRAGMENT_ID
@@ -64,6 +68,7 @@ class FragmentActivity : AppCompatActivity() {
     private var internalNavigationOwner = false
     private var guardianAuthConfig = GuardianAuthConfig()
     private var guardianActivityGate: GuardianActivityGate? = null
+    private var settingsUnreadable = false
 
     /** Attach a one-shot handoff to every explicit Curbox child launch from this host. */
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
@@ -102,7 +107,13 @@ class FragmentActivity : AppCompatActivity() {
             setTheme(R.style.Theme_Curbox_Onboarding)
         }
 
-        super.onCreate(savedInstanceState)
+        // Read before super.onCreate so fragments are never restored over an unreadable file.
+        // State saved by the unreadable screen holds no fragments, so it is dropped as well.
+        val config = runBlocking(Dispatchers.IO) { readGuardianConfig() }
+        val restoredState = savedInstanceState?.takeUnless {
+            config == null || it.getBoolean(STATE_SETTINGS_UNREADABLE)
+        }
+        super.onCreate(restoredState)
         internalNavigationOwner = GuardianSessionRegistry.onCurboxActivityStarted(
             intent.getStringExtra(GuardianSessionRegistry.EXTRA_INTERNAL_NAVIGATION_TOKEN)
         )
@@ -119,12 +130,71 @@ class FragmentActivity : AppCompatActivity() {
             return
         }
 
-        guardianAuthConfig = runBlocking(Dispatchers.IO) {
-            DataStoreManager(applicationContext).settings.first().guardianAuthConfig
+        if (config == null) {
+            showSettingsUnreadable()
+            return
         }
+        openContent(config, restoredState)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_SETTINGS_UNREADABLE, settingsUnreadable)
+    }
+
+    /** Null when the settings file cannot be read. That must never count as "no guardian". */
+    private suspend fun readGuardianConfig(): GuardianAuthConfig? = try {
+        DataStoreManager(applicationContext).settings.first().guardianAuthConfig
+    } catch (error: IOException) {
+        CrashLogger(applicationContext).logNonFatalError(error)
+        null
+    }
+
+    private fun showSettingsUnreadable() {
+        settingsUnreadable = true
+        initialGuardianGate = false
+        guardianActivityGate = null
+        val openFragments = supportFragmentManager.fragments
+        if (openFragments.isNotEmpty()) {
+            supportFragmentManager.beginTransaction()
+                .apply { openFragments.forEach(::remove) }
+                .commitNowAllowingStateLoss()
+        }
+        enableEdgeToEdge()
+        val screen = ActivitySettingsUnreadableBinding.inflate(layoutInflater)
+        setContentView(screen.root)
+        ViewCompat.setOnApplyWindowInsetsListener(screen.root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        screen.settingsUnreadableRetry.setOnClickListener { retryReadingSettings() }
+    }
+
+    private fun retryReadingSettings() {
+        lifecycleScope.launch {
+            val config = readGuardianConfig()
+            if (!settingsUnreadable) return@launch
+            if (config == null) {
+                android.widget.Toast.makeText(
+                    this@FragmentActivity,
+                    R.string.settings_unreadable_title,
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+            settingsUnreadable = false
+            openContent(config, null)
+            // No onResume or focus change follows, so ask for access here.
+            requestGuardianAccessIfNeeded()
+        }
+    }
+
+    private fun openContent(config: GuardianAuthConfig, savedInstanceState: Bundle?) {
+        guardianAuthConfig = config
         if (GuardianRoutePolicy.requiresGate(
                 guardianConfigured = guardianAuthConfig.isConfigured,
-                route = if (selectedFragment == OnboardingFragment.FRAGMENT_ID) {
+                route = if (selectedFragmentId == OnboardingFragment.FRAGMENT_ID) {
                     GuardianRoutePolicy.Route.ONBOARDING
                 } else {
                     GuardianRoutePolicy.Route.MANAGED
@@ -311,6 +381,7 @@ class FragmentActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (settingsUnreadable) return
         if (GuardianSessionRegistry.session.isAuthenticated(hasPassword = true)) {
             revealGuardianContent()
         } else {
@@ -320,10 +391,15 @@ class FragmentActivity : AppCompatActivity() {
     }
 
     private fun requestGuardianAccessIfNeeded() {
-        if (guardianDialogVisible || isFinishing || isDestroyed) return
+        if (settingsUnreadable || guardianDialogVisible || isFinishing || isDestroyed) return
         guardianDialogVisible = true
         lifecycleScope.launch {
-            val config = DataStoreManager(applicationContext).settings.first().guardianAuthConfig
+            val config = readGuardianConfig()
+            if (config == null) {
+                guardianDialogVisible = false
+                showSettingsUnreadable()
+                return@launch
+            }
             guardianAuthConfig = config
             if (!config.isConfigured) {
                 guardianDialogVisible = false
