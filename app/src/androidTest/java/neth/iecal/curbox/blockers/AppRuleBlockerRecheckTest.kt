@@ -2117,6 +2117,7 @@ class AppRuleBlockerRecheckTest {
             val wakeOrder = initialTokens.keys.sorted()
             val firstPackage = wakeOrder.first()
             val secondPackage = wakeOrder.last()
+            val checksPostedBeforeWakes = visibleCallbacks.size
             fun deliverSchedulerWake(packageName: String) {
                 onMain {
                     schedulerWakeReceiver.onReceive(
@@ -2148,6 +2149,11 @@ class AppRuleBlockerRecheckTest {
             )
             awaitQuiescent(blocker)
             assertTrue("the receiver must not decide before the screen check", shows.isEmpty())
+            assertEquals(
+                "two due wakes must share one screen check",
+                checksPostedBeforeWakes + 1,
+                visibleCallbacks.size
+            )
 
             runPostedChecks(blocker, visibleCallbacks)
 
@@ -2155,11 +2161,6 @@ class AppRuleBlockerRecheckTest {
                 "only the target's used up allowance may cover an app",
                 listOf(PACKAGE),
                 overlay.shown.toList()
-            )
-            assertTrue(
-                "two due wakes must share one screen check, so the denied app is enforced " +
-                    "at most once per app on screen (shows=$shows)",
-                shows.size <= requiredPackages.size
             )
             assertEquals(
                 "the other package's next allowance boundary was lost",
