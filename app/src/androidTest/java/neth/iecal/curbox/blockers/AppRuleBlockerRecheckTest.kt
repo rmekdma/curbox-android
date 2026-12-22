@@ -1193,6 +1193,21 @@ class AppRuleBlockerRecheckTest {
     }
 
     @Test
+    fun accumulatedApprovalReceiverKeepsTheReceiptAcrossConfirmationRetry() =
+        assertApprovalReceiverKeepsReceiptAcrossRetry(
+            GuardianApprovalWorkReceipt.Grant(
+                grant = GuardianApprovalGrantReceipt(
+                    ruleId = "usage",
+                    useDayId = "2026-10-07",
+                    grantedAtMs = 1_791_360_000_000L,
+                    grantedMillis = 15 * 60_000L
+                ),
+                origin = GuardianApprovalGrantOrigin.ACCUMULATED_POOL,
+                useDayGenerationStartedAtMs = 1_791_360_000_000L
+            )
+        )
+
+    @Test
     fun skipApprovalReceiverKeepsTheReceiptAcrossConfirmationRetry() =
         assertApprovalReceiverKeepsReceiptAcrossRetry(
             GuardianApprovalWorkReceipt.RuleSkip(
