@@ -1221,44 +1221,68 @@ class AppRuleBlockerRecheckTest {
 
     @Test
     fun currentScreenRejectsCommandsFromAnOldServiceConnection() {
-        val service = RecordingService().also { it.attach(InstrumentationContext.context) }
-        val blocker = AppRuleBlocker()
-        val connectionId = "guardian-connection-reconnected"
+        val nowMs = System.currentTimeMillis()
         val oldConnectionId = "guardian-connection-old"
-        setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
-        setField(blocker, "setupReady", true)
-        setField(blocker, "serviceConnectionId", connectionId)
-        val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
-        fun send(action: String, requestId: String, fromConnectionId: String) = onMain {
-            receiver.onReceive(
-                service,
+        withConnectedBlocker(nowMs, Settings(appRuleSnapshot = snapshotWithGlobalDeny().normalized())) { connected ->
+            val service = connected.service
+            val connectionId = connected.connectionId
+            fun send(action: String, requestId: String, fromConnectionId: String) = connected.send(
                 guardianLifecycleIntent(action, PACKAGE, requestId, fromConnectionId)
             )
+            fun stateRequests() = service.sentBroadcasts.filter {
+                it.action == GuardianApprovalActivity.INTENT_ACTION_STATE_REQUEST
+            }.map { it.getStringExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID) }
+            fun sendStoredApproval(checkId: String, fromConnectionId: String) = connected.send(
+                approvalCheckIntent(
+                    action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED,
+                    screenRequestId = "live",
+                    operationId = "operation",
+                    checkId = checkId,
+                    receipt = GuardianApprovalWorkReceipt.Grant(
+                        grant = GuardianApprovalGrantReceipt(
+                            ruleId = "global",
+                            useDayId = ConfigurableUseDayCalculator().idAt(nowMs),
+                            grantedAtMs = nowMs,
+                            grantedMillis = 10 * 60_000L
+                        ),
+                        origin = GuardianApprovalGrantOrigin.DIRECT,
+                        useDayGenerationStartedAtMs = 0L
+                    ),
+                    connectionId = fromConnectionId
+                )
+            )
+            fun answeredChecks() = service.sentBroadcasts.filter {
+                it.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT
+            }.map { it.getStringExtra(GuardianApprovalActivity.EXTRA_CHECK_ID) }
+            val requestsForConnecting = stateRequests()
+
+            send(GuardianApprovalActivity.INTENT_ACTION_OPENED, "live", connectionId)
+            assertEquals(listOf("live"), registeredScreens(service))
+            assertEquals(requestsForConnecting, stateRequests())
+
+            // The old connection is not registered again. It is told the current connection.
+            send(GuardianApprovalActivity.INTENT_ACTION_OPENED, "live", oldConnectionId)
+            assertEquals(listOf("live"), registeredScreens(service))
+            assertEquals(requestsForConnecting + connectionId, stateRequests())
+
+            // Its close is ignored: a new screen is not registered while the live one is open.
+            send(GuardianApprovalActivity.INTENT_ACTION_CLOSED, "live", oldConnectionId)
+            send(GuardianApprovalActivity.INTENT_ACTION_OPENED, "probe", connectionId)
+            assertEquals(listOf("live"), registeredScreens(service))
+
+            // Its approval check is ignored too. An accepted one would be answered and would
+            // also keep the current check out while it runs.
+            sendStoredApproval("old-check", oldConnectionId)
+            sendStoredApproval("current-check", connectionId)
+            assertTrue(awaitCondition { "current-check" in answeredChecks() })
+            awaitQuiescent(connected.blocker)
+            assertEquals(listOf("current-check"), answeredChecks())
+
+            // The same close from the current connection does close it.
+            send(GuardianApprovalActivity.INTENT_ACTION_CLOSED, "live", connectionId)
+            send(GuardianApprovalActivity.INTENT_ACTION_OPENED, "next", connectionId)
+            assertEquals(listOf("live", "next"), registeredScreens(service))
         }
-        fun stateRequests() = service.sentBroadcasts.filter {
-            it.action == GuardianApprovalActivity.INTENT_ACTION_STATE_REQUEST
-        }.map { it.getStringExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID) }
-
-        send(GuardianApprovalActivity.INTENT_ACTION_OPENED, "live", connectionId)
-        assertEquals(listOf("live"), registeredScreens(service))
-        assertTrue(stateRequests().isEmpty())
-
-        // The old connection is not registered again. It is told the current connection.
-        send(GuardianApprovalActivity.INTENT_ACTION_OPENED, "live", oldConnectionId)
-        assertEquals(listOf("live"), registeredScreens(service))
-        assertEquals(listOf(connectionId), stateRequests())
-
-        // Its close is ignored: a new screen is not registered while the live one is open.
-        send(GuardianApprovalActivity.INTENT_ACTION_CLOSED, "live", oldConnectionId)
-        send(GuardianApprovalActivity.INTENT_ACTION_OPENED, "probe", connectionId)
-        assertEquals(listOf("live"), registeredScreens(service))
-
-        // The same close from the current connection does close it.
-        send(GuardianApprovalActivity.INTENT_ACTION_CLOSED, "live", connectionId)
-        send(GuardianApprovalActivity.INTENT_ACTION_OPENED, "next", connectionId)
-        assertEquals(listOf("live", "next"), registeredScreens(service))
-        destroyOnMain(blocker)
     }
 
     private fun assertApprovalReceiverKeepsReceiptAcrossRetry(
