@@ -17,10 +17,11 @@ import neth.iecal.curbox.data.models.Settings
 
 /**
  * What the service's features share so one feature's failure cannot end the accessibility
- * service process (SC3).
+ * service process.
  *
- * - [featureScope] is the only way a feature gets a scope. It is the last defense: its handler
- *   runs after the failing coroutine has already ended.
+ * - [featureScope] is how a feature gets a scope. It is the last defense: its handler runs after
+ *   the failing coroutine has already ended. `AppRuleBlocker` and `SerializedDecisionWorker`
+ *   build their own scopes and contain their own failures.
  * - [collectFeatureSettings] and [collectLatestFeatureSettings] keep a settings collector alive.
  *   A read failure is retried. A body that throws loses only that value.
  * - [containFeatureStep] keeps a ticker or other loop alive across one failed round, and keeps a

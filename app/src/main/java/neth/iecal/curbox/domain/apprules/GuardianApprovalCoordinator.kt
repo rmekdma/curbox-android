@@ -10,8 +10,8 @@ import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
  *
  * Main thread only. Every method reads or writes [owner] without a lock, so the caller must run
  * on the one thread that owns app rule enforcement state (ADR 0004). This class does not check
- * the thread, because the domain layer does not depend on Android. `AppRuleBlocker` logs an
- * off main call in debug builds at the entries that reach it.
+ * the thread, so it runs in a JVM test without a Looper. `AppRuleBlocker` logs an off main call
+ * in debug builds at the entries that reach it.
  */
 class GuardianApprovalCoordinator {
     enum class ConfirmationPhase {

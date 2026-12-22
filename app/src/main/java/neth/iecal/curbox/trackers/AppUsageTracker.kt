@@ -194,7 +194,7 @@ class AppUsageTracker {
         startCleanupHeartbeat()
         settingsJob?.cancel()
         settingsJob = scope.launch {
-            // A read failure is retried. The old catch ended the collector for good.
+            // A read failure is retried, so one bad read does not end the collector.
             collectFeatureSettings(service.dataStoreManager.settings) { settings ->
                 mainHandler.post {
                     try {

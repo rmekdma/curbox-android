@@ -194,7 +194,7 @@ private object GuardianApprovalEvaluationTestGates {
     }
 }
 
-/** Enforces the new atomic app-rule snapshot without changing the legacy blocker. */
+/** Enforces the atomic app rule snapshot. */
 class AppRuleBlocker(
     wakeScheduler: AppRuleWakeScheduler? = null,
     /** Builds the ports in [setup]. Production uses [DefaultAppRuleDepsFactory]. */
