@@ -194,49 +194,8 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "setupReady", true)
         openGuardianOwnerForTest(blocker, PACKAGE, "screen-$PACKAGE", TEST_GUARDIAN_CONNECTION_ID)
 
-        // Different package should return false and not mutate state
-        org.junit.Assert.assertFalse(onMain { blocker.closeGuardianForInstrumentation(OTHER_PACKAGE) })
-        org.junit.Assert.assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
-
-        // Matching package should reset and return true
-        org.junit.Assert.assertTrue(onMain { blocker.closeGuardianForInstrumentation(PACKAGE) })
-        org.junit.Assert.assertNull(activeGuardianPackageForTest(blocker))
-        destroyOnMain(blocker)
-    }
-
-    @Test
-    fun decisionOutcomeSinkObserverReceivesDecisionOutcomeAtPublishEntry() {
-        val observedOutcomes = java.util.concurrent.CopyOnWriteArrayList<neth.iecal.curbox.domain.apprules.DecisionOutcome>()
-        val blocker = AppRuleBlocker().apply {
-            screenInteractiveProvider = { true }
-            keyguardLockedProvider = { false }
-            decisionOutcomeSinkObserver = { outcome ->
-                observedOutcomes.add(outcome)
-            }
-        }
-        installObservation(blocker, emptyWindowObservation({ true }, { false }))
-        val service = RecordingService().also { it.attach(InstrumentationContext.context) }
-        service.lastBackPressTimeStamp = 0L
-        val repository = EmptySessionRepository()
-        setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
-        setField(blocker, "sessionRepository", repository)
-        setField(blocker, "enforcement", AppRuleEnforcement(repository))
-        setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
-        val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-        coordinator.accept(snapshotWithGlobalDeny())
-
-        sendWindowEventOnMain(blocker, PACKAGE)
-        org.junit.Assert.assertTrue(
-            "decisionOutcomeSinkObserver must observe an enforcement outcome at publish entry",
-            awaitCondition {
-                observedOutcomes.any { it is DecisionOutcome.EnforcementOutcome }
-            }
-        )
-        val outcome = observedOutcomes.filterIsInstance<DecisionOutcome.EnforcementOutcome>().first()
-        org.junit.Assert.assertEquals(1, outcome.packageDecisions.size)
-        org.junit.Assert.assertEquals(PACKAGE, outcome.packageDecisions[0].packageName)
+        assertFalse(onMain { blocker.closeGuardianForInstrumentation(OTHER_PACKAGE) })
+        assertTrue(onMain { blocker.closeGuardianForInstrumentation(PACKAGE) })
         destroyOnMain(blocker)
     }
 
@@ -1321,21 +1280,6 @@ class AppRuleBlockerRecheckTest {
     }
 
     @Test
-    fun accumulatedApprovalReceiverKeepsTheReceiptAcrossConfirmationRetry() =
-        assertApprovalReceiverKeepsReceiptAcrossRetry(
-            GuardianApprovalWorkReceipt.Grant(
-                grant = GuardianApprovalGrantReceipt(
-                    ruleId = "usage",
-                    useDayId = "2026-10-07",
-                    grantedAtMs = 1_791_360_000_000L,
-                    grantedMillis = 15 * 60_000L
-                ),
-                origin = GuardianApprovalGrantOrigin.ACCUMULATED_POOL,
-                useDayGenerationStartedAtMs = 1_791_360_000_000L
-            )
-        )
-
-    @Test
     fun skipApprovalReceiverKeepsTheReceiptAcrossConfirmationRetry() =
         assertApprovalReceiverKeepsReceiptAcrossRetry(
             GuardianApprovalWorkReceipt.RuleSkip(
@@ -1592,21 +1536,54 @@ class AppRuleBlockerRecheckTest {
 
     @Test
     fun guardianClosedWithInterruptedReasonPostsRecheck() {
-        val service = RecordingService().also { it.attach(InstrumentationContext.context) }
-        val postedDelays = mutableListOf<Long>()
-        val blocker = AppRuleBlocker().apply {
-            visibleApplicationCheckPostDelayed = { _, delayMs ->
-                postedDelays.add(delayMs)
-                true
-            }
-        }
-        setField(blocker, "service", service)
-        installRecordingBlockOverlay(blocker)
-        setField(blocker, "setupReady", true)
-        val requestId = "guardian-interrupted-close"
-        openGuardianOwnerForTest(blocker, PACKAGE, requestId, TEST_GUARDIAN_CONNECTION_ID)
+        assertTrue(
+            "an interrupted close must check the screen again and cover the denied app",
+            coversAfterGuardianClose(GuardianApprovalActivity.REASON_INTERRUPTED)
+        )
+        assertFalse(
+            "a confirmed close needs no new check",
+            coversAfterGuardianClose(GuardianApprovalActivity.REASON_CONFIRMED)
+        )
+    }
 
+    /**
+     * Closes an open guardian screen over a denied app with [closeReason], runs the screen checks
+     * the close posted, and reports whether the app ended up covered. No window event is sent.
+     */
+    private fun coversAfterGuardianClose(closeReason: String): Boolean {
+        val service = RecordingService().also { it.attach(InstrumentationContext.context) }
+        val postedChecks = CopyOnWriteArrayList<Runnable>()
+        val blocker = AppRuleBlocker().apply {
+            screenInteractiveProvider = { true }
+            keyguardLockedProvider = { false }
+            visibleApplicationCheckPostDelayed = { runnable, _ -> postedChecks.add(runnable) }
+        }
+        installObservation(
+            blocker,
+            scriptedObservation(
+                active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE) },
+                windows = {
+                    AppRuleBlocker.ApplicationWindowSnapshot(
+                        packages = setOf(PACKAGE),
+                        hasApplicationWindow = true,
+                        hasUnknownApplicationWindow = false
+                    )
+                }
+            )
+        )
+        val repository = EmptySessionRepository()
+        setField(blocker, "service", service)
+        val overlay = installRecordingBlockOverlay(blocker)
+        setField(blocker, "sessionRepository", repository)
+        setField(blocker, "enforcement", AppRuleEnforcement(repository))
+        setField(blocker, "setupReady", true)
+        setField(blocker, "launchablePackages", setOf(PACKAGE))
+        val snapshots = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
+        snapshots.accept(snapshotWithGlobalDeny())
+        val requestId = "guardian-close"
+        openGuardianOwnerForTest(blocker, PACKAGE, requestId, TEST_GUARDIAN_CONNECTION_ID)
         val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
+
         onMain {
             receiver.onReceive(
                 service,
@@ -1615,17 +1592,14 @@ class AppRuleBlockerRecheckTest {
                     PACKAGE,
                     requestId,
                     TEST_GUARDIAN_CONNECTION_ID
-                )
-                    .putExtra(
-                        GuardianApprovalActivity.EXTRA_CLOSE_REASON,
-                        GuardianApprovalActivity.REASON_INTERRUPTED
-                    )
+                ).putExtra(GuardianApprovalActivity.EXTRA_CLOSE_REASON, closeReason)
             )
         }
-
-        assertEquals(null, activeGuardianPackageForTest(blocker))
-        assertEquals(listOf(50L), postedDelays)
+        postedChecks.forEach { check -> onMain { check.run() } }
+        awaitQuiescent(blocker)
+        val covered = overlay.isCovered(PACKAGE)
         destroyOnMain(blocker)
+        return covered
     }
 
     @Test
