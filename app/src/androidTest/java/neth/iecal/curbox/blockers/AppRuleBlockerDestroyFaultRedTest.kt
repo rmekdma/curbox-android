@@ -1171,6 +1171,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             awaitQuiescent(blocker)
             check(readerCalls.get() == 1) { "the second old refresh entered its package reader" }
+            // Internal state on purpose. Destroy removes the block overlay and cancels the scope,
+            // so a late package scope write has nothing a user could see.
             @Suppress("UNCHECKED_CAST")
             val launchable = getField(blocker, "launchablePackages") as Set<String>
             check(oldPackage !in launchable) { "a refresh replaced the package scope after destroy" }
@@ -1228,6 +1230,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             check(repository.faultExecuted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "evaluator cancellation fault did not execute"
             }
+            // Covers cannot show this: a swallowed cancellation can also end with no cover. The
+            // hook is the only sign that it still propagated, which AGENTS.md requires.
             check(cancellationBoundaryReached.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "CancellationException did not reach the evaluator request boundary"
             }
@@ -1236,6 +1240,10 @@ class AppRuleBlockerDestroyFaultRedTest {
             }
             check(thrown == null) {
                 "nonblocking foreground callback unexpectedly escaped: $thrown"
+            }
+            awaitQuiescent(blocker)
+            check(service.covers.isEmpty()) {
+                "cancelled evaluation covered an app: ${service.covers}"
             }
             check(evaluations.isEmpty()) {
                 "cancelled evaluation unexpectedly published a result"
@@ -1252,6 +1260,9 @@ class AppRuleBlockerDestroyFaultRedTest {
             )
             check(failure.isEmpty()) {
                 failure
+            }
+            check(TARGET_PACKAGE in service.covers) {
+                "the next event did not cover the target: ${service.covers}"
             }
         } finally {
             destroyOnMain(blocker)
