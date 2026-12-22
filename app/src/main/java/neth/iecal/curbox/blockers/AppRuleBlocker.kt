@@ -3547,8 +3547,8 @@ class AppRuleBlocker(
         foregroundEvidenceSuspended = true
         pendingSchedulerWakeByPackage.clear()
         pendingSchedulerWakeGeneration = null
-        // A failed wake cleanup no longer ends the process, which used to take the cover with it,
-        // so it must not skip the steps below.
+        // A failed wake cleanup does not end the process, so nothing else would take the cover
+        // away. It must not skip the steps below.
         containFeatureStep(report = ::logNonFatal) {
             cancelScheduledRechecks()
             scheduleNextSettlementAlarm()
