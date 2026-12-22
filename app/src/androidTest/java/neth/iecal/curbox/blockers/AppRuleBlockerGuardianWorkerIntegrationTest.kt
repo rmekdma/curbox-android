@@ -28,6 +28,7 @@ import java.time.Instant
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -81,7 +82,24 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
 
     @Test
     fun actualGuardianWorkerSendsAllowedOfferForAcceptedRequest() {
-        val fixture = createConfirmationHostFixture(includeRemainingRule = false)
+        val zone = ZoneId.systemDefault()
+        val settings = runBlocking { DataStoreManager(InstrumentationContext.context).settings.first() }
+        val resetTime = LocalTime.of(settings.useDayResetHour, settings.useDayResetMinute)
+        val now = ZonedDateTime.now(zone)
+        val resetToday = now.toLocalDate().atTime(resetTime).atZone(zone)
+        val nextUseDayStart = if (resetToday.isAfter(now)) {
+            resetToday
+        } else {
+            now.toLocalDate().plusDays(1).atTime(resetTime).atZone(zone)
+        }
+        // The rule covers every whole day and the grant outlasts any usage, so the next use day
+        // is the first thing that can change the answer.
+        val seededWallClockMs = nextUseDayStart.minusMinutes(5).toInstant().toEpochMilli()
+        val fixture = createConfirmationHostFixture(
+            includeRemainingRule = false,
+            seededWallClockMs = seededWallClockMs,
+            fixtureGrantMillis = TimeUnit.DAYS.toMillis(2L)
+        )
         fixture.use {
             val gateArmed = fixture.service.expectBroadcast {
                 it.action == AppRuleBlocker.INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE &&
@@ -140,8 +158,6 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 "the result must carry the runtime revision the evaluation was accepted at",
                 result.hasExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_RUNTIME_REVISION)
             )
-            // The fixture pins the wall clock to the instant it granted the allowance.
-            val seededWallClockMs = (fixture.receipt as GuardianApprovalWorkReceipt.Grant).grant.grantedAtMs
             assertEquals(
                 seededWallClockMs,
                 result.getLongExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_CAPTURED_AT_WALL_CLOCK_MS, -1L)
@@ -159,10 +175,10 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
                 ZoneId.systemDefault().id,
                 result.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_EVALUATION_ZONE_ID)
             )
-            assertTrue(
-                "the evaluation must stay valid after the instant it was captured",
-                result.getLongExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_VALID_UNTIL_WALL_CLOCK_MS, -1L) >
-                    seededWallClockMs
+            assertEquals(
+                "the answer must stay valid until the next use day starts",
+                nextUseDayStart.toInstant().toEpochMilli(),
+                result.getLongExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_VALID_UNTIL_WALL_CLOCK_MS, -1L)
             )
             assertEquals(
                 GuardianApprovalPolicyFingerprint.forSettings(fixture.seededSettings),
