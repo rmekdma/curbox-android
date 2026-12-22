@@ -1,7 +1,51 @@
 {
-  "blockedAppGroups": [],
-  "manualFocusGroups": [],
-  "autoDndGroups": [],
+  "blockedAppGroups": [
+    {
+      "id": "blocked-fx-1",
+      "name": "Fixture blocked",
+      "selectedPackages": [
+        "com.fixture.blocked"
+      ],
+      "isActive": true,
+      "temporarilyDisabledUntilMs": 1800006000111
+    }
+  ],
+  "manualFocusGroups": [
+    {
+      "groupId": "manual-fx-1",
+      "groupName": "Fixture deep work",
+      "packages": [
+        "com.fixture.chat"
+      ],
+      "keywords": [
+        "fixture.example"
+      ],
+      "blockMode": "BLOCK_ALL_EXCEPT_SELECTED",
+      "exitable": false,
+      "autoTurnOnDnd": true
+    }
+  ],
+  "autoDndGroups": [
+    {
+      "groupId": "dnd-fx-1",
+      "groupName": "Fixture quiet hours",
+      "autoTurnOnDnd": false,
+      "timeConfig": {
+        "isEveryday": false,
+        "everydayIntervals": [],
+        "dailyIntervals": {
+          "3": [
+            {
+              "startHour": 22,
+              "startMinute": 13,
+              "endHour": 23,
+              "endMinute": 41
+            }
+          ]
+        }
+      }
+    }
+  ],
   "activeManualFocusGroupId": {
     "first": "focus-fx-1",
     "second": 1800000000123
@@ -121,7 +165,28 @@
     "blockAllExceptSupported": true
   },
   "isReelCounterOn": false,
-  "grayscaleGroups": [],
+  "grayscaleGroups": [
+    {
+      "groupId": "gray-fx-1",
+      "groupName": "Fixture gray",
+      "packages": [
+        "com.fixture.video"
+      ],
+      "timeConfig": {
+        "isEveryday": true,
+        "everydayIntervals": [
+          {
+            "startHour": 6,
+            "startMinute": 7,
+            "endHour": 8,
+            "endMinute": 9
+          }
+        ],
+        "dailyIntervals": {}
+      },
+      "isActive": false
+    }
+  ],
   "usageTrackerIgnoredApps": [
     "com.fixture.ignored"
   ],
@@ -141,17 +206,27 @@
     "positionY": 0.05
   },
   "uiHiderConfig": {
-    "isActive": false,
-    "scripts": [],
-    "enabledPresetIds": []
+    "isActive": true,
+    "scripts": [
+      {
+        "id": "script-fx-1",
+        "packageName": "com.fixture.social",
+        "label": "Fixture hide feed",
+        "source": "fixture script source",
+        "isEnabled": false
+      }
+    ],
+    "enabledPresetIds": [
+      "preset-fx-1"
+    ]
   },
   "reelCounterOverlayConfig": {
-    "textSize": 96.0,
-    "textOpacity": 80,
-    "bgColor": 0,
-    "bgOpacity": 0,
-    "positionX": 0.5,
-    "positionY": 0.3
+    "textSize": 41.0,
+    "textOpacity": 63,
+    "bgColor": 1193046,
+    "bgOpacity": 29,
+    "positionX": 0.25,
+    "positionY": 0.75
   },
   "nextWebsiteRecheckTime": 1800001000999,
   "serviceProtectionConfig": {
@@ -160,11 +235,11 @@
     "appBlockerLastAliveMs": 0
   },
   "antiUninstallConfig2": {
-    "isEnabled": false,
-    "mode": "PASSWORD",
-    "passwordHash": "",
-    "timedUnlockDays": 7,
-    "unlockRequestedAtMs": 0
+    "isEnabled": true,
+    "mode": "COOLDOWN",
+    "passwordHash": "hash-fx-sha256",
+    "timedUnlockDays": 13,
+    "unlockRequestedAtMs": 1800007000222
   },
   "settingsChangeDelayConfig2": {
     "isEnabled": true,
@@ -300,5 +375,11 @@
       }
     }
   },
-  "pluginTimes": {}
+  "pluginTimes": {
+    "plugin-fx": {
+      "data": "{\"fixtureMinutes\":19}",
+      "linkedRuleId": "rule-fx-9c3",
+      "revision": "revision-fx-2"
+    }
+  }
 }

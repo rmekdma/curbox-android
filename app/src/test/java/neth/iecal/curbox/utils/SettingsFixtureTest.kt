@@ -2,9 +2,17 @@ package neth.iecal.curbox.utils
 
 import com.google.gson.Gson
 import kotlinx.coroutines.runBlocking
+import neth.iecal.curbox.data.models.AntiUninstallConfig
+import neth.iecal.curbox.data.models.AntiUninstallMode
 import neth.iecal.curbox.data.models.AppGroupEditMode
+import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.data.models.ReelBlockingType
+import neth.iecal.curbox.data.models.ReelCounterOverlayConfig
 import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.data.models.TimeInterval
+import neth.iecal.curbox.data.models.UiHiderConfig
+import neth.iecal.curbox.data.models.UiHiderScript
+import neth.iecal.curbox.plugins.StoredPluginTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -14,6 +22,10 @@ import org.junit.Test
  * Reads a committed settings.json written by production code in 2026-12 and asserts literal
  * values. Gson silently drops unknown keys and unknown enum constants, so a renamed field or
  * enum constant does not fail the read and shows up here only as a missing or default value.
+ * Production left these keys empty or at their defaults, where a rename would go unseen, so their
+ * values are hand edited under the production key names: blockedAppGroups, manualFocusGroups,
+ * autoDndGroups, grayscaleGroups, uiHiderConfig, reelCounterOverlayConfig, antiUninstallConfig2
+ * and pluginTimes.
  * Never regenerate the fixture from the current model: that would hide exactly that break.
  */
 class SettingsFixtureTest {
@@ -51,6 +63,91 @@ class SettingsFixtureTest {
         assertEquals(23f, settings.mindfulMessageConfig.textSize, 0f)
         assertTrue(settings.serviceProtectionConfig.isEnabled)
         assertFalse(settings.serviceProtectionConfig.selfHealWithShizuku)
+    }
+
+    @Test
+    fun appAndFocusGroupsSurvive() {
+        val blocked = settings.blockedAppGroups.single()
+        assertEquals("blocked-fx-1", blocked.id)
+        assertEquals("Fixture blocked", blocked.name)
+        assertEquals(listOf("com.fixture.blocked"), blocked.selectedPackages)
+        assertTrue(blocked.isActive)
+        assertEquals(1_800_006_000_111L, blocked.temporarilyDisabledUntilMs)
+
+        val manual = settings.manualFocusGroups.single()
+        assertEquals("manual-fx-1", manual.groupId)
+        assertEquals("Fixture deep work", manual.groupName)
+        assertEquals(setOf("com.fixture.chat"), manual.packages)
+        assertEquals(setOf("fixture.example"), manual.keywords)
+        assertEquals(FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED, manual.blockMode)
+        assertFalse(manual.exitable)
+        assertTrue(manual.autoTurnOnDnd)
+
+        val dnd = settings.autoDndGroups.single()
+        assertEquals("dnd-fx-1", dnd.groupId)
+        assertEquals("Fixture quiet hours", dnd.groupName)
+        assertFalse(dnd.autoTurnOnDnd)
+        assertFalse(dnd.timeConfig.isEveryday)
+        assertTrue(dnd.timeConfig.everydayIntervals.isEmpty())
+        assertEquals(mapOf(3 to listOf(TimeInterval(22, 13, 23, 41))), dnd.timeConfig.dailyIntervals)
+
+        val grayscale = settings.grayscaleGroups.single()
+        assertEquals("gray-fx-1", grayscale.groupId)
+        assertEquals("Fixture gray", grayscale.groupName)
+        assertEquals(setOf("com.fixture.video"), grayscale.packages)
+        assertEquals(listOf(TimeInterval(6, 7, 8, 9)), grayscale.timeConfig.everydayIntervals)
+        assertFalse(grayscale.isActive)
+    }
+
+    @Test
+    fun uiHiderOverlayAntiUninstallAndPluginStateSurvive() {
+        assertEquals(
+            UiHiderConfig(
+                isActive = true,
+                scripts = listOf(
+                    UiHiderScript(
+                        id = "script-fx-1",
+                        packageName = "com.fixture.social",
+                        label = "Fixture hide feed",
+                        source = "fixture script source",
+                        isEnabled = false
+                    )
+                ),
+                enabledPresetIds = listOf("preset-fx-1")
+            ),
+            settings.uiHiderConfig
+        )
+        assertEquals(
+            ReelCounterOverlayConfig(
+                textSize = 41f,
+                textOpacity = 63,
+                bgColor = 0x123456,
+                bgOpacity = 29,
+                positionX = 0.25f,
+                positionY = 0.75f
+            ),
+            settings.reelCounterOverlayConfig
+        )
+        assertEquals(
+            AntiUninstallConfig(
+                isEnabled = true,
+                mode = AntiUninstallMode.COOLDOWN,
+                passwordHash = "hash-fx-sha256",
+                timedUnlockDays = 13,
+                unlockRequestedAtMs = 1_800_007_000_222L
+            ),
+            settings.antiUninstallConfig2
+        )
+        assertEquals(
+            mapOf(
+                "plugin-fx" to StoredPluginTime(
+                    data = "{\"fixtureMinutes\":19}",
+                    linkedRuleId = "rule-fx-9c3",
+                    revision = "revision-fx-2"
+                )
+            ),
+            settings.pluginTimes
+        )
     }
 
     @Test
