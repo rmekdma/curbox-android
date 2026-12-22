@@ -1662,18 +1662,28 @@ class AppRuleBlockerRecheckTest {
     @Test
     fun suspendedEvidenceResumesOnlyFromTheMatchingModulePackageOutcome() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
-        val blocker = AppRuleBlocker().apply {
+        val fakeScheduler = FakeWakeScheduler()
+        val blocker = AppRuleBlocker(wakeScheduler = fakeScheduler).apply {
             screenInteractiveProvider = { true }
             keyguardLockedProvider = { false }
         }
+        var screenReadable = true
         installObservation(
             blocker,
             scriptedObservation(
-                active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = OTHER_PACKAGE) },
+                active = {
+                    AppRuleBlocker.ActiveWindowSnapshot(
+                        packageName = OTHER_PACKAGE.takeIf { screenReadable }
+                    )
+                },
                 windows = {
                     AppRuleBlocker.ApplicationWindowSnapshot(
-                        packages = linkedSetOf(OTHER_PACKAGE, PACKAGE),
-                        hasApplicationWindow = true,
+                        packages = if (screenReadable) {
+                            linkedSetOf(OTHER_PACKAGE, PACKAGE)
+                        } else {
+                            emptySet()
+                        },
+                        hasApplicationWindow = screenReadable,
                         hasUnknownApplicationWindow = false
                     )
                 }
@@ -1688,17 +1698,26 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         setField(blocker, "suspendedForegroundPackage", PACKAGE)
         setField(blocker, "foregroundEvidenceSuspended", true)
-        val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-        coordinator.accept(snapshotWithGlobalDeny())
 
         onMain { invokePrivate(blocker, "checkCurrentlyVisibleApplications") }
+        awaitQuiescent(blocker)
+        // No rule is set, so nothing is waiting to be checked until the screen cannot be read.
+        assertNull(fakeScheduler.getScheduled(PACKAGE))
+        assertNull(fakeScheduler.getScheduled(OTHER_PACKAGE))
 
-        assertEquals(
-            "suspended recovery must match the suspended package in module outcomes",
-            PACKAGE,
-            getField(blocker, "currentForegroundPackage")
+        screenReadable = false
+        onMain { blocker.onSchedulerWake() }
+
+        // With nothing to read, the app to check again is the one the evidence resumed with.
+        assertTrue(
+            "the app from before the screen went off must be the one that resumed",
+            awaitCondition { fakeScheduler.getScheduled(PACKAGE) != null }
         )
-        assertEquals(false, getField(blocker, "foregroundEvidenceSuspended"))
+        awaitQuiescent(blocker)
+        assertNull(
+            "the app listed first must not take its place",
+            fakeScheduler.getScheduled(OTHER_PACKAGE)
+        )
         destroyOnMain(blocker)
     }
 
