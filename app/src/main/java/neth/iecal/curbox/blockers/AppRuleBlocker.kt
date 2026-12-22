@@ -3549,10 +3549,8 @@ class AppRuleBlocker(
         pendingSchedulerWakeGeneration = null
         // A failed wake cleanup does not end the process, so nothing else would take the cover
         // away. It must not skip the steps below.
-        containFeatureStep(report = ::logNonFatal) {
-            cancelScheduledRechecks()
-            scheduleNextSettlementAlarm()
-        }
+        containFeatureStep(report = ::logNonFatal) { cancelScheduledRechecks() }
+        containFeatureStep(report = ::logNonFatal) { scheduleNextSettlementAlarm() }
         // The worker's SCREEN_OFF outcome also clears the cover, but it is skipped when the
         // session write fails. A cover must never be left on a screen that wakes into keyguard.
         postToOwner("screen off cover clear") { clearBlockOverlay() }
