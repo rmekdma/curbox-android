@@ -20,6 +20,7 @@ import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.ActiveRootFact
 import neth.iecal.curbox.domain.apprules.AppRuleEffects
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
+import neth.iecal.curbox.domain.apprules.AppRuleWakeScheduler
 import neth.iecal.curbox.domain.apprules.ApplicationWindowsFact
 import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.DeterministicForegroundObservationSource
@@ -473,6 +474,31 @@ class AppRuleEnforcementThroughPortsTest {
         assertScreenOffLiftsTheCoverWithNoTimePassing(sessionWritesFail = true)
     }
 
+    /** A failure here does not end the process, so nothing else would take the cover away. */
+    @Test
+    fun screenOffLiftsTheCoverEvenWhenWakesCannotBeCancelled() {
+        val clock = VirtualTimeOwnerPost()
+        Fixture(clock = clock).use { fixture ->
+            clock.advance(0L)
+            fixture.bringToFront(DENIED)
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+            assertTrue("the app was never covered", fixture.windows.isCovered(DENIED))
+
+            fixture.wakeCancelAllFails = true
+            try {
+                fixture.turnScreenOff()
+                awaitQuiescent(fixture.blocker)
+            } finally {
+                // onDestroy cancels the wakes too.
+                fixture.wakeCancelAllFails = false
+            }
+
+            assertFalse("the cover outlived the screen", fixture.windows.isCovered(DENIED))
+            assertTrue("the test must reach the failing cancel", fixture.failedCancelAlls.get() > 0)
+        }
+    }
+
     private fun assertScreenOffLiftsTheCoverWithNoTimePassing(sessionWritesFail: Boolean) {
         val clock = VirtualTimeOwnerPost()
         Fixture(clock = clock).use { fixture ->
@@ -645,6 +671,17 @@ class AppRuleEnforcementThroughPortsTest {
         val windows = RecordingBlockOverlayWindows()
         val effects = RecordingEffects()
         val wakes = FakeWakeScheduler()
+        @Volatile var wakeCancelAllFails = false
+        val failedCancelAlls = AtomicInteger()
+        private val failableWakes = object : AppRuleWakeScheduler by wakes {
+            override fun cancelAll() {
+                if (wakeCancelAllFails) {
+                    failedCancelAlls.incrementAndGet()
+                    throw IllegalStateException("the alarm cannot be cancelled")
+                }
+                wakes.cancelAll()
+            }
+        }
         val sessions: SpentSessions
         val blocker: AppRuleBlocker
 
@@ -681,7 +718,7 @@ class AppRuleEnforcementThroughPortsTest {
                         ),
                         foregroundObservationSource = source,
                         effects = effects,
-                        newWakeScheduler = { wakes },
+                        newWakeScheduler = { failableWakes },
                         newBlockOverlayWindows = { _, _, _ -> windows }
                     )
                 }
