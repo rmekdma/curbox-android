@@ -19,11 +19,9 @@ import neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt
 import neth.iecal.curbox.data.models.GuardianApprovalGrantOrigin
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.domain.apprules.AppRuleEnforcement
-import neth.iecal.curbox.domain.apprules.AppRuleEvaluator
 import neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.AppRuleRecheckPlan
-import neth.iecal.curbox.domain.apprules.AppRulesEvaluation
 import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.DisplayState
@@ -39,7 +37,6 @@ import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.domain.apprules.SourceOrderIdentity
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
-import neth.iecal.curbox.utils.UseDayResetTime
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -1188,94 +1185,46 @@ class AppRuleBlockerRecheckTest {
         installRecordingBlockOverlay(blocker)
         setField(blocker, "setupReady", true)
         val connectionId = "guardian-connection-current"
-        val currentRequestId = "guardian-screen-current"
-        openGuardianOwnerForTest(blocker, PACKAGE, currentRequestId, connectionId)
+        setField(blocker, "serviceConnectionId", connectionId)
         val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
-
-        onMain {
+        fun send(
+            action: String,
+            packageName: String,
+            requestId: String,
+            previousRequestId: String? = null
+        ) = onMain {
             receiver.onReceive(
                 service,
-                guardianLifecycleIntent(
-                    GuardianApprovalActivity.INTENT_ACTION_OPENED,
-                    PACKAGE,
-                    "guardian-screen-old",
-                    connectionId
-                )
+                guardianLifecycleIntent(action, packageName, requestId, connectionId, previousRequestId)
             )
         }
-        assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
-        assertEquals(
-            currentRequestId,
-            (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-                .currentOwnerOnMain()?.screenRequestId
-        )
+        fun open(packageName: String, requestId: String, previousRequestId: String? = null) =
+            send(GuardianApprovalActivity.INTENT_ACTION_OPENED, packageName, requestId, previousRequestId)
+        fun close(packageName: String, requestId: String) =
+            send(GuardianApprovalActivity.INTENT_ACTION_CLOSED, packageName, requestId)
+        // A new screen that names no screen to replace is registered only while no screen is open.
+        // So a silent answer to such a probe shows the current screen is still open.
+        fun probe(requestId: String) = open(PACKAGE, requestId)
 
-        onMain {
-            receiver.onReceive(
-                service,
-                guardianLifecycleIntent(
-                    GuardianApprovalActivity.INTENT_ACTION_CLOSED,
-                    OTHER_PACKAGE,
-                    currentRequestId,
-                    connectionId
-                )
-            )
-        }
-        assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
+        open(PACKAGE, "current")
+        assertEquals(listOf("current"), registeredScreens(service))
 
-        val replacementRequestId = "guardian-screen-replacement"
-        onMain {
-            receiver.onReceive(
-                service,
-                guardianLifecycleIntent(
-                    GuardianApprovalActivity.INTENT_ACTION_OPENED,
-                    PACKAGE,
-                    replacementRequestId,
-                    connectionId,
-                    previousScreenRequestId = currentRequestId
-                )
-            )
-        }
-        assertEquals(
-            replacementRequestId,
-            (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-                .currentOwnerOnMain()?.screenRequestId
-        )
+        open(PACKAGE, "stale")
+        open(OTHER_PACKAGE, "current")
+        close(OTHER_PACKAGE, "current")
+        probe("probe-after-other-package")
+        assertEquals(listOf("current"), registeredScreens(service))
 
-        onMain {
-            receiver.onReceive(
-                service,
-                guardianLifecycleIntent(
-                    GuardianApprovalActivity.INTENT_ACTION_CLOSED,
-                    PACKAGE,
-                    currentRequestId,
-                    connectionId
-                )
-            )
-        }
-        assertEquals(
-            replacementRequestId,
-            (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-                .currentOwnerOnMain()?.screenRequestId
-        )
+        open(PACKAGE, "replacement", previousRequestId = "current")
+        assertEquals(listOf("current", "replacement"), registeredScreens(service))
 
-        onMain {
-            receiver.onReceive(
-                service,
-                guardianLifecycleIntent(
-                    GuardianApprovalActivity.INTENT_ACTION_CLOSED,
-                    PACKAGE,
-                    replacementRequestId,
-                    connectionId
-                )
-            )
-        }
-        assertEquals(null, activeGuardianPackageForTest(blocker))
-        assertEquals(
-            null,
-            (getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator)
-                .currentOwnerOnMain()
-        )
+        close(PACKAGE, "current")
+        probe("probe-after-old-close")
+        assertEquals(listOf("current", "replacement"), registeredScreens(service))
+
+        close(PACKAGE, "replacement")
+        probe("after-close")
+        assertEquals(listOf("current", "replacement", "after-close"), registeredScreens(service))
         destroyOnMain(blocker)
     }
 
@@ -1292,105 +1241,44 @@ class AppRuleBlockerRecheckTest {
         )
 
     @Test
-    fun currentScreenRebindsAfterReconnectAndRejectsOldConnectionCommands() {
+    fun currentScreenRejectsCommandsFromAnOldServiceConnection() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
         val blocker = AppRuleBlocker()
-        val queuedDispatcher = QueuedDispatcher()
         val connectionId = "guardian-connection-reconnected"
         val oldConnectionId = "guardian-connection-old"
-        val screenRequestId = "guardian-screen-live"
-        val operationId = "guardian-operation-live"
-        val receipt = GuardianApprovalWorkReceipt.RuleSkip(
-            ruleId = "usage",
-            useDayId = "2026-10-07",
-            skipFromMs = 1_791_360_000_000L,
-            skipUntilMs = 1_791_360_900_000L,
-            useDayGenerationStartedAtMs = 1_791_360_000_000L
-        )
-        val currentCheckId = "check-after-reconnect"
         setField(blocker, "service", service)
         installRecordingBlockOverlay(blocker)
         setField(blocker, "setupReady", true)
-        setField(blocker, "scope", CoroutineScope(SupervisorJob() + queuedDispatcher))
         setField(blocker, "serviceConnectionId", connectionId)
-        (getField(blocker, "lifecycleGeneration") as AtomicLong).set(2L)
         val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
-        val coordinator = getField(blocker, "guardianApprovalCoordinator") as GuardianApprovalCoordinator
+        fun send(action: String, requestId: String, fromConnectionId: String) = onMain {
+            receiver.onReceive(
+                service,
+                guardianLifecycleIntent(action, PACKAGE, requestId, fromConnectionId)
+            )
+        }
+        fun stateRequests() = service.sentBroadcasts.filter {
+            it.action == GuardianApprovalActivity.INTENT_ACTION_STATE_REQUEST
+        }.map { it.getStringExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID) }
 
-        onMain {
-            receiver.onReceive(
-                service,
-                guardianLifecycleIntent(
-                    GuardianApprovalActivity.INTENT_ACTION_OPENED,
-                    PACKAGE,
-                    screenRequestId,
-                    connectionId
-                )
-            )
-        }
-        assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
-        assertEquals(
-            LifecycleGeneration(2L),
-            coordinator.currentOwnerOnMain()?.lifecycleGeneration
-        )
+        send(GuardianApprovalActivity.INTENT_ACTION_OPENED, "live", connectionId)
+        assertEquals(listOf("live"), registeredScreens(service))
+        assertTrue(stateRequests().isEmpty())
 
-        onMain {
-            receiver.onReceive(
-                service,
-                approvalCheckIntent(
-                    action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER,
-                    screenRequestId = screenRequestId,
-                    operationId = operationId,
-                    checkId = currentCheckId,
-                    receipt = receipt,
-                    connectionId = connectionId
-                )
-            )
-        }
-        assertEquals(
-            GuardianApprovalCoordinator.Confirmation(
-                operationId = operationId,
-                checkId = currentCheckId,
-                receipt = receipt,
-                phase = GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-            ),
-            coordinator.currentOwnerOnMain()?.confirmation
-        )
+        // The old connection is not registered again. It is told the current connection.
+        send(GuardianApprovalActivity.INTENT_ACTION_OPENED, "live", oldConnectionId)
+        assertEquals(listOf("live"), registeredScreens(service))
+        assertEquals(listOf(connectionId), stateRequests())
 
-        onMain {
-            receiver.onReceive(
-                service,
-                approvalCheckIntent(
-                    action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY,
-                    screenRequestId = screenRequestId,
-                    operationId = operationId,
-                    checkId = "old-check",
-                    receipt = receipt,
-                    connectionId = oldConnectionId
-                )
-            )
-        }
-        onMain {
-            receiver.onReceive(
-                service,
-                guardianLifecycleIntent(
-                    GuardianApprovalActivity.INTENT_ACTION_CLOSED,
-                    PACKAGE,
-                    "old-screen",
-                    connectionId
-                )
-            )
-        }
-        assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
-        assertEquals(
-            GuardianApprovalCoordinator.Confirmation(
-                operationId = operationId,
-                checkId = currentCheckId,
-                receipt = receipt,
-                phase = GuardianApprovalCoordinator.ConfirmationPhase.CHECKING
-            ),
-            coordinator.currentOwnerOnMain()?.confirmation
-        )
+        // Its close is ignored: a new screen is not registered while the live one is open.
+        send(GuardianApprovalActivity.INTENT_ACTION_CLOSED, "live", oldConnectionId)
+        send(GuardianApprovalActivity.INTENT_ACTION_OPENED, "probe", connectionId)
+        assertEquals(listOf("live"), registeredScreens(service))
+
+        // The same close from the current connection does close it.
+        send(GuardianApprovalActivity.INTENT_ACTION_CLOSED, "live", connectionId)
+        send(GuardianApprovalActivity.INTENT_ACTION_OPENED, "next", connectionId)
+        assertEquals(listOf("live", "next"), registeredScreens(service))
         destroyOnMain(blocker)
     }
 
@@ -1496,6 +1384,12 @@ class AppRuleBlockerRecheckTest {
         )
         destroyOnMain(blocker)
     }
+
+    /** The screen requests the service acknowledged, in order. */
+    private fun registeredScreens(service: RecordingService): List<String?> =
+        service.sentBroadcasts
+            .filter { it.action == GuardianApprovalActivity.INTENT_ACTION_SCREEN_REGISTERED }
+            .map { it.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID) }
 
     private fun openGuardianOwnerForTest(
         blocker: AppRuleBlocker,
@@ -1607,190 +1501,155 @@ class AppRuleBlockerRecheckTest {
         val nowMs = System.currentTimeMillis()
         val useDayId = ConfigurableUseDayCalculator().idAt(nowMs)
         val targetGroup = AppRuleAppGroup("target", "Target", listOf(PACKAGE))
-        val snapshot = AppRuleSnapshot(
-            appGroups = listOf(targetGroup),
-            appRules = listOf(
-                AppRule(
-                    id = "usage",
-                    name = "Usage limit",
-                    weekdays = (0..6).toSet(),
-                    startMinute = 0,
-                    endMinute = 0,
-                    scope = AppRuleScope.forGroup(targetGroup.id),
-                    allowedMinutes = 0
-                ),
-                AppRule(
-                    id = "night",
-                    name = "Night restriction",
-                    weekdays = (0..6).toSet(),
-                    startMinute = 0,
-                    endMinute = 0,
-                    scope = AppRuleScope(includeAllApps = true),
-                    allowedMinutes = 0,
-                    guardianExtraTimeAllowed = false
-                )
-            )
-        ).normalized()
-        val grantedOverrides = AppRuleGuardianOverrides.grant(
-            state = AppRuleOverrideState(useDayId = useDayId),
+        val usageRule = AppRule(
+            id = "usage",
+            name = "Usage limit",
+            weekdays = (0..6).toSet(),
+            startMinute = 0,
+            endMinute = 0,
+            scope = AppRuleScope.forGroup(targetGroup.id),
+            allowedMinutes = 0
+        )
+        val nightRule = AppRule(
+            id = "night",
+            name = "Night restriction",
+            weekdays = (0..6).toSet(),
+            startMinute = 0,
+            endMinute = 0,
+            scope = AppRuleScope(includeAllApps = true),
+            allowedMinutes = 0,
+            guardianExtraTimeAllowed = false
+        )
+        val grant = GuardianApprovalGrantReceipt(
             ruleId = "usage",
             useDayId = useDayId,
-            grantedMillis = 10 * 60_000L,
+            grantedAtMs = nowMs,
+            grantedMillis = 10 * 60_000L
+        )
+        val grantedOverrides = AppRuleGuardianOverrides.grant(
+            state = AppRuleOverrideState(useDayId = useDayId),
+            ruleId = grant.ruleId,
+            useDayId = useDayId,
+            grantedMillis = grant.grantedMillis,
             grantedAtMs = nowMs
         )
-        val actualEvaluation = AppRuleEvaluator.evaluate(
-            snapshot = snapshot,
-            packageName = PACKAGE,
-            useDayId = useDayId,
-            sessions = emptyList(),
-            nowMs = nowMs,
-            resetTime = UseDayResetTime(),
-            overrides = grantedOverrides,
-            availablePackages = setOf(PACKAGE)
-        )
-
-        assertEquals(listOf("night"), actualEvaluation.denyingRules.map { it.ruleId })
-        assertTrue(actualEvaluation.evaluations.single { it.ruleId == "usage" }.isAllowed)
-
-        val service = RecordingService().also {
-            it.attach(InstrumentationContext.context)
-            it.lastBackPressTimeStamp = 0L
+        val screenRequestId = "screen-direct-grant"
+        fun dismissals(service: RecordingService) = service.sentBroadcasts.filter {
+            it.action == GuardianApprovalActivity.INTENT_ACTION_AUTO_DISMISS
         }
-        val guardianActivities = CopyOnWriteArrayList<Intent>()
-        val evaluations = CopyOnWriteArrayList<AppRulesEvaluation>()
-        val enforcementOutcomes = CopyOnWriteArrayList<DecisionOutcome.EnforcementOutcome>()
-        service.startActivityObserver = { intent ->
-            if (intent.component?.className == GuardianApprovalActivity::class.java.name) {
-                guardianActivities += intent
+
+        /** A denied or allowed app in front with its grant stored, then its screen opens. */
+        fun openScreenOverApp(
+            rules: List<AppRule>,
+            check: (AppRuleBlocker, RecordingService, RecordingBlockOverlayWindows) -> Unit
+        ) {
+            val service = RecordingService().also {
+                it.attach(InstrumentationContext.context)
+                it.lastBackPressTimeStamp = 0L
             }
-        }
-        val blocker = AppRuleBlocker().apply {
-            wallClockMsProvider = { nowMs }
-            elapsedRealtimeMsProvider = { SystemClock.elapsedRealtime() }
-            screenInteractiveProvider = { true }
-            keyguardLockedProvider = { false }
-            evaluationResultObserver = { evaluations += it }
-            decisionOutcomeSinkObserver = { outcome ->
-                if (outcome is DecisionOutcome.EnforcementOutcome &&
-                    outcome.packageDecisions.any { it.packageName == PACKAGE }
-                ) {
-                    enforcementOutcomes += outcome
-                }
+            val blocker = AppRuleBlocker().apply {
+                wallClockMsProvider = { nowMs }
+                elapsedRealtimeMsProvider = { SystemClock.elapsedRealtime() }
+                screenInteractiveProvider = { true }
+                keyguardLockedProvider = { false }
             }
-        }
-        installObservation(
-            blocker,
-            scriptedObservation(
-                active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE) },
-                windows = {
-                    AppRuleBlocker.ApplicationWindowSnapshot(
-                        packages = setOf(PACKAGE),
-                        hasApplicationWindow = true,
-                        hasUnknownApplicationWindow = false
-                    )
-                }
-            )
-        )
-        val repository = EmptySessionRepository()
-
-        try {
-            setField(blocker, "service", service)
-            installRecordingBlockOverlay(blocker)
-            setField(blocker, "sessionRepository", repository)
-            setField(blocker, "enforcement", AppRuleEnforcement(repository))
-            setField(blocker, "setupReady", true)
-            setField(blocker, "serviceConnectionId", TEST_GUARDIAN_CONNECTION_ID)
-            setField(blocker, "launchablePackages", setOf(PACKAGE))
-            setField(blocker, "overrideState", grantedOverrides)
-            val snapshotCoordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-            snapshotCoordinator.accept(snapshot)
-
-            fun checkPackage() = sendWindowEventOnMain(blocker, PACKAGE)
-
-            checkPackage()
-            assertTrue(
-                "the foreground event must reach rule evaluation; evaluations=${evaluations.map { evaluation -> evaluation.denyingRules.map { it.ruleId } }}, outcomes=${enforcementOutcomes.map { it.packageDecisions }}",
-                awaitCondition { evaluations.isNotEmpty() }
-            )
-            assertEquals(listOf("night"), evaluations.first().denyingRules.map { it.ruleId })
-            assertTrue(
-                "the denied foreground decision must publish; outcomes=${enforcementOutcomes.map { it.packageDecisions }}",
-                awaitCondition { enforcementOutcomes.isNotEmpty() }
-            )
-            assertEquals(
-                listOf("night"),
-                enforcementOutcomes.first().packageDecisions
-                    .firstOrNull { it.packageName == PACKAGE }?.denyingRuleIds
-            )
-            awaitQuiescent(blocker)
-            // The Activity, not the service, opens the screen; it registers itself with OPENED.
-            val screenRequestId = "screen-direct-grant"
-            openGuardianOwnerForTest(blocker, PACKAGE, screenRequestId, TEST_GUARDIAN_CONNECTION_ID)
-            val coordinator = getField(
+            installObservation(
                 blocker,
-                "guardianApprovalCoordinator"
-            ) as GuardianApprovalCoordinator
-            val grantReceipt = GuardianApprovalGrantReceipt(
-                ruleId = "usage",
-                useDayId = useDayId,
-                grantedAtMs = nowMs,
-                grantedMillis = 10 * 60_000L
+                scriptedObservation(
+                    active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE) },
+                    windows = {
+                        AppRuleBlocker.ApplicationWindowSnapshot(
+                            packages = setOf(PACKAGE),
+                            hasApplicationWindow = true,
+                            hasUnknownApplicationWindow = false
+                        )
+                    }
+                )
             )
-            val workReceipt = GuardianApprovalWorkReceipt.Grant(
-                grant = grantReceipt,
-                origin = neth.iecal.curbox.data.models.GuardianApprovalGrantOrigin.DIRECT,
-                useDayGenerationStartedAtMs = 0L
-            )
-            val operationId = "direct-grant-$screenRequestId"
-            val checkId = "direct-check-$screenRequestId"
-            assertTrue(
-                onMain {
-                    coordinator.beginConfirmation(
-                        screenRequestId,
-                        operationId,
-                        checkId,
-                        workReceipt
+            val repository = EmptySessionRepository()
+            val snapshot = AppRuleSnapshot(appGroups = listOf(targetGroup), appRules = rules)
+                .normalized()
+            try {
+                setField(blocker, "service", service)
+                val overlay = installRecordingBlockOverlay(blocker)
+                setField(blocker, "sessionRepository", repository)
+                setField(blocker, "enforcement", AppRuleEnforcement(repository))
+                setField(blocker, "setupReady", true)
+                setField(blocker, "serviceConnectionId", TEST_GUARDIAN_CONNECTION_ID)
+                setField(blocker, "launchablePackages", setOf(PACKAGE))
+                setField(blocker, "overrideState", grantedOverrides)
+                (getField(blocker, "snapshot") as AppRuleSnapshotCoordinator).accept(snapshot)
+                installStoredSettingsInput(
+                    blocker,
+                    StoredSettingsInput(
+                        Settings(appRuleSnapshot = snapshot, appRuleOverrideState = grantedOverrides)
                     )
-                }
-            )
-            val owner = coordinator.currentOwnerOnMain() ?: error("The approval screen should own the request.")
-            assertTrue(
+                )
+                sendWindowEventOnMain(blocker, PACKAGE)
+                awaitQuiescent(blocker)
+                val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
                 onMain {
-                    coordinator.completeConfirmation(
-                        GuardianApprovalCoordinator.CheckIdentity(
+                    receiver.onReceive(
+                        service,
+                        guardianLifecycleIntent(
+                            GuardianApprovalActivity.INTENT_ACTION_OPENED,
+                            PACKAGE,
                             screenRequestId,
-                            operationId,
-                            checkId,
-                            owner.lifecycleGeneration
+                            TEST_GUARDIAN_CONNECTION_ID
                         )
                     )
                 }
-            )
-            checkPackage()
+                check(blocker, service, overlay)
+            } finally {
+                destroyOnMain(blocker)
+            }
+        }
 
+        // Without the night rule the grant opens the app, so this setup does dismiss a screen.
+        openScreenOverApp(listOf(usageRule)) { _, service, _ ->
+            assertTrue(awaitCondition { dismissals(service).isNotEmpty() })
+        }
+
+        openScreenOverApp(listOf(usageRule, nightRule)) { blocker, service, overlay ->
+            assertTrue(awaitCondition { overlay.isCovered(PACKAGE) })
+            val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
+            onMain {
+                receiver.onReceive(
+                    service,
+                    approvalCheckIntent(
+                        action = GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED,
+                        screenRequestId = screenRequestId,
+                        operationId = "direct-grant",
+                        checkId = "direct-check",
+                        receipt = GuardianApprovalWorkReceipt.Grant(
+                            grant = grant,
+                            origin = GuardianApprovalGrantOrigin.DIRECT,
+                            useDayGenerationStartedAtMs = 0L
+                        ),
+                        connectionId = TEST_GUARDIAN_CONNECTION_ID
+                    )
+                )
+            }
             assertTrue(
-                "the post grant package evaluation must complete",
-                awaitCondition { evaluations.size >= 2 }
+                "the service must answer that another rule still denies the app",
+                awaitCondition {
+                    service.sentBroadcasts.any {
+                        it.action == GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT &&
+                            it.getStringExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS) ==
+                            GuardianApprovalActivity.CONFIRMATION_STATUS_REMAINING
+                    }
+                }
             )
-            assertEquals(
-                listOf("night"),
-                evaluations.last().denyingRules.map { it.ruleId }
-            )
-            assertTrue(
-                "the post grant enforcement decision must complete",
-                awaitCondition { enforcementOutcomes.size >= 2 }
-            )
+            assertTrue(overlay.isCovered(PACKAGE))
+
+            sendWindowEventOnMain(blocker, PACKAGE)
             awaitQuiescent(blocker)
 
-            assertEquals(
-                "the service must not launch a guardian screen, before or after a direct grant",
-                0,
-                guardianActivities.size
-            )
-            assertEquals(PACKAGE, activeGuardianPackageForTest(blocker))
-            assertEquals(screenRequestId, coordinator.currentOwnerOnMain()?.screenRequestId)
-        } finally {
-            destroyOnMain(blocker)
+            assertTrue(overlay.isCovered(PACKAGE))
+            // A second entry would mean the cover was lifted and put back.
+            assertEquals(listOf(PACKAGE), overlay.shown.toList())
+            assertTrue("the current screen must stay open", dismissals(service).isEmpty())
+            assertTrue(noGuardianLaunch(service))
         }
     }
 
