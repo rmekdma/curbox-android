@@ -5,6 +5,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/lib/device-test-common.ps1"
+. "$PSScriptRoot/lib/broken-settings-screens.ps1"
 
 function Assert-InstrumentationApk([string]$ApkPath, [string]$ExpectedHash, [string]$BuildToolsDirectory) {
     if (-not (Test-Path -LiteralPath $ApkPath -PathType Leaf) -or (Get-FileHash -LiteralPath $ApkPath -Algorithm SHA256).Hash -ne $ExpectedHash) { throw 'Instrumentation APK hash mismatch.' }
@@ -52,10 +53,16 @@ function Invoke-CurboxInstrumentation {
         if ($installed -notmatch '^package:(/data/app/[A-Za-z0-9_./~=-]+/base\.apk)$') { throw 'Cannot identify installed instrumentation APK.' }
         $installedHash = Get-TestDeviceShellOutput -Command "sha256sum $($Matches[1])"
         if ($installedHash -notmatch '^([a-fA-F0-9]{64})\s' -or $Matches[1] -ne $InstrumentationApkSha256) { throw 'Installed instrumentation APK hash mismatch.' }
+        # An interrupted earlier run can leave a broken settings.json that would fail the suite.
+        if (Restore-DeviceSettingsBackup) { Write-Host 'Restored settings.json from the backup of an earlier run.' }
         $runner = 'neth.iecal.curbox.debug.test/neth.iecal.curbox.testing.CurboxTestRunner'
         $output = Get-TestDeviceShellOutput -Command "am instrument -w -r $runner"
         Write-Output $output
+        $skipped = @(Get-InstrumentationSkippedTests $output)
+        Write-Output "Skipped: $($skipped.Count)"
+        $skipped | ForEach-Object { Write-Output "  $_" }
         if ($output -notmatch '(?m)^OK \([1-9][0-9]* tests?\)' -or $output -match '(?m)^(FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED)') { throw 'Instrumentation did not report success.' }
+        Invoke-BrokenSettingsScreens
     } finally { $env:ANDROID_SERIAL = $previousSerial }
 }
 if ($MyInvocation.InvocationName -ne '.') { Invoke-CurboxInstrumentation @PSBoundParameters }
