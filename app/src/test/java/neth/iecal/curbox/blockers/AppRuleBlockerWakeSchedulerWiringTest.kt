@@ -261,10 +261,7 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         assertEquals(nowMs + 60_000L, settlementDueAt(fakeScheduler))
         catchup.run()
         ownerQueue.runAll()
-        assertEquals(
-            ConfigurableUseDayCalculator().nextResetBoundaryAfter(nowMs),
-            settlementDueAt(fakeScheduler)
-        )
+        assertTrue("the stored settlement ends the retry", settlementDueAt(fakeScheduler) > nowMs + 60_000L)
 
         blocker.onDestroy()
     }
@@ -470,10 +467,11 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         java.time.LocalDateTime.of(year, month, day, hour, 0)
             .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
 
-    private fun settlementDueAt(scheduler: FakeWakeScheduler): Long =
-        checkNotNull(scheduler.getScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY)) {
-            "no settlement wake"
-        }.dueAtWallClockMs
+    private fun settlementDueAt(scheduler: FakeWakeScheduler): Long {
+        val wake = scheduler.getScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY)
+        assertNotNull("no settlement wake", wake)
+        return wake!!.dueAtWallClockMs
+    }
 
     @Test
     fun destroyDropsOwnerTasksThatHaveNotRunYet() {

@@ -108,6 +108,14 @@ class LateSettlementReproTest {
         scheduler.advanceWhenQuiescent(blocker, 2 * HOUR_MS)
 
         assertEquals("settlements before the reset", 1, settlementRuns.get())
+
+        // It is now 14:00, so a 13:00 reset puts a boundary behind the noon settlement.
+        changeSettingsAndAwaitApply { it.copy(useDayResetHour = 13) }
+        scheduler.fireDueWakesWhenQuiescent(blocker)
+        turnScreenOff()
+        scheduler.fireDueWakesWhenQuiescent(blocker)
+
+        assertEquals("one more settlement for the new boundary", 2, settlementRuns.get())
     }
 
     /** A */
