@@ -73,6 +73,7 @@ class AppRuleBlockerDeadWorkerReportTest {
 
     private fun worker() = SerializedDecisionWorker(
         lifecycleGeneration = LifecycleGeneration(1L),
+        firstWorkerOfConnection = false,
         acceptedRuntime = AcceptedRuleRuntimeSnapshot(
             RuleRuntimeSnapshot(
                 snapshot = AppRuleSnapshot(),

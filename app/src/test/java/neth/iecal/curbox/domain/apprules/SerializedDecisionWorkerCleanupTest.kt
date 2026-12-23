@@ -204,6 +204,7 @@ class SerializedDecisionWorkerCleanupTest {
         val accepted = settings
         return SerializedDecisionWorker(
             lifecycleGeneration = LifecycleGeneration(1L),
+            firstWorkerOfConnection = false,
             acceptedRuntime = AcceptedRuleRuntimeSnapshot(
                 RuleRuntimeSnapshot(
                     snapshot = accepted.appRuleSnapshot,
