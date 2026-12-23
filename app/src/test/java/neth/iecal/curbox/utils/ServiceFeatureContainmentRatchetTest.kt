@@ -14,7 +14,11 @@ import org.junit.Test
  * 3. `onReceive`의 본문은 `containFeatureStep`이나 `try`로 시작한다. main thread에서 도는 receiver가 던지면 process가 끝난다.
  *    첫 줄만 보므로 본문 전체를 감쌌는지, post한 task를 감쌌는지는 review가 본다.
  *
- * 검사 범위는 service process에서 도는 코드다. process는 정적으로 알 수 없어 file 목록으로 정한다.
+ * 4. 다른 앱에 열린 receiver(`RECEIVER_EXPORTED`, flag 없는 `registerReceiver`)를 늘릴 수 없다. 열린 receiver는 다른 앱이
+ *    broadcast 하나로 차단을 풀 수 있게 한다. 앱 안의 action을 package 없이 보낼 수도 없다. Android 14부터 그런
+ *    broadcast는 열리지 않은 receiver에 닿지 않아, 조용히 끊긴다. 4는 process를 가리지 않고 app의 production 코드를 본다.
+ *
+ * 1~3의 검사 범위는 service process에서 도는 코드다. process는 정적으로 알 수 없어 file 목록으로 정한다.
  * 뺀 것(main process): services/의 JobService 셋, receivers/BootReceiver, nfc/, SettingsChangeDelayUtils, ui/fragments.
  * 목록에 없는 file과 kind의 허용은 0이다. 줄면 허용도 같이 내린다.
  */
@@ -71,6 +75,53 @@ class ServiceFeatureContainmentRatchetTest {
     private val uncontainedReceiver = Regex(
         """\bfun\s+onReceive\s*\([^)]*\)\s*\{(?!\s*(?:containFeatureStep|try)\b)"""
     )
+
+    private val exportedCeilings: Map<String, Allowed> = mapOf(
+        "blockers/AppRuleBlocker.kt" to Allowed(
+            4,
+            "설정 refresh는 기기 test 하네스가 shell로 보낸다. package와 화면 event는 system broadcast다. test gate는 debug용이다.",
+        ),
+        "ui/activity/GuardianApprovalActivity.kt" to Allowed(1, "debug build의 test gate다."),
+    )
+
+    /** `ContextCompat`을 거치지 않아 export flag를 빠뜨리기 쉬운 `registerReceiver(` 호출. */
+    private val rawRegisterCeilings: Map<String, Allowed> = mapOf(
+        "domain/apprules/AndroidAppRuleWakeScheduler.kt" to Allowed(1, "생성자로 받은 함수다. 실제 등록은 NOT_EXPORTED다."),
+        "plugins/PluginServiceHost.kt" to Allowed(1, "화면 system broadcast만 받는다."),
+        "services/NodePickerService.kt" to Allowed(2, "API 33 이상은 NOT_EXPORTED다. 그 아래는 flag가 없고 picker를 끄기만 한다."),
+        "trackers/AppUsageTracker.kt" to Allowed(1, "화면 system broadcast만 받는다."),
+    )
+
+    private val exported = Regex("""\bRECEIVER_EXPORTED\b""")
+
+    private val rawRegister = Regex("""(?<!ContextCompat\.)\bregisterReceiver\s*\(""")
+
+    private val implicitOwnBroadcast = Regex(
+        """\bIntent\(\s*(?:action|[\w.]*(?:INTENT_ACTION_\w+|ADD_NEW_INTENT|NodePicker\.ACTION_\w+))\s*\)(?!\s*\.\s*setPackage\b)"""
+    )
+
+    private fun appSources(): Map<String, File> =
+        listOf("main", "full", "sync").flatMap { set ->
+            val root = File("src/$set/java/neth/iecal/curbox")
+            root.walkTopDown().filter { it.isFile && it.extension == "kt" }
+                .map { it.relativeTo(root).invariantSeparatorsPath to it }
+                .toList()
+        }.toMap().also {
+            assertTrue("검사한 file이 너무 적다. 작업 디렉터리를 확인하라", "blockers/ReelBlocker.kt" in it && it.size > 100)
+        }
+
+    private fun countProblems(regex: Regex, ceilings: Map<String, Allowed>, message: String): List<String> =
+        appSources().mapNotNull { (path, file) ->
+            val actual = regex.findAll(code(file)).count()
+            val allowed = ceilings[path]
+            val ceiling = allowed?.count ?: 0
+            when {
+                actual > ceiling -> "$path: ${actual}회 > 허용 $ceiling. $message" +
+                    (allowed?.let { " (이미 허용한 이유: ${it.reason})" } ?: "")
+                actual < ceiling -> "$path: ${actual}회 < 허용 $ceiling. 허용을 $actual 로 낮춰라."
+                else -> null
+            }
+        }
 
     private fun code(file: File): String {
         val noBlock = Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL)
@@ -143,6 +194,27 @@ class ServiceFeatureContainmentRatchetTest {
                     "본문을 containFeatureStep(neth.iecal.curbox.services)으로 감싸라."
             }
         }
+        assertTrue(problems.joinToString("\n"), problems.isEmpty())
+    }
+
+    @Test
+    fun receiversStayClosedToOtherApps() {
+        val problems = countProblems(
+            exported, exportedCeilings,
+            "`RECEIVER_EXPORTED` receiver는 다른 앱이 부를 수 있다. ContextCompat.RECEIVER_NOT_EXPORTED를 써라.",
+        ) + countProblems(
+            rawRegister, rawRegisterCeilings,
+            "flag 없는 `registerReceiver`는 다른 앱에 열릴 수 있다. ContextCompat.registerReceiver에 NOT_EXPORTED를 줘라.",
+        )
+        assertTrue(problems.joinToString("\n"), problems.isEmpty())
+    }
+
+    @Test
+    fun ownBroadcastsNameThePackage() {
+        val problems = countProblems(
+            implicitOwnBroadcast, emptyMap(),
+            "package 없는 broadcast는 Android 14부터 NOT_EXPORTED receiver에 닿지 않는다. 바로 뒤에 .setPackage(...)를 붙여라.",
+        )
         assertTrue(problems.joinToString("\n"), problems.isEmpty())
     }
 }

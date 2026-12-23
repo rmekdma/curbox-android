@@ -69,7 +69,7 @@ class GrayscaleViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun requestGrayscaleRefresh() {
-        val intent = Intent(GrayScaleFilter.INTENT_ACTION_REFRESH_GRAYSCALE)
+        val intent = Intent(GrayScaleFilter.INTENT_ACTION_REFRESH_GRAYSCALE).setPackage(getApplication<Application>().packageName)
         getApplication<Application>().sendBroadcast(intent)
     }
 }

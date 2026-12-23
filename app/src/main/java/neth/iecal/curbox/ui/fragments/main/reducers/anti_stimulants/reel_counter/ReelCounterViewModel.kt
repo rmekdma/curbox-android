@@ -108,7 +108,7 @@ class ReelCounterViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun requestReelCounterRefresh() {
-        val intent = Intent(ReelsCountTracker.INTENT_ACTION_REFRESH_REEL_COUNTER)
+        val intent = Intent(ReelsCountTracker.INTENT_ACTION_REFRESH_REEL_COUNTER).setPackage(application.packageName)
         application.sendBroadcast(intent)
     }
 

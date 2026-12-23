@@ -68,7 +68,7 @@ class AutoDndViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun requestFocusBlockerRefresh() {
-        val intent = Intent(FocusModeBlocker.INTENT_ACTION_REFRESH_FOCUS_MODE)
+        val intent = Intent(FocusModeBlocker.INTENT_ACTION_REFRESH_FOCUS_MODE).setPackage(getApplication<Application>().packageName)
         getApplication<Application>().sendBroadcast(intent)
     }
 }

@@ -1,20 +1,18 @@
 package neth.iecal.curbox.blockers.uihider
 
-import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Context.RECEIVER_EXPORTED
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Rect
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import neth.iecal.curbox.R
 import neth.iecal.curbox.blockers.BaseBlocker
 import neth.iecal.curbox.services.BaseBlockingService
@@ -57,17 +55,17 @@ class NodePicker : BaseBlocker(), NodePickerOverlay.Listener {
         this.service = service
     }
 
-    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     fun setupReceivers() {
         val filter = IntentFilter().apply {
             addAction(ACTION_OPEN)
             addAction(ACTION_STOP)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            service.registerReceiver(receiver, filter, RECEIVER_EXPORTED)
-        } else {
-            service.registerReceiver(receiver, filter)
-        }
+        ContextCompat.registerReceiver(
+            service,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
     }
 
     fun removeReceivers() {
