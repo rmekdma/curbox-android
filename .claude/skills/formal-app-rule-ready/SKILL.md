@@ -16,7 +16,7 @@ repo root에서 한 명령(Git Bash 기준, 확인함):
 /c/Users/DELL/.pixi/bin/python.exe .claude/skills/formal-app-rule-ready/run_checks.py
 ```
 
-- 인자 없이 돌리면 모든 row를 돈다(50 row, 동시 작업 4개로 176초(2026-12-22). `GuardianDismissal`만은 130초). 고치는 동안은 filter로 관련 row만 돌리고, 끝낼 때 전체를 한 번 돌려라.
+- 인자 없이 돌리면 모든 row를 돈다(55 row, 동시 작업 4개로 131초(2026-12-24)). 고치는 동안은 filter로 관련 row만 돌리고, 끝낼 때 전체를 한 번 돌려라.
 - row 4개를 동시에, 하나에 TLC worker 1개로 돌린다. worker가 1개라 state 수와 depth가 매번 같다. `TLC_JOBS`, `TLC_WORKERS`, `TLC_HEAP_MB`로 바꾼다. heap을 너무 줄이면 바로 실패하지 않고 GC만 돌며 오래 멈춰 있을 수 있다.
 - filter: `run_checks.py GuardianDismissal`처럼 spec 이름이나 label의 일부를 준다(label에도 걸린다). 맞는 row가 없으면 exit code 2다.
 - 마지막 줄 `ALL ROWS MATCH`와 exit code 0이면 모든 row가 기대와 같다. `violated`가 기대인 row는 TLC가 trace를 찾아야 통과다. 실패할 수 없는 check는 아무것도 증명하지 않는다.
@@ -96,7 +96,7 @@ collector의 첫 값이 ready를 만들고, 그 뒤 값과 값 없는 trigger를
 
 새 spec이다(기존 spec 미수정). 연결 1개, 정착한 상태(ready, 보호자 화면 열림, 확인 CHECKING 또는 TIMED_OUT, store = applied = worker accepted = 1)에서 시작한다. sync commit은 위 표를 따른다(이전 `c09fccd6`, `c04ccaf6`, `e0f48565`, 처음 `f461393e`, B는 `22856afe`). AppUsageTracker.kt와 GuardianApprovalCoordinator.kt는 `f461393e..d24e307e`에서 바뀌지 않았고, SDW는 `a8b06f64`가 쓰이지 않는 enum 값 하나를 지운 것뿐이다(`c04ccaf6..c09fccd6`에서는 SDW가 그대로이고 AppUsageTracker.kt는 SC3로 USend 줄이 `AppUsageTracker:442`에서 `AppUsageTracker:436`으로 옮겨졌고 GuardianApprovalCoordinator.kt는 c1b-c가 lock만 지웠다). ARB는 아래 메모의 commit들로 바뀌었고, DataStore.kt와 BootReceiver.kt는 `40912b72`가 broadcast를 지웠다.
 
-한 model step은 한 code step이다: StoreWrite(DS:375-381, :1044, :1272, BootReceiver:138), WriteSend(같은 함수의 sendAppRuleRefreshBroadcast, 별도 step), USend(ARB:1549, AppUsageTracker:432. 앱 설치 ARB:3632-3655도 같은 step), BRecv(ARB:1922-1928), BPost(ARB:1934-1943), Observe/CollPost(ARB:730-767), Wake(ARB:2155-2157, 2453, 3629 -> 2841-2852), GLaunch/GPost(ARB:2801-2839: `launchGuardianRuntimeRefresh` 2801-2814, trigger post 2816-2839), Timeout(IO의 delay ARB:2645-2656이 main task `timeOutGuardianConfirmationIfCurrent` 3349-3361을 post한다. 전이 자체는 GuardianApprovalCoordinator.kt:195-196), RunTask(main 한 task: ARB:1134-1165 apply, revision+1 1141, publication 제출 1151, `enqueueGuardianDismissalCheck` 1157; dismissal outcome task는 ARB:1039 -> `publishGuardianDismissal` 2868-2893와 `guardianDismissalIntent` 2901-2956), WorkerStep(SDW:413-428 loop, publication 수락 1429-1436, dismissal 평가 811-850, accepted runtime을 읽음 815), DRead/DDecide(config B만: `readCurrent` ARB:2875 뒤 두 번째 `guardianDismissalIntent` 호출 2879-2884(`postToOwner("guardian dismissal")` 2878-2886 안, 확인과 send 2885이 main 한 task), 비교는 `settingsMatchRuntime` 2944. ALLOWED의 ARB:3009 읽기, 3105-3170, 3414-3457와 같은 모양). publication과 dismissal 요청은 같은 FIFO channel(SDW:357, :460, :491)을 지난다. `DSend`(`SplitSend=TRUE`만)는 `d24e307e`의 send(ARB:3170)다. 그 코드는 확인이 IO의 runtimeLock 안이고 send가 그 뒤의 다른 step이며 아무것도 다시 보지 않았다. `DDecide`가 read 뒤 아무 때나 도는 것은 실제 main 큐의 FIFO 순서를 모두 포함하는 과대 근사다(`.tla`의 `DDecide` 주석).
+한 model step은 한 code step이다(예외 하나는 `BPost`): StoreWrite(DS:375-381, :1044, :1272, BootReceiver:138), WriteSend(같은 함수의 sendAppRuleRefreshBroadcast, 별도 step), USend(ARB:1549, AppUsageTracker:432. 앱 설치 ARB:3632-3655도 같은 step), BPost(ARB:1922-1943: 받음 1922-1928과 게시 1934-1943을 합쳤다. 받음은 `BPost`만 읽는 값을 쓴다), Observe/CollPost(ARB:730-767), Wake(ARB:2155-2157, 2453, 3629 -> 2841-2852), GLaunch/GPost(ARB:2801-2839: `launchGuardianRuntimeRefresh` 2801-2814, trigger post 2816-2839), Timeout(IO의 delay ARB:2645-2656이 main task `timeOutGuardianConfirmationIfCurrent` 3349-3361을 post한다. 전이 자체는 GuardianApprovalCoordinator.kt:195-196), RunTask(main 한 task: ARB:1134-1165 apply, revision+1 1141, publication 제출 1151, `enqueueGuardianDismissalCheck` 1157; dismissal outcome task는 ARB:1039 -> `publishGuardianDismissal` 2868-2893와 `guardianDismissalIntent` 2901-2956), WorkerStep(SDW:413-428 loop, publication 수락 1429-1436, dismissal 평가 811-850, accepted runtime을 읽음 815), DRead/DDecide(config B만: `readCurrent` ARB:2875 뒤 두 번째 `guardianDismissalIntent` 호출 2879-2884(`postToOwner("guardian dismissal")` 2878-2886 안, 확인과 send 2885이 main 한 task), 비교는 `settingsMatchRuntime` 2944. ALLOWED의 ARB:3009 읽기, 3105-3170, 3414-3457와 같은 모양). publication과 dismissal 요청은 같은 FIFO channel(SDW:357, :460, :491)을 지난다. `DSend`(`SplitSend=TRUE`만)는 `d24e307e`의 send(ARB:3170)다. 그 코드는 확인이 IO의 runtimeLock 안이고 send가 그 뒤의 다른 step이며 아무것도 다시 보지 않았다. `DDecide`가 read 뒤 아무 때나 도는 것은 실제 main 큐의 FIFO 순서를 모두 포함하는 과대 근사다(`.tla`의 `DDecide` 주석).
 
 ### property
 
@@ -106,20 +106,20 @@ collector의 첫 값이 ready를 만들고, 그 뒤 값과 값 없는 trigger를
 | `DismissFreshAtCause` | 값 없는 원인(broadcast 보냄, usage reset broadcast, wake, guardian refresh 시작)이 생긴 순간의 store 버전 `cs`보다 평가한 버전이 작지 않다 | Current와 A는 위반, A0와 B는 성립. 아래 해석 참고 |
 | `DismissCurrentAtSend` | 보내는 순간 평가가 쓴 runtime revision = main이 적용한 최신 revision. 약속은 ARB:2911(`outcome.runtimeRevision != latestRuntimeRevision`)와 바로 뒤 send 2885이 한 owner task 안에 있다는 데서 나온다. 쓰는 곳은 main뿐이다(3810, 1141. 준비 전의 초기값은 960). | 지금 코드(`b`, `ab`)는 성립. `SplitSend=TRUE`(옛 코드)와 2911를 뺀 mutant는 위반 |
 
-`DismissFreshAtCause`는 collector 값이 원인인 요청(cs = 0)을 보지 않는다. 그래서 A0(값 없는 원인이 전혀 없음)에서는 vacuous하게 성립한다. A0의 의미는 이 row가 아니라 `a0-atsend` 위반(collector 지연만으로 같은 낡은 dismissal, 12 step)에 있다. 모든 평가를 allowed로 둔다(최악). 평가 창(ARB:2918-2934)은 항상 current로 둔다. `b` row만 MaxVer=2다(MaxVer=3은 2.8 GB를 넘어 중단했다, 완료하지 못함).
+`DismissFreshAtCause`는 collector 값이 원인인 요청(cs = 0)을 보지 않는다. 그래서 A0(값 없는 원인이 전혀 없음)에서는 vacuous하게 성립한다. A0의 의미는 이 row가 아니라 `a0-atsend` 위반(collector 지연만으로 같은 낡은 dismissal, 10 step)에 있다. 모든 평가를 allowed로 둔다(최악). 평가 창(ARB:2918-2934)은 항상 current로 둔다. `b` row만 MaxVer=2다. MaxVer=3은 2026-12-24에 한 번 돌려 두 성립 row가 성립했다(각 5593011 state, 약 6분). 매번 돌리기엔 길어 row로 두지 않는다.
 
 ### 결과(model만, 기기 미확인)
 
 | config | 구성 | `DismissFreshAtCause` | 가장 짧은 반례 |
 | --- | --- | --- | --- |
-| Current | write 뒤 broadcast, 다른 trigger 있음 | 위반 (7 step, wake) | 쓰기 -> wake가 낡은 runtime으로 평가 -> 나감 |
-| Current, broadcast만(`cur-bcast`) | R1 재현 | 위반 (11 step) | 쓰기, 쓴 직후 broadcast(DS:381), 받음(ARB:1922), trigger 게시(1941), timeout, 값 없는 trigger가 옛 설정을 새 revision으로 재publish(1183)하고 dismissal 요청(1157), worker가 새 publication을 수락하고 평가, outcome revision이 최신이라 2911 통과, 나감(`40912b72` 이전 코드) |
-| A | write 뒤 broadcast 제거, 나머지 유지 | 위반 (8 step) | 아래 세 trigger 각각이 혼자서도 위반 |
-| A, usage reset만(`a-u`) | | 위반 (11 step) | 쓰기 두 번, usage reset broadcast, 받음, 게시, 같은 모양 |
-| A, wake만(`a-w`) | | 위반 (8 step) | 쓰기 두 번, wake, 낡은 accepted runtime으로 평가, 나감 |
-| A, guardian refresh만(`a-g`) | | 위반 (10 step) | 쓰기 두 번, check 중 refresh 시작, trigger 게시, 옛 설정 재publish, 평가, 나감 |
-| A0 | A에서 다른 trigger도 제거 | 성립 (vacuous, 위 설명) | 없음. `DismissFreshAtSend`는 위반(12 step, collector 지연) |
-| B | dismissal이 store를 읽어 runtime과 비교 | 성립 | `DismissFreshAtSend`는 위반(9 step, 읽은 뒤 쓰기) |
+| Current | write 뒤 broadcast, 다른 trigger 있음 | 위반 (6 step, wake) | 쓰기 -> wake가 낡은 runtime으로 평가 -> 나감 |
+| Current, broadcast만(`cur-bcast`) | R1 재현 | 위반 (9 step) | 쓰기, 쓴 직후 broadcast(DS:381), 받음(ARB:1922), trigger 게시(1941), timeout, 값 없는 trigger가 옛 설정을 새 revision으로 재publish(1183)하고 dismissal 요청(1157), worker가 새 publication을 수락하고 평가, outcome revision이 최신이라 2911 통과, 나감(`40912b72` 이전 코드) |
+| A | write 뒤 broadcast 제거, 나머지 유지 | 위반 (6 step) | 아래 세 trigger 각각이 혼자서도 위반 |
+| A, usage reset만(`a-u`) | | 위반 (9 step) | 쓰기 두 번, usage reset broadcast, 받음, 게시, 같은 모양 |
+| A, wake만(`a-w`) | | 위반 (6 step) | 쓰기 두 번, wake, 낡은 accepted runtime으로 평가, 나감 |
+| A, guardian refresh만(`a-g`) | | 위반 (9 step) | 쓰기 두 번, check 중 refresh 시작, trigger 게시, 옛 설정 재publish, 평가, 나감 |
+| A0 | A에서 다른 trigger도 제거 | 성립 (vacuous, 위 설명) | 없음. `DismissFreshAtSend`는 위반(10 step, collector 지연) |
+| B | dismissal이 store를 읽어 runtime과 비교 | 성립 | `DismissFreshAtSend`는 위반(8 step, 읽은 뒤 쓰기) |
 | A+B | | 성립 | 위와 같음 |
 
 row 이름은 `checks-GuardianDismissal.tsv`. 깨뜨림(mutant): `b-vacuity-norev-atcause`(2911 revision 검사를 빼면 B도 위반), `b-vacuity-norev-atcurrent`(같은 mutant가 `DismissCurrentAtSend`도 깬다), B에서 store 검사를 빼면 Current이므로 위반(`cur-*`). A0의 mutant는 A0에 trigger 하나를 더한 `a-u`, `a-w`, `a-g`, `cur-bcast`다. `DismissCurrentAtSend`: `b-atcurrent`와 `ab-atcurrent`(성립, 지금 코드. `ab`가 실제 config A+B이고 `b`는 MaxVer=2의 PairBcast=TRUE), `b-split-atcurrent`(`SplitSend=TRUE`, 위반 11 step, 옛 코드). 성립 row는 `PassChecks`의 2911를 되풀이하므로 증거력은 `b-split-atcurrent`와 mutant에 있다. witness: `*-witness-sent`(A0 포함 모든 config에서 dismissal이 실제로 나감), `b-witness-misdropped`(B가 불일치에서 버림), `*-witness-trigsendok`(trigger 원인이어도 새 값이면 정상 dismissal이 나감, 정당한 닫기를 B가 막지 않는다).
@@ -252,3 +252,10 @@ line은 `c04ccaf6` 표를 `remap_lines.py`로 옮겼고(바뀌지 않은 줄만 
   - `a27e31ca`, `ef2bcb27`, `e2ad0497`, `b0d0146b`, `30a5b285`, `c5b4e5d7`, `e0091c60`, `46dff533`, `c44059b1`, `7bd3facc`, `8a74b242`, `caa4e1d9`: 사용 기록, 보호자 추가시간, 알람, 정산, 화면 쪽 변경이다. 설정 적용, revision, publication 수락, gate, dismissal의 step을 바꾸지 않는다. `9fb568cd`(확인 화면의 12초 제한)는 Activity만 바꿨고 화면 쪽은 두 model 밖이다.
   - line: `remap_lines.py 72681d57 --write`가 337개를 옮겼다. `SplitSend`의 `d24e307e` 줄 두 개를 또 잘못 옮겨서(앞 memo와 같은 실수) 손으로 되돌리고 `ARB:`를 `line`으로 바꿨다. 도구는 `ARB:` 꼴만 본다. **옛 commit의 줄은 `ARB:`로 쓰지 않는다.**
   - 범위 확인: `SettingsOwner`의 성립 row 8개를 `Bs={1,2}`로 넓혀도 모두 성립했다(각 72초에서 105초, tsv에는 넣지 않았다).
+- (2026-12-24 추가, `GuardianDismissal.tla`) model을 줄였다. 약속과 코드 대응은 그대로다. 판정과 상관없는 순서만 뺐다. 줄인 것과 이유는 spec 머리의 `STATE REDUCTIONS`에 있다.
+  - 계기: 값 없는 broadcast를 둘로 늘린 설정이 25분 안에 끝나지 않았다. 시간을 더 주는 대신 model을 의심했다. **한 검사가 한 시간 이상 걸릴 것 같으면 먼저 model이 필요 없이 복잡한지 본다.** 볼 곳: 아무도 다시 읽지 않는 값, 앞이나 뒤 step과 합쳐도 되는 step, 서로 바꿔도 되는 id, 결론이 난 뒤에도 이어지는 실행, 하나만 따라가도 되는 여러 요청.
+  - 크기: `ab` 성립 row가 3143398 state에서 101591로, `b`가 809755에서 46566으로 줄었다. 25분에 안 끝나던 설정은 `ab-u2-*` row가 됐다(808825 state).
+  - 비교: 설정 12개와 invariant 6개(property 3, witness 3)의 72칸 가운데 64칸을 옛 model로도 돌렸고 판정이 모두 같다. 나머지 8칸은 비교하지 못했다. `ab-u2` 6칸은 옛 model이 끝나지 않아서, `cur`의 `DismissCurrentAtSend`와 `WitnessMisDropped` 두 칸은 옛 model을 중간에 멈춰서다. **같다는 것은 논증하고 비교한 것이지 증명한 것이 아니다.**
+  - 실패할 수 있는가: `ab-u2-nostorecheck-atcause`(store 검사 제거), `ab-u2-norev-atcurrent`(revision 검사 제거)가 위반이고 `ab-u2-witness-sent`로 실제 send에 닿는다.
+  - `b-atsend`와 `ab-atsend`의 가장 짧은 trace가 바뀌어 다시 읽었다. `DDecide`가 돌 때 `queue`는 여전히 비어 있다.
+  - 위 memo들의 state 수와 step 수는 줄이기 전 값이다.
