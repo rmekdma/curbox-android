@@ -173,8 +173,12 @@ class EssentialAppsAfterAppInstallTest {
             )
         ).packageScopeReader
         context.fails = true
-
-        assertThrows(IllegalStateException::class.java) { reader.readEssentialPackages() }
+        try {
+            assertThrows(IllegalStateException::class.java) { reader.readEssentialPackages() }
+        } finally {
+            // The database singleton can keep this context for the rest of the test run.
+            context.fails = false
+        }
     }
 
     private class FailingPackageManagerContext(base: Context) : ContextWrapper(base) {
