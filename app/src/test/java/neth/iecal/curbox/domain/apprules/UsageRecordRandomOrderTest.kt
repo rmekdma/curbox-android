@@ -13,6 +13,7 @@ import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.ForegroundSession
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.utils.UseDayResetTime
+import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -24,7 +25,17 @@ class UsageRecordRandomOrderTest {
 
     @Test
     fun recordsStayInsideTheTimeTheAppWasShown() {
-        for (seed in 1L..SEEDS) check(seed, generate(seed))
+        val counts = Kind.values().associateWith { 0 }.toMutableMap()
+        val timeChecked = mutableListOf<Long>()
+        for (seed in 1L..SEEDS) {
+            val steps = generate(seed)
+            kinds(steps).forEach { counts[it] = counts.getValue(it) + 1 }
+            if (promisesTime(steps)) timeChecked += seed
+            check(seed, steps)
+        }
+        println("step 수: $counts")
+        println("약속 4를 본 seed ${timeChecked.size}개: $timeChecked")
+        assertEquals("만들지 못한 종류", emptySet<Kind>(), counts.filterValues { it == 0 }.keys)
     }
 
     private fun check(seed: Long, steps: List<Step>) {
@@ -48,6 +59,8 @@ class UsageRecordRandomOrderTest {
     private fun generate(seed: Long): List<Step> {
         val random = Random(seed)
         var shown = emptyList<String>()
+        // 짝수 seed는 믿을 수 없는 window 목록을 만들지 않아 약속 4까지 본다.
+        val reliableOnly = seed % 2 == 0L
         return List(STEPS) {
             val action = when (random.nextInt(100)) {
                 in 0..27 -> front(APPS.random(random))
@@ -63,6 +76,8 @@ class UsageRecordRandomOrderTest {
                 in 85..86 -> home(listed = shown.ifEmpty { listOf(APPS.random(random)) }.random(random))
                     .copy(list = ListQuality.UNKNOWN_SLOT)
                 else -> Action.Refresh
+            }.let {
+                if (reliableOnly && it is Action.Look) it.copy(list = ListQuality.RELIABLE) else it
             }
             if (action is Action.Look && action.list == ListQuality.RELIABLE) {
                 shown = (action.listed - LAUNCHER).toList()
@@ -70,6 +85,36 @@ class UsageRecordRandomOrderTest {
                 shown = emptyList()
             }
             Step(gap(random), action)
+        }
+    }
+
+    /** step 목록에 담긴 종류. 앞 step에서 보이던 app을 알아야 하는 것은 목록을 따라가며 센다. */
+    private fun kinds(steps: List<Step>): List<Kind> {
+        var shown = emptySet<String>()
+        return steps.flatMap { step ->
+            when (val action = step.action) {
+                is Action.Look -> {
+                    val apps = action.listed - LAUNCHER
+                    val kind = when {
+                        action.list == ListQuality.STALE -> Kind.STALE_LIST
+                        action.list == ListQuality.UNKNOWN_SLOT -> Kind.PARTIAL_LIST
+                        action.root == LAUNCHER && apps.isEmpty() -> Kind.HOME
+                        action.root == LAUNCHER -> Kind.HOME_LISTING_APP
+                        apps == shown -> Kind.SAME_APP
+                        apps.size > 1 -> Kind.SPLIT
+                        else -> Kind.FRONT
+                    }
+                    val sideClosed = action.list == ListQuality.RELIABLE &&
+                        shown.size > 1 && apps.size == 1 && apps.single() in shown
+                    if (action.list == ListQuality.RELIABLE) shown = apps
+                    listOfNotNull(kind, Kind.SPLIT_SIDE_CLOSED.takeIf { sideClosed })
+                }
+                Action.ScreenOff -> {
+                    shown = emptySet()
+                    listOf(Kind.SCREEN_OFF)
+                }
+                Action.Refresh -> listOf(Kind.REFRESH)
+            }
         }
     }
 
@@ -110,6 +155,11 @@ class UsageRecordRandomOrderTest {
             }
             return "${afterMs / 1000}초 뒤 $what"
         }
+    }
+
+    private enum class Kind {
+        FRONT, SPLIT, SAME_APP, SPLIT_SIDE_CLOSED, SCREEN_OFF, HOME, HOME_LISTING_APP,
+        STALE_LIST, PARTIAL_LIST, REFRESH
     }
 
     private data class Broken(val promise: Int, val detail: String, val stepsRun: Int)
@@ -177,7 +227,8 @@ class UsageRecordRandomOrderTest {
                 brokenPromise(steps.size)?.let { return it }
                 // 화면을 꺼서 보인 구간을 모두 닫은 뒤에 길이를 견준다.
                 apply(Action.ScreenOff)
-                return brokenPromise(steps.size) ?: lostTime(steps.size)
+                return brokenPromise(steps.size)
+                    ?: if (promisesTime(steps)) lostTime(steps.size) else null
             } finally {
                 stop()
             }
@@ -412,6 +463,13 @@ class UsageRecordRandomOrderTest {
     }
 
     private companion object {
+        /**
+         * 약속 4를 볼 수 있는 step 목록인지. 일부만 읽은 목록에서 빠진 app의 기록을 지금 code는 끝낼 수
+         * 있다. 어떻게 셀지 아직 정하지 않았다(ticket 35).
+         */
+        private fun promisesTime(steps: List<Step>): Boolean =
+            steps.none { it.action is Action.Look && it.action.list != ListQuality.RELIABLE }
+
         const val SEEDS = 300L
         const val STEPS = 50
         const val LAUNCHER = "launcher"
