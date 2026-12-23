@@ -18,8 +18,8 @@
 \*  - The collector never delivers an older store version after a newer one and may skip
 \*    versions (same assumption as SettingsOwner). refreshLane (ARB:303) only orders
 \*    posts that this model already lets interleave in every order.
-\*  - The worker accepts a runtime publication when it is processed (SDW:1459-1466, revisions only
-\*    grow here) and then evaluates dismissals on that accepted runtime (SDW:841-845). Both come
+\*  - The worker accepts a runtime publication when it is processed (SDW:1476-1483, revisions only
+\*    grow here) and then evaluates dismissals on that accepted runtime (SDW:853-857). Both come
 \*    through the same FIFO channel `requests` (SDW:357, :461 submit, :492 submitGuardianWork, loop
 \*    :414), so a publication submitted before a dismissal request is accepted first.
 \*  - Screen state: open until the dismissal is sent (one send per run, the first one decides).
@@ -265,11 +265,11 @@ WorkerStep ==
     /\ LET w == Head(wq) IN
        /\ wq' = Tail(wq)
        /\ IF w.k = "pub"
-          THEN \* acceptRuntimePublication SDW:1459-1466
+          THEN \* acceptRuntimePublication SDW:1476-1483
                /\ wacc' = IF w.r.rev > wacc.rev THEN w.r ELSE wacc
                /\ UNCHANGED queue
-          ELSE \* processGuardianDismissal SDW:841-880: evaluates on currentAcceptedRuntime (SDW:845),
-               \* publishes GuardianDismissalReady with accepted.runtimeRevision (SDW:879).
+          ELSE \* processGuardianDismissal SDW:853-893: evaluates on currentAcceptedRuntime (SDW:857),
+               \* publishes GuardianDismissalReady with accepted.runtimeRevision (SDW:892).
                /\ queue' = Append(queue, [k |-> "dout", v |-> 0, cs |-> w.cs,
                                           o |-> [s |-> wacc.s, rev |-> wacc.rev, cs |-> w.cs]])
                /\ UNCHANGED wacc
