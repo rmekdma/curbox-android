@@ -2,7 +2,7 @@
 \* Guardian auto-dismiss freshness (ticket R1, .scratch/architecture-test-cleanup/issues/R1-*.md).
 \* One connection, steady state: the connection is ready (ARB isReadyForChecks assumed TRUE), a
 \* guardian screen is OPEN (owner exists, ARB:2841-2850) and its confirmation is CHECKING or has
-\* timed out. ARB and SDW line numbers = 111a90a6 (c1b-c..e removed runtimeLock, decisionWorkerLock, wakeSchedulerLock and the coordinator lock; no step changed). DS: and BootReceiver: line numbers are f461393e: 40912b72 removed those broadcasts, so they describe only the PairBcast=TRUE rows (Current, cur-*). Config B is publishGuardianDismissal + guardianDismissalIntent (ba355401). ARB = blockers/AppRuleBlocker.kt, SDW =
+\* timed out. ARB and SDW line numbers = 0b72facf (c1b-c..e removed runtimeLock, decisionWorkerLock, wakeSchedulerLock and the coordinator lock; no step changed). DS: and BootReceiver: line numbers are f461393e: 40912b72 removed those broadcasts, so they describe only the PairBcast=TRUE rows (Current, cur-*). Config B is publishGuardianDismissal + guardianDismissalIntent (ba355401). ARB = blockers/AppRuleBlocker.kt, SDW =
 \* domain/apprules/SerializedDecisionWorker.kt, DS = utils/DataStore.kt.
 \*
 \* Question: can the service send the auto-dismiss broadcast (ARB:2885) for an evaluation that ran
@@ -18,10 +18,10 @@
 \*  - The collector never delivers an older store version after a newer one and may skip
 \*    versions (same assumption as SettingsOwner). refreshLane (ARB:303) only orders
 \*    posts that this model already lets interleave in every order.
-\*  - The worker accepts a runtime publication when it is processed (SDW:1429-1436, revisions only
-\*    grow here) and then evaluates dismissals on that accepted runtime (SDW:811-815). Both come
-\*    through the same FIFO channel `requests` (SDW:357, :460 submit, :491 submitGuardianWork, loop
-\*    :413), so a publication submitted before a dismissal request is accepted first.
+\*  - The worker accepts a runtime publication when it is processed (SDW:1459-1466, revisions only
+\*    grow here) and then evaluates dismissals on that accepted runtime (SDW:841-845). Both come
+\*    through the same FIFO channel `requests` (SDW:357, :461 submit, :492 submitGuardianWork, loop
+\*    :414), so a publication submitted before a dismissal request is accepted first.
 \*  - Screen state: open until the dismissal is sent (one send per run, the first one decides).
 \*  - Initial state is a settled connection: store = applied = worker accepted = 1.
 \*
@@ -258,18 +258,18 @@ RunTask ==
                           ELSE UNCHANGED <<sent, badStrict, badCause, badCur, trigOk, scr>>
     /\ UNCHANGED <<store, seen, coll, wp, bc, wk, gr, phase, wacc, misDropped>>
 
-\* ---- worker (SDW:413-428 loop, one work item per step) ----
+\* ---- worker (SDW:414-429 loop, one work item per step) ----
 WorkerStep ==
     /\ Live
     /\ wq # <<>>
     /\ LET w == Head(wq) IN
        /\ wq' = Tail(wq)
        /\ IF w.k = "pub"
-          THEN \* acceptRuntimePublication SDW:1429-1436
+          THEN \* acceptRuntimePublication SDW:1459-1466
                /\ wacc' = IF w.r.rev > wacc.rev THEN w.r ELSE wacc
                /\ UNCHANGED queue
-          ELSE \* processGuardianDismissal SDW:811-850: evaluates on currentAcceptedRuntime (SDW:815),
-               \* publishes GuardianDismissalReady with accepted.runtimeRevision (SDW:849).
+          ELSE \* processGuardianDismissal SDW:841-880: evaluates on currentAcceptedRuntime (SDW:845),
+               \* publishes GuardianDismissalReady with accepted.runtimeRevision (SDW:879).
                /\ queue' = Append(queue, [k |-> "dout", v |-> 0, cs |-> w.cs,
                                           o |-> [s |-> wacc.s, rev |-> wacc.rev, cs |-> w.cs]])
                /\ UNCHANGED wacc
