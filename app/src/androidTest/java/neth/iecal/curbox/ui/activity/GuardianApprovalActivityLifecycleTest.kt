@@ -91,7 +91,7 @@ class GuardianApprovalActivityLifecycleTest {
     private lateinit var fakeServiceContext: Context
     private lateinit var fakeServiceReceiver: BroadcastReceiver
     private val openedBroadcasts = LinkedBlockingQueue<Intent>()
-    /** False stands for a service that is off, dead, or never ready: it answers nothing. */
+    /** False stands for a service that is off or never ready: it answers nothing. */
     private val fakeServiceAnswers = AtomicBoolean(true)
 
     @Before
@@ -954,31 +954,44 @@ class GuardianApprovalActivityLifecycleTest {
         }
     }
 
+    @Test
+    fun approvalWithNoServiceOffersToCheckAgainAfterTheWaitLimit() =
+        assertCheckAgainOfferedWhenNoResultArrives(serviceRegistersTheScreen = false)
+
+    @Test
+    fun approvalWhoseServiceStopsAnsweringOffersToCheckAgainAfterTheWaitLimit() =
+        assertCheckAgainOfferedWhenNoResultArrives(serviceRegistersTheScreen = true)
+
     /**
      * docs/spec/guardian-extra-time.md: when the wait limit passes, the screen stays and lets the
      * guardian check again without a second write. Only the service counts that limit today.
+     *
+     * With [serviceRegistersTheScreen] the service takes the check request and then never answers
+     * it. Without it the service is off or never ready, so the request is not even sent.
      */
-    @Test
-    fun approvalWithNoServiceOffersToCheckAgainAfterTheWaitLimit() {
+    private fun assertCheckAgainOfferedWhenNoResultArrives(serviceRegistersTheScreen: Boolean) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dataStore = DataStoreManager(context)
         val originalSettings = runBlocking { dataStore.settings.first() }
         assumeTrue("This UI test requires an unset guardian PIN", !originalSettings.guardianAuthConfig.isConfigured)
-        val ruleId = "approval-no-service-${java.util.UUID.randomUUID()}"
-        val originalSnapshot = seedActiveRuleWithoutRefresh(context, ruleId, "No service rule")
-        val registrations = LinkedBlockingQueue<Intent>()
-        val registrationReceiver = object : BroadcastReceiver() {
+        val ruleId = "approval-no-answer-${java.util.UUID.randomUUID()}"
+        val originalSnapshot = seedActiveRuleWithoutRefresh(context, ruleId, "No answer rule")
+        val sent = LinkedBlockingQueue<Intent>()
+        val sentReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                intent?.let(registrations::offer)
+                intent?.let(sent::offer)
             }
         }
         ContextCompat.registerReceiver(
             context,
-            registrationReceiver,
-            IntentFilter(GuardianApprovalActivity.INTENT_ACTION_SCREEN_REGISTERED),
+            sentReceiver,
+            IntentFilter(GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED).apply {
+                addAction(GuardianApprovalActivity.INTENT_ACTION_SCREEN_REGISTERED)
+                addAction(GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT)
+            },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
-        fakeServiceAnswers.set(false)
+        fakeServiceAnswers.set(serviceRegistersTheScreen)
         try {
             ActivityScenario.launch<GuardianApprovalActivity>(
                 approvalIntent(
@@ -987,26 +1000,45 @@ class GuardianApprovalActivityLifecycleTest {
                     targetPackageName = "com.example.guardian.target"
                 )
             ).use { scenario ->
-                scenario.onActivity { activity -> chooseSkipDuration(activity, 0) }
-                awaitOverrideState(context) { it.skips.any { skip -> skip.ruleId == ruleId } }
-
-                val deadline = SystemClock.elapsedRealtime() +
-                    GuardianApprovalCoordinator.CONFIRMATION_TIMEOUT_MS + 5_000L
                 var retry = View.GONE
                 var progress = View.GONE
                 var choices = View.VISIBLE
-                do {
-                    SystemClock.sleep(200L)
-                    scenario.onActivity { activity ->
-                        retry = activity.findViewById<View>(R.id.approval_confirmation_retry).visibility
-                        progress = activity.findViewById<View>(R.id.approval_confirmation_progress).visibility
-                        choices = activity.findViewById<View>(R.id.approval_choices).visibility
-                    }
-                } while (retry != View.VISIBLE && SystemClock.elapsedRealtime() < deadline)
+                fun readViews() = scenario.onActivity { activity ->
+                    retry = activity.findViewById<View>(R.id.approval_confirmation_retry).visibility
+                    progress = activity.findViewById<View>(R.id.approval_confirmation_progress).visibility
+                    choices = activity.findViewById<View>(R.id.approval_choices).visibility
+                }
 
-                assertTrue(
-                    "A service answered, so this run does not show the case without one",
-                    registrations.isEmpty()
+                scenario.onActivity { activity -> chooseSkipDuration(activity, 0) }
+                awaitOverrideState(context) { it.skips.any { skip -> skip.ruleId == ruleId } }
+                val shownBy = SystemClock.elapsedRealtime() + 5_000L
+                do {
+                    SystemClock.sleep(50L)
+                    readViews()
+                } while (progress != View.VISIBLE && SystemClock.elapsedRealtime() < shownBy)
+                assertEquals("The screen did not start checking", View.VISIBLE, progress)
+
+                val deadline = SystemClock.elapsedRealtime() +
+                    GuardianApprovalCoordinator.CONFIRMATION_TIMEOUT_MS + 5_000L
+                while (retry != View.VISIBLE && SystemClock.elapsedRealtime() < deadline) {
+                    SystemClock.sleep(200L)
+                    readViews()
+                }
+
+                val actions = sent.map { it.action }
+                assertEquals(
+                    "The check request reaches a service only when one registered the screen",
+                    serviceRegistersTheScreen,
+                    GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED in actions
+                )
+                assertEquals(
+                    "Only the test's own service may register the screen",
+                    serviceRegistersTheScreen,
+                    GuardianApprovalActivity.INTENT_ACTION_SCREEN_REGISTERED in actions
+                )
+                assertFalse(
+                    "A live service answered, so this run does not show a missing answer",
+                    GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT in actions
                 )
                 assertEquals(
                     "The check again button must show after the wait limit. " +
@@ -1027,7 +1059,7 @@ class GuardianApprovalActivityLifecycleTest {
                 try {
                     writeAppRuleSnapshotDirectlyForTest(context, originalSnapshot)
                 } finally {
-                    context.unregisterReceiver(registrationReceiver)
+                    context.unregisterReceiver(sentReceiver)
                 }
             }
         }
