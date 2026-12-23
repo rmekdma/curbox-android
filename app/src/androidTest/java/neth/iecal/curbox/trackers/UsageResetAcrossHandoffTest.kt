@@ -39,7 +39,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  * tracker holding a session, or shutdown stores time nobody used.
  *
  * The reset writer only uses the app's own database, so these tests write there under package
- * names of their own. Curbox's accessibility service must be off.
+ * names of their own and delete those rows before and after. Settings have no test store, so the
+ * user's settings are saved first and put back afterwards. A killed test process leaves the test
+ * settings behind. Curbox's accessibility service must be off.
  */
 @RunWith(AndroidJUnit4::class)
 class UsageResetAcrossHandoffTest {
@@ -48,8 +50,8 @@ class UsageResetAcrossHandoffTest {
     private val store = DataStoreManager.getSettingsDataStore(context, Gson())
     private val database = AppDatabase.getInstance(context)
     private val service = RecordingService().also { it.attach(context) }
-    private val visible = "neth.iecal.curbox.resethandoff.visible${System.nanoTime()}"
-    private val hidden = "neth.iecal.curbox.resethandoff.hidden${System.nanoTime()}"
+    private val visible = "neth.iecal.curbox.resethandoff.visible"
+    private val hidden = "neth.iecal.curbox.resethandoff.hidden"
     private lateinit var original: Settings
     private var tracker: AppUsageTracker? = null
 
@@ -67,22 +69,25 @@ class UsageResetAcrossHandoffTest {
             "turn the Curbox accessibility service off first: $enabled"
         }
         original = runBlocking { store.data.first() }
-        runBlocking { store.updateData { Settings() } }
+        deleteTestRows()
+        runBlocking {
+            store.updateData {
+                Settings(
+                    isAppUsageTrackingEnabled = true,
+                    // The use day is then the calendar date that [today] returns.
+                    useDayResetHour = 0,
+                    useDayResetMinute = 0
+                )
+            }
+        }
     }
 
     @After
     fun tearDown() {
         destroyTracker()
-        runBlocking {
-            database.foregroundSessionDao().deleteByIds(sessions(visible).map { it.id })
-            database.foregroundLaunchDao().deleteByIds(
-                database.foregroundLaunchDao().getForUseDay(today())
-                    .filter { it.packageName == visible }
-                    .map { it.id }
-            )
-            database.appUsageDao().updateDerivedCounters(today(), visible, 0L, "", 0)
-            if (::original.isInitialized) store.updateData { original }
-        }
+        deleteTestRows()
+        // Not set when a check in setUp failed. Nothing was changed then.
+        if (::original.isInitialized) runBlocking { store.updateData { original } }
     }
 
     @Test
@@ -90,6 +95,8 @@ class UsageResetAcrossHandoffTest {
         startTrackerShowing(visible)
 
         val completion = resetWhileTheWorkerTakesOver(visible)
+        // An open row counts as used up to now while the service runs.
+        assertEquals("session time right after the reset", 0L, sessionMs(visible))
         Thread.sleep(UNUSED_MS)
         destroyTracker()
 
@@ -104,8 +111,7 @@ class UsageResetAcrossHandoffTest {
 
     @Test
     fun anotherVisibleAppIsNotChargedAfterTheHandoff() {
-        val before = System.currentTimeMillis()
-        startTrackerShowing(visible)
+        val shownAt = startTrackerShowing(visible)
         Thread.sleep(USED_MS)
 
         resetWhileTheWorkerTakesOver(hidden)
@@ -113,15 +119,17 @@ class UsageResetAcrossHandoffTest {
         Thread.sleep(UNUSED_MS)
         destroyTracker()
 
-        val longestPossible = handedOffBy - before
+        val longestPossible = handedOffBy - shownAt
         val stored = storedUsageMs(visible)
         assertTrue("stored $stored ms, used $USED_MS ms or more", stored >= USED_MS)
         assertTrue("stored $stored ms, at most $longestPossible ms passed", stored <= longestPossible)
         assertEquals(stored, sessionMs(visible))
     }
 
-    private fun startTrackerShowing(packageName: String) {
+    /** Returns the wall time right before the tracker saw [packageName]. */
+    private fun startTrackerShowing(packageName: String): Long {
         val started = AppUsageTracker()
+        var shownAt = 0L
         onMain {
             started.setup(service)
             tracker = started
@@ -130,12 +138,14 @@ class UsageResetAcrossHandoffTest {
             )
             event.packageName = packageName
             try {
+                shownAt = System.currentTimeMillis()
                 started.onEvent(event)
             } finally {
                 AccessibilityFrameworkTestObjects.releaseEvent(event)
             }
         }
         check(sessions(packageName).size == 1) { "the tracker opened no session" }
+        return shownAt
     }
 
     /**
@@ -148,10 +158,14 @@ class UsageResetAcrossHandoffTest {
         val request = Intent(UsageResetManager.ACTION_USAGE_RESET_REQUEST)
             .putStringArrayListExtra(UsageResetManager.EXTRA_PACKAGES, arrayListOf(packageName))
             .putExtra(UsageResetManager.EXTRA_REQUEST_ID, packageName)
+        var handoff: Result<Unit>? = null
         onMain {
             receiver.onReceive(context, request)
+            // A throw here would kill the process and leave the test settings behind.
             Handler(Looper.getMainLooper()).post {
-                checkNotNull(tracker).handoffForegroundOwnershipToDecisionWorker()
+                handoff = runCatching {
+                    checkNotNull(tracker).handoffForegroundOwnershipToDecisionWorker()
+                }
             }
         }
         val deadline = SystemClock.elapsedRealtime() + WAIT_MS
@@ -163,13 +177,21 @@ class UsageResetAcrossHandoffTest {
                 it.action == UsageResetManager.ACTION_USAGE_RESET
             }
         }
-        onMain { } // the rest of the completion ran before this
+        onMain { } // the handoff and the rest of the completion ran before this
+        checkNotNull(handoff) { "the handoff did not run" }.getOrThrow()
         return completion
     }
 
     private fun destroyTracker() {
         tracker?.let { onMain { it.onDestroy() } }
         tracker = null
+    }
+
+    private fun deleteTestRows() {
+        val db = database.openHelper.writableDatabase
+        listOf("foreground_sessions", "foreground_launch_events", "app_usage_stats").forEach {
+            db.execSQL("DELETE FROM $it WHERE packageName IN (?, ?)", arrayOf(visible, hidden))
+        }
     }
 
     private fun onMain(block: () -> Unit) = instrumentation.runOnMainSync(block)
