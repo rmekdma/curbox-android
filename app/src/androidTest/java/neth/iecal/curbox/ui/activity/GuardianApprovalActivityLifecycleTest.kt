@@ -45,7 +45,6 @@ import neth.iecal.curbox.data.models.RuleRolloverPool
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantCandidate
-import neth.iecal.curbox.domain.apprules.GuardianApprovalCoordinator
 import neth.iecal.curbox.domain.apprules.GuardianApprovalConfirmationState
 import neth.iecal.curbox.domain.apprules.GuardianApprovalPolicyFingerprint
 import neth.iecal.curbox.domain.apprules.LifecycleGeneration
@@ -962,14 +961,121 @@ class GuardianApprovalActivityLifecycleTest {
     fun approvalWhoseServiceStopsAnsweringOffersToCheckAgainAfterTheWaitLimit() =
         assertCheckAgainOfferedWhenNoResultArrives(serviceRegistersTheScreen = true)
 
+    @Test
+    fun checkingAgainWithNoAnswerOffersToCheckAgainOnceMore() =
+        assertCheckAgainOfferedWhenNoResultArrives(serviceRegistersTheScreen = true) { scenario, sent ->
+            val skipsBefore = runBlocking {
+                DataStoreManager(InstrumentationRegistry.getInstrumentation().targetContext)
+                    .settings.first().appRuleOverrideState.skips
+            }
+            scenario.onActivity { activity ->
+                activity.findViewById<View>(R.id.approval_confirmation_retry).performClick()
+                assertViewVisibility(activity, R.id.approval_confirmation_retry, View.GONE)
+                assertViewVisibility(activity, R.id.approval_confirmation_progress, View.VISIBLE)
+            }
+
+            awaitDisplayed(
+                R.id.approval_confirmation_retry,
+                timeoutMs = GuardianApprovalActivity.CONFIRMATION_ANSWER_LIMIT_MS + 3_000L
+            )
+
+            val actions = sent.map { it.action }
+            assertTrue(
+                "The second check must reach the service",
+                GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY in actions ||
+                    GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER in actions
+            )
+            assertEquals(
+                "Checking again must not store the approval a second time",
+                1,
+                actions.count { it == GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED }
+            )
+            assertEquals(
+                "Checking again must not write another skip",
+                skipsBefore,
+                runBlocking {
+                    DataStoreManager(InstrumentationRegistry.getInstrumentation().targetContext)
+                        .settings.first().appRuleOverrideState.skips
+                }
+            )
+        }
+
+    /**
+     * An answer that arrives after the screen stopped checking still carries the current check id.
+     * A late allowed answer launches nothing, because nothing is pending. A late answer that lists
+     * the remaining denials is shown.
+     */
+    @Test
+    fun lateAnswerAfterTheWaitLimitShowsDenialsButNeverLaunches() =
+        assertCheckAgainOfferedWhenNoResultArrives(serviceRegistersTheScreen = true) { scenario, sent ->
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val stored = sent.first {
+                it.action == GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED
+            }
+            fun lateAnswer(status: String) = Intent(
+                GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT
+            ).setPackage(context.packageName).apply {
+                listOf(
+                    GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID,
+                    GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID,
+                    GuardianApprovalActivity.EXTRA_OPERATION_ID,
+                    GuardianApprovalActivity.EXTRA_CHECK_ID
+                ).forEach { key -> putExtra(key, stored.getStringExtra(key)) }
+                putExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_STATUS, status)
+            }
+
+            // The target is not installed, so an accepted offer would report a failed launch.
+            context.sendBroadcast(
+                lateAnswer(GuardianApprovalActivity.CONFIRMATION_STATUS_ALLOWED)
+                    .putExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_OFFER_ID, "late-offer")
+            )
+            awaitEarlierBroadcastsHandled(context)
+            SystemClock.sleep(500L)
+            scenario.onActivity { activity ->
+                assertFalse("A late allowed answer must not close the screen", activity.isFinishing)
+                assertViewVisibility(activity, R.id.approval_confirmation_retry, View.VISIBLE)
+            }
+            assertFalse(
+                "A late allowed answer must not start a launch attempt",
+                sent.any { it.action == GuardianApprovalActivity.INTENT_ACTION_APPROVAL_LAUNCH_FAILED }
+            )
+
+            context.sendBroadcast(
+                lateAnswer(GuardianApprovalActivity.CONFIRMATION_STATUS_REMAINING)
+                    .putExtra(
+                        GuardianApprovalActivity.EXTRA_CONFIRMATION_DENIALS,
+                        com.google.gson.Gson().toJson(
+                            listOf(
+                                AppRuleGuardianDenial(
+                                    ruleId = "late-denial",
+                                    ruleName = "Late rule",
+                                    reason = "Late reason"
+                                )
+                            )
+                        )
+                    )
+            )
+            awaitDisplayed(R.id.approval_choices)
+            scenario.onActivity { activity ->
+                assertViewVisibility(activity, R.id.approval_confirmation_retry, View.GONE)
+                assertDenialReason(activity, "Late reason")
+            }
+        }
+
     /**
      * docs/spec/guardian-extra-time.md: when the wait limit passes, the screen stays and lets the
-     * guardian check again without a second write. Only the service counts that limit today.
+     * guardian check again without a second write.
      *
      * With [serviceRegistersTheScreen] the service takes the check request and then never answers
      * it. Without it the service is off or never ready, so the request is not even sent.
      */
-    private fun assertCheckAgainOfferedWhenNoResultArrives(serviceRegistersTheScreen: Boolean) {
+    private fun assertCheckAgainOfferedWhenNoResultArrives(
+        serviceRegistersTheScreen: Boolean,
+        afterFirstOffer: (
+            ActivityScenario<GuardianApprovalActivity>,
+            LinkedBlockingQueue<Intent>
+        ) -> Unit = { _, _ -> }
+    ) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dataStore = DataStoreManager(context)
         val originalSettings = runBlocking { dataStore.settings.first() }
@@ -988,6 +1094,9 @@ class GuardianApprovalActivityLifecycleTest {
             IntentFilter(GuardianApprovalActivity.INTENT_ACTION_APPROVAL_STORED).apply {
                 addAction(GuardianApprovalActivity.INTENT_ACTION_SCREEN_REGISTERED)
                 addAction(GuardianApprovalActivity.INTENT_ACTION_CONFIRMATION_RESULT)
+                addAction(GuardianApprovalActivity.INTENT_ACTION_APPROVAL_CHECK_RETRY)
+                addAction(GuardianApprovalActivity.INTENT_ACTION_APPROVAL_RECOVER)
+                addAction(GuardianApprovalActivity.INTENT_ACTION_APPROVAL_LAUNCH_FAILED)
             },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
@@ -1019,7 +1128,7 @@ class GuardianApprovalActivityLifecycleTest {
                 assertEquals("The screen did not start checking", View.VISIBLE, progress)
 
                 val deadline = SystemClock.elapsedRealtime() +
-                    GuardianApprovalCoordinator.CONFIRMATION_TIMEOUT_MS + 5_000L
+                    GuardianApprovalActivity.CONFIRMATION_ANSWER_LIMIT_MS + 3_000L
                 while (retry != View.VISIBLE && SystemClock.elapsedRealtime() < deadline) {
                     SystemClock.sleep(200L)
                     readViews()
@@ -1046,6 +1155,7 @@ class GuardianApprovalActivityLifecycleTest {
                     View.VISIBLE,
                     retry
                 )
+                afterFirstOffer(scenario, sent)
             }
         } finally {
             try {

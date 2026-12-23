@@ -41,6 +41,7 @@ import neth.iecal.curbox.databinding.DialogGuardianAccumulatedTimeBinding
 import neth.iecal.curbox.domain.apprules.GuardianAccumulatedTimeFormState
 import neth.iecal.curbox.domain.apprules.GuardianAccumulatedTimeSubmission
 import neth.iecal.curbox.domain.apprules.GuardianAccumulatedTimeValidationError
+import neth.iecal.curbox.domain.apprules.GuardianApprovalCoordinator
 import neth.iecal.curbox.domain.apprules.GuardianApprovalSelection
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantCandidate
@@ -1926,6 +1927,14 @@ class GuardianApprovalActivity : AppCompatActivity() {
 
     companion object {
         @Volatile internal var launchIntentLookupForTest: ((String) -> Intent?)? = null
+
+        /**
+         * How long the screen waits for the service to answer a check before it offers to check
+         * again. It is longer than the service's own limit so that the service's timeout answer
+         * normally arrives first.
+         */
+        internal const val CONFIRMATION_ANSWER_LIMIT_MS =
+            GuardianApprovalCoordinator.CONFIRMATION_TIMEOUT_MS + 2_000L
 
         private const val TEST_LOG_TAG = "GuardianApprovalE2E"
         private const val STATE_SCREEN_REQUEST_ID = "guardian_state_screen_request_id"
