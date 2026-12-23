@@ -9,6 +9,9 @@ import neth.iecal.curbox.data.models.RuleRolloverPool
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
 import neth.iecal.curbox.domain.apprules.FakeWakeScheduler
+import neth.iecal.curbox.domain.apprules.settlementWakeAtMs
+import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.UseDayResetTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -176,7 +179,7 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         assertTrue(fakeScheduler.hasScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY))
         val scheduled = fakeScheduler.getScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY)
         assertNotNull(scheduled)
-        assertTrue(scheduled!!.dueAtWallClockMs > 1_000_000_000L)
+        assertEquals("nothing has been settled yet", 1_000_000_000L, scheduled!!.dueAtWallClockMs)
 
         blocker.onDestroy()
     }
@@ -252,14 +255,222 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         assertTrue(latch.await(2, java.util.concurrent.TimeUnit.SECONDS))
         assertTrue(reconciled.get())
 
-        // The wake drops the old registration. Only the catchup's owner task books the next one.
+        // A retry is booked before the reconcile. Only the catchup's owner task, which knows that
+        // the save worked, moves the wake to the next reset.
         val catchup = ownerQueue.awaitNext()
-        assertFalse(fakeScheduler.hasScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY))
+        assertEquals(nowMs + 60_000L, settlementDueAt(fakeScheduler))
         catchup.run()
         ownerQueue.runAll()
-        assertTrue(fakeScheduler.hasScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY))
+        assertTrue("the stored settlement ends the retry", settlementDueAt(fakeScheduler) > nowMs + 60_000L)
 
         blocker.onDestroy()
+    }
+
+    /** Follow-up ticket 17, case C on the path without a decision worker. */
+    @Test
+    fun refusedSettlementSaveIsTriedAgainBeforeTheNextReset() {
+        val nowMs = java.time.Instant.parse("2026-08-18T05:00:00Z").toEpochMilli()
+        val fakeScheduler = FakeWakeScheduler(
+            initialWallClockMs = nowMs,
+            initialElapsedRealtimeMs = 10_000L
+        )
+        val refused = AtomicInteger(0)
+        val coordinator = neth.iecal.curbox.domain.apprules.AppRuleRolloverCoordinator(
+            sessionRepository = object : neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository {
+                override suspend fun startSession(useDayId: String, packageName: String, startedAtMs: Long): Long = 1L
+                override suspend fun finishSession(id: Long, endedAtMs: Long) {}
+                override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) {}
+                override suspend fun sessionsForUseDay(useDayId: String): List<neth.iecal.curbox.data.models.ForegroundSession> = emptyList()
+                override suspend fun sessionsForUseDay(
+                    useDayId: String,
+                    generationStartedAtMs: Long
+                ): List<neth.iecal.curbox.data.models.ForegroundSession> = emptyList()
+                override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) {}
+            },
+            readSettings = {
+                Settings(
+                    appRuleSnapshot = sampleSnapshot(),
+                    appRuleRolloverState = AppRuleRolloverState(
+                        pools = mapOf("rule1" to RuleRolloverPool("rule1", 10L, "2026-08-17"))
+                    )
+                )
+            },
+            writeRolloverState = { _, _ ->
+                refused.incrementAndGet()
+                false
+            }
+        )
+        val ownerQueue = QueueOwnerPost()
+        val blocker = AppRuleBlocker(ownerPost = ownerQueue).apply {
+            wallClockMsProvider = { nowMs }
+            elapsedRealtimeMsProvider = { 10_000L }
+            wakeScheduler = fakeScheduler
+            rolloverCoordinator = coordinator
+            visibleApplicationCheckPostDelayed = { _, _ -> true }
+        }
+        setField(blocker, "setupReady", true)
+        blocker.scheduleNextSettlementAlarm()
+        val nextResetMs = ConfigurableUseDayCalculator().nextResetBoundaryAfter(nowMs)
+
+        check(fakeScheduler.triggerWake(AppRuleBlocker.SETTLEMENT_WAKE_KEY)) { "no alarm to deliver" }
+        ownerQueue.awaitNext().run()
+        ownerQueue.runAll()
+        check(refused.get() == 1) { "the save was not refused once: ${refused.get()}" }
+
+        val retry = fakeScheduler.getScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY)
+        assertTrue(
+            "a refused settlement must be tried again before the next reset, " +
+                "next wake ${retry?.let { java.time.Instant.ofEpochMilli(it.dueAtWallClockMs) }}, " +
+                "next reset ${java.time.Instant.ofEpochMilli(nextResetMs)}",
+            retry != null && retry.dueAtWallClockMs < nextResetMs
+        )
+
+        blocker.onDestroy()
+    }
+
+    @Test
+    fun failingSettlementIsTriedAtWideningIntervalsUpToAnHour() {
+        val harness = SettlementHarness(accept = { false })
+
+        val minutesToNextTry = List(8) {
+            harness.wakeAndFinish()
+            (harness.dueAt() - harness.nowMs) / 60_000L
+        }
+
+        assertEquals(listOf(1L, 2L, 4L, 8L, 16L, 32L, 60L, 60L), minutesToNextTry)
+        harness.blocker.onDestroy()
+    }
+
+    @Test
+    fun settledDayIsNotSettledAgainUntilTheNextResetAndTheIntervalStartsOver() {
+        var accepted = false
+        val harness = SettlementHarness(accept = { accepted })
+        // The blocker starts with the default reset time of 04:00.
+        val nextResetMs = localMillis(2026, 8, 19, 4)
+
+        harness.wakeAndFinish()
+        harness.wakeAndFinish()
+        accepted = true
+        harness.wakeAndFinish()
+        // A screen off and a settings publication only book the wake again.
+        repeat(3) { harness.blocker.scheduleNextSettlementAlarm() }
+        assertEquals(nextResetMs, harness.dueAt())
+
+        accepted = false
+        harness.wakeAndFinish()
+        assertEquals(harness.nowMs + 60_000L, harness.dueAt())
+        harness.blocker.onDestroy()
+    }
+
+    @Test
+    fun settlementWhoseResultNeverArrivesIsStillTriedAgain() {
+        val harness = SettlementHarness(accept = { true })
+
+        harness.wake()
+        // The result is never run, as when its worker was replaced.
+        harness.ownerQueue.awaitNext()
+
+        assertEquals(harness.nowMs + 60_000L, harness.dueAt())
+        harness.blocker.onDestroy()
+    }
+
+    @Test
+    fun resetTimeChangeThatPutsABoundaryBehindTheLastSettlementMakesItDue() {
+        val zone = java.time.ZoneId.of("UTC")
+        fun at(text: String) = java.time.Instant.parse(text).toEpochMilli()
+        fun wake(resetHour: Int) = settlementWakeAtMs(
+            settledAtMs = at("2026-08-18T05:00:00Z"),
+            retryAtMs = 0L,
+            nowMs = at("2026-08-18T15:00:00Z"),
+            calculator = ConfigurableUseDayCalculator(zone, UseDayResetTime(resetHour, 0))
+        )
+
+        assertEquals(at("2026-08-19T04:00:00Z"), wake(resetHour = 4))
+        assertEquals(at("2026-08-18T14:00:00Z"), wake(resetHour = 14))
+    }
+
+    @Test
+    fun clockSetBackDoesNotHoldTheSettlementWakeInTheOldFuture() {
+        val calculator = ConfigurableUseDayCalculator(java.time.ZoneId.of("UTC"), UseDayResetTime(0, 0))
+        fun at(text: String) = java.time.Instant.parse(text).toEpochMilli()
+        val now = at("2026-08-10T12:00:00Z")
+
+        assertEquals(
+            at("2026-08-11T00:00:00Z"),
+            settlementWakeAtMs(at("2026-08-18T05:00:00Z"), 0L, now, calculator)
+        )
+        assertEquals(
+            at("2026-08-10T13:00:00Z"),
+            settlementWakeAtMs(null, at("2026-08-18T05:00:00Z"), now, calculator)
+        )
+    }
+
+    /** A blocker without a decision worker whose clock moves to each settlement wake. */
+    private inner class SettlementHarness(accept: () -> Boolean) {
+        var nowMs = localMillis(2026, 8, 18, 12)
+        val scheduler = FakeWakeScheduler(
+            initialWallClockMs = nowMs,
+            initialElapsedRealtimeMs = 10_000L
+        )
+        val ownerQueue = QueueOwnerPost()
+        val blocker = AppRuleBlocker(ownerPost = ownerQueue).apply {
+            wallClockMsProvider = { nowMs }
+            elapsedRealtimeMsProvider = { 10_000L }
+            wakeScheduler = scheduler
+            visibleApplicationCheckPostDelayed = { _, _ -> true }
+            rolloverCoordinator = neth.iecal.curbox.domain.apprules.AppRuleRolloverCoordinator(
+                sessionRepository = NoSessions,
+                readSettings = {
+                    Settings(
+                        appRuleSnapshot = sampleSnapshot(),
+                        appRuleRolloverState = AppRuleRolloverState(
+                            pools = mapOf("rule1" to RuleRolloverPool("rule1", 10L, "2026-08-17"))
+                        )
+                    )
+                },
+                writeRolloverState = { _, _ -> accept() }
+            )
+        }
+
+        init {
+            setField(blocker, "setupReady", true)
+            blocker.scheduleNextSettlementAlarm()
+        }
+
+        fun dueAt() = settlementDueAt(scheduler)
+
+        fun wake() {
+            nowMs = maxOf(nowMs, dueAt())
+            check(scheduler.triggerWake(AppRuleBlocker.SETTLEMENT_WAKE_KEY)) { "no alarm to deliver" }
+        }
+
+        fun wakeAndFinish() {
+            wake()
+            ownerQueue.awaitNext().run()
+            ownerQueue.runAll()
+        }
+    }
+
+    private object NoSessions : neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository {
+        override suspend fun startSession(useDayId: String, packageName: String, startedAtMs: Long): Long = 1L
+        override suspend fun finishSession(id: Long, endedAtMs: Long) {}
+        override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) {}
+        override suspend fun sessionsForUseDay(useDayId: String): List<neth.iecal.curbox.data.models.ForegroundSession> = emptyList()
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<neth.iecal.curbox.data.models.ForegroundSession> = emptyList()
+        override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) {}
+    }
+
+    private fun localMillis(year: Int, month: Int, day: Int, hour: Int): Long =
+        java.time.LocalDateTime.of(year, month, day, hour, 0)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+    private fun settlementDueAt(scheduler: FakeWakeScheduler): Long {
+        val wake = scheduler.getScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY)
+        assertNotNull("no settlement wake", wake)
+        return wake!!.dueAtWallClockMs
     }
 
     @Test
