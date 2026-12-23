@@ -317,7 +317,7 @@ class RestrictionEvaluatorAgreementTest {
             val next = when (field) {
                 RestField.USAGE_LIMIT -> new.copy(restConfig = rest.copy(usageLimitMinutes = step(rest.usageLimitMinutes)))
                 RestField.REST_WINDOW -> {
-                    val window = maxOf(1L, rest.restWindowMinutes + listOf(-12L, -8L, -5L, -2L, -1L, 1L, 2L).random(random))
+                    val window = maxOf(1L, rest.restWindowMinutes + listOf(-12L, -5L, -1L, 1L, 5L, 12L).random(random))
                     new.copy(restConfig = rest.copy(restWindowMinutes = window))
                 }
                 RestField.REQUIRED_REST -> {
