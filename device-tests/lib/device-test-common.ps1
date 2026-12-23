@@ -338,7 +338,8 @@ function Test-DeviceScreenOff([string]$Wakefulness) {
 .DESCRIPTION
     All times are device epoch milliseconds. ScreenOffMs and ScreenOnMs must bound an
     interval in which the screen was off the whole time. The block must come at least
-    the allowance (with 5 seconds of margin) plus that interval after the launch.
+    the allowance (with 5 seconds of margin) plus that interval after LaunchMs, the time
+    the app was seen in front.
     Fails when a time is missing or out of order, or the screen was off for less than
     RequiredOffSeconds (1 second of clock slack), so a lost measurement cannot lower
     the bound. Returns Success, Reason, ElapsedSeconds, ScreenOffSeconds, MinSeconds.
@@ -362,7 +363,7 @@ function Get-LimitBlockTimeCheck(
     if ($RequiredOffSeconds -le 0 -or $result.ScreenOffSeconds -lt ($RequiredOffSeconds - 1)) {
         $result.Reason = "The screen was off for $($result.ScreenOffSeconds)s, less than the required ${RequiredOffSeconds}s."
     } elseif ($result.ElapsedSeconds -lt $result.MinSeconds) {
-        $result.Reason = "Blocked $($result.ElapsedSeconds)s after launch, before the $($result.MinSeconds)s lower bound. Screen off time or stale usage was counted."
+        $result.Reason = "Blocked $($result.ElapsedSeconds)s after the app was in front, before the $($result.MinSeconds)s lower bound. Screen off time or stale usage was counted."
     } else {
         $result.Success = $true
     }

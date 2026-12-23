@@ -77,7 +77,7 @@ try {
     Write-Step "3. Launching Target App ($TargetPackage) - Expecting Unblocked initially..."
     adb shell "am force-stop $TargetPackage" | Out-Null
     Start-Sleep -Milliseconds 500
-    # Read before the launch: no usage and no denial of this run can be older than this.
+    # Read before the launch so the denial flow keeps the launch START line.
     $limitSinceMs = Get-TestDeviceEpochTimeMs
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
 
@@ -100,6 +100,8 @@ try {
     }
 
     $pollSw = [System.Diagnostics.Stopwatch]::StartNew()
+    # The lower bound starts here, after the app is seen in front, so a slow launch cannot loosen it.
+    $usageSinceMs = Get-TestDeviceEpochTimeMs
 
     Write-Step "3a. Using the app for ${UseSecondsBeforeScreenOff}s, then turning the screen off for ${ScreenOffSeconds}s..."
     Start-Sleep -Seconds $UseSecondsBeforeScreenOff
@@ -169,10 +171,10 @@ try {
             }
 
             # Lower bound: the allowance of use plus the time the screen was off.
-            $timeCheck = Get-LimitBlockTimeCheck -LaunchMs $limitSinceMs -ScreenOffMs $screenOffMs -ScreenOnMs $screenOnMs `
+            $timeCheck = Get-LimitBlockTimeCheck -LaunchMs $usageSinceMs -ScreenOffMs $screenOffMs -ScreenOnMs $screenOnMs `
                 -BlockedMs $blockedMs -AllowedMinutes $AllowedMinutes -RequiredOffSeconds $ScreenOffSeconds
             if ($timeCheck.Success) {
-                Write-Success "Usage time verified: blocked $($timeCheck.ElapsedSeconds)s after launch, at least $($timeCheck.MinSeconds)s with $($timeCheck.ScreenOffSeconds)s screen off."
+                Write-Success "Usage time verified: blocked $($timeCheck.ElapsedSeconds)s of measured time, at least $($timeCheck.MinSeconds)s with $($timeCheck.ScreenOffSeconds)s screen off."
             } else {
                 Write-Fail $timeCheck.Reason
                 $passedAll = $false
