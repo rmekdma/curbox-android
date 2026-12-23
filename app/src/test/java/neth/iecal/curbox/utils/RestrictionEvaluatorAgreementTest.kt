@@ -10,6 +10,7 @@ import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleGuardianGrant
 import neth.iecal.curbox.data.models.AppRuleGuardianSkip
 import neth.iecal.curbox.data.models.AppRuleOverrideState
+import neth.iecal.curbox.data.models.AppRuleRestConfig
 import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.AppRuleTimeRange
@@ -19,6 +20,7 @@ import neth.iecal.curbox.domain.apprules.AppGroupMembershipTimeline
 import neth.iecal.curbox.domain.apprules.AppRuleEvaluator
 import neth.iecal.curbox.domain.apprules.AppRuleRolloverPolicy
 import neth.iecal.curbox.domain.apprules.GuardianApprovalSelection
+import neth.iecal.curbox.domain.apprules.RestCycleTracker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -185,6 +187,202 @@ class RestrictionEvaluatorAgreementTest {
         runSlice(all, all, contributors = true, twoSaves = true)
     }
 
+    /**
+     * 휴식 규칙은 [RestCycleTracker]가 판정한다. 같은 화면 순서를 old만 본 tracker와, 중간에 new로 바꾼
+     * tracker에 넣는다. 적용 시간과 범위는 [AppRuleEvaluator]에서 받고, 사용 시간이 `usageLimitMinutes`에
+     * 닿았는지는 `SerializedDecisionWorker.applyRestCycles`의 식을 여기에 옮겨 적었다. worker가 화면을 읽어
+     * mode를 만드는 `observeRest`도 옮겨 적은 것이다(guardian, 건너뛰기, 알 수 없는 화면은 없다).
+     */
+    @Test
+    fun restRuleChangesNeverOpenABlockedApp() {
+        val kept = RestField.entries.associateWith { 0 }.toMutableMap()
+        val caught = RestField.entries.associateWith { 0 }.toMutableMap()
+        for (seed in 1L..SEEDS) {
+            val case = restCase(Random(seed))
+            if (!case.valid()) continue
+            val sameOrStricter = case.sameOrStricter()
+            val run = case.run()
+            assertTrue("seed $seed, 약속 2", RestrictionComparator.appRuleSnapshots(case.snapshot(case.old), case.snapshot(case.old)))
+            if (sameOrStricter && run.opened != null) throw AssertionError("seed $seed: ${shrunk(case)}")
+            if (!run.oldBlocked) continue
+            case.fields.forEach { field ->
+                if (sameOrStricter) kept[field] = kept.getValue(field) + 1
+                else if (run.opened != null) caught[field] = caught.getValue(field) + 1
+            }
+        }
+        println("휴식: 비교 true이고 old가 막은 수: $kept")
+        println("휴식: 비교 false이고 old는 막고 new는 연 수: $caught")
+        // 뺀 입력 때문에 비교가 true인 변경이 남지 않는 field
+        val gone = buildSet {
+            if (Removed.WIDEN_REST_SCOPE in removedInputs) add(RestField.SCOPE)
+            if (Removed.RAISE_REQUIRED_REST in removedInputs) add(RestField.REQUIRED_REST)
+            if (Removed.SHORTEN_REST_WINDOW in removedInputs) add(RestField.REST_WINDOW)
+        }
+        assertEquals("만들지 못한 field", gone, kept.filterValues { it == 0 }.keys)
+    }
+
+    private enum class RestField { USAGE_LIMIT, REST_WINDOW, REQUIRED_REST, SCOPE, ACTIVE, SCHEDULE }
+
+    /** [afterMin]분 뒤 [app]이 화면에 있다. null이면 화면을 끈다. */
+    private data class Screen(val afterMin: Int, val app: String?)
+
+    private data class RestRun(val oldBlocked: Boolean, val opened: String?)
+
+    private data class RestCase(
+        val old: AppRule,
+        val new: AppRule,
+        val fields: Set<RestField>,
+        val screens: List<Screen>,
+        /** 이 번째 화면부터 new다. */
+        val changeAt: Int
+    ) {
+        fun snapshot(rule: AppRule) = AppRuleSnapshot(
+            listOf(AppRuleAppGroup("g1", "g1", listOf("a")), AppRuleAppGroup("g2", "g2", listOf("b"))),
+            listOf(rule)
+        ).normalized()
+
+        fun valid() = snapshot(old).isValid && snapshot(new).isValid
+
+        fun sameOrStricter() = RestrictionComparator.appRuleSnapshots(snapshot(old), snapshot(new))
+
+        fun run(): RestRun {
+            val useDayId = FIRST_DATE.toString()
+            val start = CALCULATOR.windowFor(useDayId).first
+            val before = RestCycleTracker()
+            val after = RestCycleTracker()
+            var minute = 0
+            var oldBlocked = false
+            screens.forEachIndexed { index, screen ->
+                minute += screen.afterMin
+                val elapsed = minute * 60_000L
+                val now = start + elapsed
+                val current = if (index < changeAt) old else new
+
+                fun blocked(rule: AppRule, tracker: RestCycleTracker, app: String): Boolean {
+                    val limit = requireNotNull(rule.restConfig).usageLimitMinutes * 60_000L
+                    return AppRuleEvaluator.evaluate(
+                        snapshot = snapshot(rule), packageName = app, useDayId = useDayId, sessions = emptyList(),
+                        nowMs = now, zone = ZONE, useDayCalculator = CALCULATOR, availablePackages = APPS.toSet()
+                    ).evaluations.any { it.isActive && tracker.usedMillis(it.ruleId) >= limit }
+                }
+
+                fun observe(rule: AppRule, tracker: RestCycleTracker, app: String) {
+                    val configs = if (rule.isActive) mapOf(rule.id to requireNotNull(rule.restConfig)) else emptyMap()
+                    val using = app.isNotEmpty() && app in rule.effectiveScope().resolve(
+                        snapshot(rule).appGroups, APPS.toSet(), atMs = now, foregroundPackageFallback = app
+                    )
+                    tracker.observe(configs, configs.keys.associateWith { using }, elapsed)
+                }
+
+                // 막힌 앱은 화면에 남지 못한다. 첫 차이가 나기 전까지는 두 쪽이 같은 앱을 막는다.
+                var app = screen.app.orEmpty()
+                observe(old, before, app)
+                observe(current, after, app)
+                if (app.isNotEmpty() && blocked(current, after, app)) {
+                    app = ""
+                    observe(old, before, app)
+                    observe(current, after, app)
+                }
+                APPS.filter { blocked(old, before, it) }.forEach {
+                    oldBlocked = true
+                    if (index >= changeAt && !blocked(current, after, it)) return RestRun(true, it)
+                }
+            }
+            return RestRun(oldBlocked, null)
+        }
+    }
+
+    private fun restCase(random: Random): RestCase {
+        fun config(): AppRuleRestConfig {
+            val window = listOf(10L, 20L).random(random)
+            return AppRuleRestConfig(listOf(2L, 5L, 13L).random(random), window, listOf(3L, 5L, 10L).random(random))
+        }
+        val includeAll = random.nextInt(4) == 0
+        val old = AppRule(
+            id = "r1",
+            name = "r1",
+            scope = AppRuleScope(
+                includeAllApps = includeAll,
+                includedGroupIds = if (includeAll) emptySet() else setOf(listOf("g1", "g2").random(random)),
+                excludedGroupIds = if (includeAll && random.nextBoolean()) setOf("g2") else emptySet()
+            ),
+            timeRanges = listOf(if (random.nextInt(3) != 0) AppRuleTimeRange(0, 0) else AppRuleTimeRange(240, 260)),
+            guardianExtraTimeAllowed = false,
+            restConfig = config()
+        )
+        var new = old
+        val fields = mutableSetOf<RestField>()
+        repeat(1 + if (random.nextInt(3) == 0) 1 else 0) {
+            val field = RestField.entries.random(random)
+            val rest = requireNotNull(new.restConfig)
+            fun step(value: Long) = maxOf(1L, value + listOf(-2L, -1L, 1L, 2L).random(random))
+            val next = when (field) {
+                RestField.USAGE_LIMIT -> new.copy(restConfig = rest.copy(usageLimitMinutes = step(rest.usageLimitMinutes)))
+                RestField.REST_WINDOW -> {
+                    val window = maxOf(1L, rest.restWindowMinutes + listOf(-12L, -8L, -5L, -2L, -1L, 1L, 2L).random(random))
+                    if (window < rest.restWindowMinutes && Removed.SHORTEN_REST_WINDOW in removedInputs) new
+                    else new.copy(restConfig = rest.copy(restWindowMinutes = window))
+                }
+                RestField.REQUIRED_REST -> {
+                    val required = step(rest.requiredRestMinutes)
+                    if (required > rest.requiredRestMinutes && Removed.RAISE_REQUIRED_REST in removedInputs) new
+                    else new.copy(restConfig = rest.copy(requiredRestMinutes = required))
+                }
+                RestField.SCOPE -> {
+                    val scope = new.scope
+                    val changed = if (scope.includeAllApps) {
+                        if (random.nextInt(4) == 0) AppRuleScope.forGroup("g1")
+                        else scope.copy(excludedGroupIds = toggled(scope.excludedGroupIds, listOf("g1", "g2").random(random)))
+                    } else if (random.nextInt(4) == 0) {
+                        AppRuleScope.allApps()
+                    } else {
+                        scope.copy(includedGroupIds = toggled(scope.includedGroupIds, listOf("g1", "g2").random(random)))
+                    }
+                    val widens = !RestrictionComparator.appRuleScopeSameOrWider(
+                        new.copy(scope = changed), new, snapshot(), snapshot()
+                    )
+                    if (widens && Removed.WIDEN_REST_SCOPE in removedInputs) new else new.copy(scope = changed)
+                }
+                RestField.ACTIVE -> new.copy(isActive = !new.isActive)
+                RestField.SCHEDULE -> new.copy(
+                    timeRanges = listOf(listOf(AppRuleTimeRange(0, 0), AppRuleTimeRange(240, 260), AppRuleTimeRange(245, 260)).random(random))
+                )
+            }
+            if (next != new) fields += field
+            new = next
+        }
+        val screens = List(2 + random.nextInt(24)) {
+            Screen(1 + random.nextInt(if (random.nextInt(4) == 0) 14 else 4), listOf("a", "a", "b", "b", "c", null, null).random(random))
+        }
+        return RestCase(old, new, fields, screens, random.nextInt(screens.size))
+    }
+
+    private fun snapshot() = listOf(AppRuleAppGroup("g1", "g1", listOf("a")), AppRuleAppGroup("g2", "g2", listOf("b")))
+
+    private fun shrunk(found: RestCase): String {
+        fun opens(case: RestCase) = case.valid() && case.sameOrStricter() && case.run().opened != null
+        var case = found
+        while (true) {
+            case = sequence {
+                case.screens.indices.forEach { index ->
+                    val changeAt = if (index < case.changeAt) case.changeAt - 1 else case.changeAt
+                    yield(case.copy(screens = case.screens.filterIndexed { i, _ -> i != index }, changeAt = changeAt))
+                }
+                case.screens.indices.filter { case.screens[it].afterMin > 1 }.forEach { index ->
+                    val screen = case.screens[index]
+                    yield(case.copy(screens = case.screens.toMutableList().apply { set(index, screen.copy(afterMin = screen.afterMin - 1)) }))
+                }
+                if (case.changeAt > 0) yield(case.copy(changeAt = case.changeAt - 1))
+            }.firstOrNull(::opens) ?: break
+        }
+        return "바로 적용되는 휴식 규칙 변경이 ${case.run().opened} 앱을 연다\nold ${case.old.scope} ${case.old.restConfig}\n" +
+            "new ${case.new.scope} ${case.new.restConfig}\n" +
+            case.screens.mapIndexed { index, screen ->
+                (if (index == case.changeAt) "여기서 new 저장\n" else "") +
+                    "${screen.afterMin}분 뒤 ${screen.app ?: "화면 끔"}"
+            }.joinToString("\n")
+    }
+
     private fun runSlice(
         focus: List<Field>,
         all: List<Field>,
@@ -247,7 +445,25 @@ class RestrictionEvaluatorAgreementTest {
          * 다음 날에 pool을 비우므로(AppRuleRolloverPolicy.kt settleDayTransition) 요일을 빼면 비우는 날도
          * 사라져 다음 해제 요일에 더 많이 남는다. 이 입력을 빼면 해제 요일은 더하기만 만든다.
          */
-        REMOVE_UNLOCK_DAY
+        REMOVE_UNLOCK_DAY,
+        /**
+         * 휴식 규칙의 적용 범위 넓히기. 새로 들어온 앱을 쓰면 주기가 먼저 시작해 그 뒤의 휴식이 쌓이고,
+         * 원래 앱의 사용은 휴식을 채운 순간 함께 지워진다(RestCycleTracker.kt observe). 비교는 범위가
+         * 넓어지면 true다(RestrictionComparator.kt:128).
+         */
+        WIDEN_REST_SCOPE,
+        /**
+         * 필요한 휴식 늘리기. old가 먼저 휴식을 채워 새 주기를 시작한 뒤에는, 주기를 이어 온 new가 앞의
+         * 휴식까지 합쳐 먼저 채운다(RestCycleTracker.kt observe, restAt). 비교는 늘리면 true다
+         * (RestrictionComparator.kt:135).
+         */
+        RAISE_REQUIRED_REST,
+        /**
+         * 휴식을 세는 시간 줄이기. 원리는 위와 같다. 만든 입력으로는 나오지 않아 손으로 만든 순서로 확인했다:
+         * 사용 13분, 필요한 휴식 5분, 세는 시간 20분을 12분으로 바꾸고 a를 0~1, 4~15, 17~18, 21~33분에 쓰면
+         * 33분에 old는 13분을 다 써 막고 new는 12분이라 연다.
+         */
+        SHORTEN_REST_WINDOW
     }
 
     private val removedInputs = Removed.entries.toSet()
