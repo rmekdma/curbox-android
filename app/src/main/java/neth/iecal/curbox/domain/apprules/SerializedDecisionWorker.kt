@@ -369,7 +369,7 @@ class SerializedDecisionWorker internal constructor(
     private var presenceEvidence = ForegroundPresenceEvidence()
     private val sessionPersistence = SerializedForegroundSessionPersistence(
         repository,
-        closeSessionsLeftOpen = !firstWorkerOfConnection
+        mayHaveSessionsLeftOpen = !firstWorkerOfConnection
     )
     private val restCycles = RestCycleTracker()
     private val restStoreSession = restStore.beginSession()
@@ -685,6 +685,7 @@ class SerializedDecisionWorker internal constructor(
                 CommitStatus.FAILED
             }
         } else {
+            closeSessionsLeftOpen(request.observation.capturedAtWallMs, accepted.runtime)
             endDepartedSessions(request.observation, accepted.runtime)
         }
         // A failed departure save keeps publishing: the block overlay lifts from this outcome.
@@ -810,6 +811,17 @@ class SerializedDecisionWorker internal constructor(
         )
     }
 
+    /** A failure is only reported: the row stays open and the next work tries again. */
+    private suspend fun closeSessionsLeftOpen(nowWallMs: Long, runtime: RuleRuntimeSnapshot) {
+        try {
+            sessionPersistence.closeSessionsLeftOpen(nowWallMs, runtime)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            reportNonFatal(error)
+        }
+    }
+
     /**
      * Ends the sessions of apps proven gone when nothing else reconciles, for example on Home,
      * where the launcher gives no verdict. "No verdict" alone never ends a session.
@@ -844,6 +856,7 @@ class SerializedDecisionWorker internal constructor(
             currentAcceptedRuntime
         }
         val runtime = accepted.runtime
+        closeSessionsLeftOpen(request.capturedAtWallMs, runtime)
         observeGuardianRest(accepted, request.capturedAtElapsedMs, request.capturedAtWallMs)
         publishRestBoundary(accepted, request.lifecycleGeneration, request.capturedAtWallMs)
         val calculator = ConfigurableUseDayCalculator(resetTime = runtime.resetTime)
@@ -1336,6 +1349,10 @@ class SerializedDecisionWorker internal constructor(
     private suspend fun processUsageReset(work: Work.UsageReset) {
         val restarts = sessionPersistence.usageResetRestarts(work.request)
         try {
+            sessionPersistence.closeSessionsLeftOpen(
+                work.request.resetAtMs,
+                currentAcceptedRuntime.runtime
+            )
             sessionPersistence.endLeftSessionsForReset(work.request)
             val result = usageResetRepository.resetAndStartSessions(
                 request = work.request,
@@ -1518,7 +1535,7 @@ class SerializedDecisionWorker internal constructor(
 /** Private worker-owned session persistence. */
 private class SerializedForegroundSessionPersistence(
     private val repository: CurrentUseDaySessionRepository,
-    private var closeSessionsLeftOpen: Boolean
+    private var mayHaveSessionsLeftOpen: Boolean
 ) {
     private data class ActiveSession(
         val packageName: String,
@@ -1552,12 +1569,8 @@ private class SerializedForegroundSessionPersistence(
                 session.leftAtWallMs = nowWallMs
             }
         }
-        // An open row counts as used until now, and nothing else will end the ones an earlier
-        // worker left. A failure here fails this event, and the next one tries again.
-        if (closeSessionsLeftOpen) {
-            repository.recoverOpenSessionsThrough(currentUseDayId)
-            closeSessionsLeftOpen = false
-        }
+        // A failure here fails this event, and the next one tries again.
+        closeSessionsLeftOpen(currentUseDayId)
         val existingPackages = active.keys.toList()
         val suppressLaunchForRotation = mutableSetOf<String>()
         for (packageName in existingPackages) {
@@ -1610,6 +1623,19 @@ private class SerializedForegroundSessionPersistence(
             }
         }
         return true
+    }
+
+    /**
+     * An open row counts as used until now, and nothing else will end the ones an earlier worker
+     * left. Work that does not [reconcile] calls this before it reads or changes the rows.
+     */
+    suspend fun closeSessionsLeftOpen(nowWallMs: Long, runtime: RuleRuntimeSnapshot) =
+        closeSessionsLeftOpen(ConfigurableUseDayCalculator(resetTime = runtime.resetTime).idAt(nowWallMs))
+
+    private suspend fun closeSessionsLeftOpen(currentUseDayId: String) {
+        if (!mayHaveSessionsLeftOpen) return
+        repository.recoverOpenSessionsThrough(currentUseDayId)
+        mayHaveSessionsLeftOpen = false
     }
 
     /** Every package with an open session, including one whose ending save has not succeeded. */
