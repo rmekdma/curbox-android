@@ -78,6 +78,7 @@ import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -90,16 +91,20 @@ class GuardianApprovalActivityLifecycleTest {
     private lateinit var fakeServiceContext: Context
     private lateinit var fakeServiceReceiver: BroadcastReceiver
     private val openedBroadcasts = LinkedBlockingQueue<Intent>()
+    /** False stands for a service that is off, dead, or never ready: it answers nothing. */
+    private val fakeServiceAnswers = AtomicBoolean(true)
 
     @Before
     fun registerCurrentScreenServiceAdapter() {
         fakeServiceContext = InstrumentationRegistry.getInstrumentation().targetContext
         fakeServiceConnectionId.set("test-service-connection-1")
         openedBroadcasts.clear()
+        fakeServiceAnswers.set(true)
         fakeServiceReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action != GuardianApprovalActivity.INTENT_ACTION_OPENED) return
                 openedBroadcasts.offer(intent)
+                if (!fakeServiceAnswers.get()) return
                 val connectionId = fakeServiceConnectionId.get()
                 val requestConnectionId = intent.getStringExtra(
                     GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID
@@ -944,6 +949,85 @@ class GuardianApprovalActivityLifecycleTest {
                     writeAppRuleSnapshotDirectlyForTest(context, originalSnapshot)
                 } finally {
                     context.unregisterReceiver(requestReceiver)
+                }
+            }
+        }
+    }
+
+    /**
+     * docs/spec/guardian-extra-time.md: when the wait limit passes, the screen stays and lets the
+     * guardian check again without a second write. Only the service counts that limit today.
+     */
+    @Test
+    fun approvalWithNoServiceOffersToCheckAgainAfterTheWaitLimit() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dataStore = DataStoreManager(context)
+        val originalSettings = runBlocking { dataStore.settings.first() }
+        assumeTrue("This UI test requires an unset guardian PIN", !originalSettings.guardianAuthConfig.isConfigured)
+        val ruleId = "approval-no-service-${java.util.UUID.randomUUID()}"
+        val originalSnapshot = seedActiveRuleWithoutRefresh(context, ruleId, "No service rule")
+        val registrations = LinkedBlockingQueue<Intent>()
+        val registrationReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                intent?.let(registrations::offer)
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            registrationReceiver,
+            IntentFilter(GuardianApprovalActivity.INTENT_ACTION_SCREEN_REGISTERED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        fakeServiceAnswers.set(false)
+        try {
+            ActivityScenario.launch<GuardianApprovalActivity>(
+                approvalIntent(
+                    ruleId = ruleId,
+                    ruleName = "Usage",
+                    targetPackageName = "com.example.guardian.target"
+                )
+            ).use { scenario ->
+                scenario.onActivity { activity -> chooseSkipDuration(activity, 0) }
+                awaitOverrideState(context) { it.skips.any { skip -> skip.ruleId == ruleId } }
+
+                val deadline = SystemClock.elapsedRealtime() +
+                    GuardianApprovalCoordinator.CONFIRMATION_TIMEOUT_MS + 5_000L
+                var retry = View.GONE
+                var progress = View.GONE
+                var choices = View.VISIBLE
+                do {
+                    SystemClock.sleep(200L)
+                    scenario.onActivity { activity ->
+                        retry = activity.findViewById<View>(R.id.approval_confirmation_retry).visibility
+                        progress = activity.findViewById<View>(R.id.approval_confirmation_progress).visibility
+                        choices = activity.findViewById<View>(R.id.approval_choices).visibility
+                    }
+                } while (retry != View.VISIBLE && SystemClock.elapsedRealtime() < deadline)
+
+                assertTrue(
+                    "A service answered, so this run does not show the case without one",
+                    registrations.isEmpty()
+                )
+                assertEquals(
+                    "The check again button must show after the wait limit. " +
+                        "progressVisible=${progress == View.VISIBLE} choicesVisible=${choices == View.VISIBLE}",
+                    View.VISIBLE,
+                    retry
+                )
+            }
+        } finally {
+            try {
+                assertTrue(
+                    "The preexisting guardian override state must be restored",
+                    runBlocking {
+                        dataStore.writeAppRuleOverrideState("", originalSettings.appRuleOverrideState)
+                    }
+                )
+            } finally {
+                try {
+                    writeAppRuleSnapshotDirectlyForTest(context, originalSnapshot)
+                } finally {
+                    context.unregisterReceiver(registrationReceiver)
                 }
             }
         }
