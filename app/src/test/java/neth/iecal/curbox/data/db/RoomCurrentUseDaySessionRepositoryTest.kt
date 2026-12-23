@@ -81,9 +81,11 @@ class RoomCurrentUseDaySessionRepositoryTest {
         val repository = RoomCurrentUseDaySessionRepository(sessions, launches)
 
         repository.recoverOpenSessions("2026-08-17")
+        repository.recoverOpenSessionsThrough("2026-08-17")
         repository.cleanupBeforeUseDay("2026-08-17", 123L)
 
         assertEquals(listOf("2026-08-17"), sessions.discardedUseDays)
+        assertEquals(listOf("2026-08-17"), sessions.discardedThroughUseDays)
         assertEquals(listOf("2026-08-17"), sessions.cleanedBeforeUseDays)
         assertEquals(listOf("2026-08-17"), launches.cleanedBeforeUseDays)
         assertEquals(listOf(123L), sessions.cleanedGenerations)
@@ -112,6 +114,7 @@ class RoomCurrentUseDaySessionRepositoryTest {
         var rows = emptyList<ForegroundSessionEntity>()
         val readGenerations = mutableListOf<Long>()
         val discardedUseDays = mutableListOf<String>()
+        val discardedThroughUseDays = mutableListOf<String>()
         val cleanedBeforeUseDays = mutableListOf<String>()
         val cleanedGenerations = mutableListOf<Long>()
         var updateEndResult = 1
@@ -146,6 +149,11 @@ class RoomCurrentUseDaySessionRepositoryTest {
         override suspend fun cutAt(id: Long, endedAtMs: Long): Int = 1
 
         override suspend fun finishOpenForUseDay(useDayId: String, endedAtMs: Long): Int = 1
+
+        override suspend fun discardOpenThroughUseDay(useDayId: String): Int {
+            discardedThroughUseDays += useDayId
+            return 1
+        }
 
         override suspend fun discardOpenForUseDay(useDayId: String): Int {
             discardedUseDays += useDayId
