@@ -41,7 +41,7 @@ ADB-based End-to-End (E2E) device testing patterns and nonnegotiable invariants 
 | **Daily usage isolation** | Prior usage recorded today in Room leaks into tests. Reset evaluation epoch without wiping DB. | `Set-DeviceUsageGeneration -PackageName $pkg` |
 | **Guardian credentials** | PBKDF2 hash injection must set 660 permissions and broadcast refresh. | `Set-DeviceGuardianAuthConfig -GuardianAuthConfig (New-GuardianPinAuthConfig -Pin $pin)` |
 | **Override validation** | Validate recorded skips without manual JSON regex. | `Test-AppRuleSkip -Skips $skips -RuleId $id -MinSkipUntilMs $minMs` |
-| **Toast / Logcat** | Modern Android system Toasts do not render in UIAutomator XML dumps. Inspect package-scoped logcat events. | `adb logcat -c \| Out-Null; <action>; $logs = (adb logcat -d -t 200 \| Out-String); ($logs -match "Toast" -and $logs -match $pkg) \| Should Be $true` |
+| **Toast** | Modern Android system Toasts do not render in UIAutomator XML dumps, and a logcat line that only says `Toast` next to a package name elsewhere proves nothing. Read the toast record while it is shown (a few seconds). | `$toasts = Get-TestDeviceShellOutput -Command 'dumpsys notification --noredact \| grep ToastRecord'; Test-ToastFromPackage -Text $toasts -PackageName $pkg -Message $expected` |
 
 ---
 

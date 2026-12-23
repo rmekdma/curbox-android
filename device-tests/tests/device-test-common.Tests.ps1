@@ -1724,6 +1724,52 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
         }
     }
 
+    Context "Judgements that device scripts make on device text" {
+        It "requires the target app itself in the focused window" {
+            $target = "mCurrentFocus=Window{1 u0 com.test.app/com.test.app.Main}`n mFocusedApp=ActivityRecord{2 u0 com.test.app/.Main t1}"
+            $launcher = "mCurrentFocus=Window{3 u0 com.zui.launcher/.Launcher}`n mFocusedApp=ActivityRecord{2 u0 com.test.app/.Main t1}"
+            $other = "mCurrentFocus=Window{4 u0 com.test.app.other/.Main}"
+            (Test-TargetAppFocused -RawFocus $target -PackageName "com.test.app") | Should Be $true
+            (Test-TargetAppFocused -RawFocus $launcher -PackageName "com.test.app") | Should Be $false
+            (Test-TargetAppFocused -RawFocus $other -PackageName "com.test.app") | Should Be $false
+        }
+
+        It "counts guardian screens that started before the planned minute" {
+            $early = '         1796131139.900  1130  1157 I ActivityTaskManager: START u0 {cmp=neth.iecal.curbox.debug/neth.iecal.curbox.ui.activity.GuardianApprovalActivity}'
+            $onTime = '         1796131140.200  1130  1157 I ActivityTaskManager: START u0 {cmp=neth.iecal.curbox.debug/neth.iecal.curbox.ui.activity.GuardianApprovalActivity}'
+            (Get-EarlyGuardianStartCount -LogcatText "$early`n$onTime" -SinceMs 1796131100000 -BoundaryMs 1796131140000) | Should Be 1
+            (Get-EarlyGuardianStartCount -LogcatText $onTime -SinceMs 1796131100000 -BoundaryMs 1796131140000) | Should Be 0
+        }
+
+        It "reads the current total only from its own field" {
+            $zero = '<hierarchy><node resource-id="neth.iecal.curbox.debug:id/current_total" text="Current total extra time: 0 minutes"/></hierarchy>'
+            $korean = '<hierarchy><node resource-id="neth.iecal.curbox.debug:id/current_total" text="현재 총 추가 시간 30분"/></hierarchy>'
+            $zeroElsewhere = '<hierarchy><node text="0"/><node resource-id="neth.iecal.curbox.debug:id/current_total" text="Current total extra time: 15 minutes"/></hierarchy>'
+            (Get-GuardianCurrentTotalMinutes -Xml $zero) | Should Be 0
+            (Get-GuardianCurrentTotalMinutes -Xml $korean) | Should Be 30
+            (Get-GuardianCurrentTotalMinutes -Xml $zeroElsewhere) | Should Be 15
+            (Get-GuardianCurrentTotalMinutes -Xml '<hierarchy><node text="0"/></hierarchy>') | Should BeNullOrEmpty
+        }
+
+        It "needs one toast record that holds both the package and the message" {
+            $ours = '    TextToastRecord{1a2b 4321:neth.iecal.curbox.debug/u0a266 isSystemToast=false token=android.os.BinderProxy@1 text=That password is wrong. duration=1}'
+            $separate = "    TextToastRecord{1a2b 99:com.other.app/u0a1 isSystemToast=false token=x text=That password is wrong. duration=1}`n  NotificationRecord(pkg=neth.iecal.curbox.debug)"
+            $otherMessage = '    TextToastRecord{1a2b 4321:neth.iecal.curbox.debug/u0a266 isSystemToast=false token=x text=Saved. duration=0}'
+            (Test-ToastFromPackage -Text $ours -PackageName "neth.iecal.curbox.debug" -Message "That password is wrong.") | Should Be $true
+            (Test-ToastFromPackage -Text $separate -PackageName "neth.iecal.curbox.debug" -Message "That password is wrong.") | Should Be $false
+            (Test-ToastFromPackage -Text $otherMessage -PackageName "neth.iecal.curbox.debug" -Message "That password is wrong.") | Should Be $false
+        }
+
+        It "lists the rules that the newest guardian screen line named" {
+            $old = '         1796131100.000  1  1 I GuardianApprovalE2E: activity_created instance=1 screen=a restored_state=false package=p denials=NightRule denial_ids=n selected_rule=n'
+            $created = '         1796131200.000  1  1 I GuardianApprovalE2E: activity_created instance=2 screen=b restored_state=false package=p denials=E2E direct grant|NightRule denial_ids=d|n selected_rule=d'
+            $reused = '         1796131201.000  1  1 I GuardianApprovalE2E: screen_reused previous=b current=c package=p denials=NightRule'
+            (@(Get-GuardianDenialRuleNames -LogText "$old`n$created" -SinceMs 1796131150000) -join ',') | Should Be 'E2E direct grant,NightRule'
+            (@(Get-GuardianDenialRuleNames -LogText "$created`n$reused" -SinceMs 1796131150000) -join ',') | Should Be 'NightRule'
+            @(Get-GuardianDenialRuleNames -LogText $old -SinceMs 1796131150000).Count | Should Be 0
+        }
+    }
+
     Context "Denial flow after an app rule denial (overlay ticket 13)" {
         # Real ActivityTaskManager lines from a debug device run (logcat -v epoch).
         # A denied app start is followed by the service's Home, then the guardian screen.

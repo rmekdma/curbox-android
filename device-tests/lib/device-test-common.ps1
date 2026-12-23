@@ -926,6 +926,44 @@ function Start-TestAppSamplingBlockOverlay(
     return Get-BlockOverlayWindowCount -WindowDump $dump
 }
 
+# True when the focused window belongs to the app. mFocusedApp alone does not count:
+# it can still name the app while Home or the guardian screen has the window focus.
+function Test-TargetAppFocused([string]$RawFocus, [string]$PackageName) {
+    return $RawFocus -match "mCurrentFocus=[^\r\n]*\s$([regex]::Escape($PackageName))/"
+}
+
+# Guardian screen starts after SinceMs and before BoundaryMs, from ActivityTaskManager lines.
+function Get-EarlyGuardianStartCount([string]$LogcatText, [long]$SinceMs, [long]$BoundaryMs) {
+    $all = (Get-DenialFlowSummary -LogcatText $LogcatText -TargetPackage "" -SinceMs $SinceMs).GuardianStartCount
+    $onTime = (Get-DenialFlowSummary -LogcatText $LogcatText -TargetPackage "" -SinceMs ($BoundaryMs - 1)).GuardianStartCount
+    return $all - $onTime
+}
+
+# Minutes shown in the grant form's current total field, or $null when the field is absent.
+function Get-GuardianCurrentTotalMinutes([string]$Xml) {
+    try { [xml]$doc = $Xml } catch { return $null }
+    $node = $doc.SelectSingleNode("//node[@resource-id='neth.iecal.curbox.debug:id/current_total']")
+    if (-not $node -or $node.GetAttribute('text') -notmatch '\d+') { return $null }
+    return [int]$Matches[0]
+}
+
+# True when one toast record in a `dumpsys notification` text is from the package and shows the message.
+function Test-ToastFromPackage([string]$Text, [string]$PackageName, [string]$Message) {
+    $record = "ToastRecord\{[^\r\n]*\d+:$([regex]::Escape($PackageName))/[^\r\n]*text=$([regex]::Escape($Message))"
+    return $Text -match $record
+}
+
+# Rule names on the newest guardian screen line after SinceMs (`logcat -v epoch -s GuardianApprovalE2E:I`).
+function Get-GuardianDenialRuleNames([string]$LogText, [long]$SinceMs = 0) {
+    $names = @()
+    foreach ($line in ($LogText -split "`r?`n")) {
+        if ($line -notmatch '^\s*(\d+)\.(\d{3})\s.*(?:activity_created|screen_reused) .*?denials=(.*?)(?: denial_ids=|\s*$)') { continue }
+        if (([long]$Matches[1] * 1000 + [long]$Matches[2]) -le $SinceMs) { continue }
+        $names = @($Matches[3] -split '\|')
+    }
+    return $names
+}
+
 function Get-TestDeviceDenialFlowSummary([string]$TargetPackage, [long]$SinceMs = 0) {
     $logcat = Get-TestDeviceShellOutput -Command 'logcat -b system -d -v epoch -s ActivityTaskManager:I'
     return Get-DenialFlowSummary -LogcatText $logcat -TargetPackage $TargetPackage -SinceMs $SinceMs

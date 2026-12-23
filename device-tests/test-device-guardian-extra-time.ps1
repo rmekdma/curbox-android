@@ -469,10 +469,17 @@ try {
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
     $denialFlow = Wait-ForDenialFlow -TargetPackage $TargetPackage -SinceMs $denialSinceMs -TimeoutSeconds 10
     $blockingFocus = @{ Success = $denialFlow.Success; RawFocus = "$($denialFlow.Focus.RawFocus) (flows=$($denialFlow.Summary.Flows), violations=$($denialFlow.Summary.Violations))" }
-    if ($blockingFocus -and $blockingFocus.Success) {
-        Write-Success "The target app is still blocked by the unrelated NightRule after UsageRule received extra time."
+    # Any rule can open the guardian screen, so read which rules denied this launch.
+    $namesWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        $logs = Get-TestDeviceShellOutput -Command "logcat -d -v epoch -s GuardianApprovalE2E:I"
+        $denialNames = @(Get-GuardianDenialRuleNames -LogText $logs -SinceMs $denialSinceMs) -join '|'
+        if (-not $denialNames) { Start-Sleep -Milliseconds 300 }
+    } while (-not $denialNames -and $namesWatch.Elapsed.TotalSeconds -lt 5)
+    if ($blockingFocus.Success -and $denialNames -ceq "NightRule") {
+        Write-Success "NightRule alone still blocks the target app after UsageRule received extra time."
     } else {
-        Write-Fail "The target app was not re-intercepted by NightRule after granting another rule. Focus: $($blockingFocus.RawFocus)"
+        Write-Fail "NightRule was not the only denial after granting another rule. Denials: '$denialNames'; focus: $($blockingFocus.RawFocus)"
         $passedAll = $false
     }
 

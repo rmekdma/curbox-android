@@ -150,13 +150,16 @@ try {
     }
 
     Write-Step "8. Testing Invalid PIN ($WrongPin): Verifying error and lock maintenance..."
-    # Clear logcat before wrong PIN input to reliably capture error toast
-    adb logcat -c | Out-Null
-
     $wrongSubmitted = Submit-GuardianPin -PinValue $WrongPin
     if ($wrongSubmitted) {
         Write-Success "Submitted invalid PIN '$WrongPin'."
-        Start-Sleep -Seconds 1
+        # The toast lasts a few seconds, so look for its record right away.
+        $toastWatch = [System.Diagnostics.Stopwatch]::StartNew()
+        do {
+            $toasts = Get-TestDeviceShellOutput -Command 'dumpsys notification --noredact | grep ToastRecord'
+            $hasErrorIndication = Test-ToastFromPackage -Text $toasts -PackageName "neth.iecal.curbox.debug" -Message "That password is wrong."
+            if (-not $hasErrorIndication) { Start-Sleep -Milliseconds 200 }
+        } while (-not $hasErrorIndication -and $toastWatch.Elapsed.TotalSeconds -lt 5)
 
         # Check lock maintenance: GuardianApprovalActivity must remain in foreground
         $lockFocus = Assert-WindowFocus -ExpectedActivity "GuardianApprovalActivity" -PassThru
@@ -167,19 +170,10 @@ try {
             $passedAll = $false
         }
 
-        # Check error indication: assert toast event for Curbox package
-        # Read the full buffer since the preceding logcat -c. Some devices emit
-        # enough vendor activity logs during this interaction to push the toast
-        # beyond a short line-count tail.
-        $recentLogs = (adb logcat -d | Out-String)
-        $hasErrorIndication = (
-            ($recentLogs -match "Toast" -and $recentLogs -match "neth.iecal.curbox.debug") -or
-            ($recentLogs -match "That password is wrong" -or $recentLogs -match "guardian_wrong_password")
-        )
         if ($hasErrorIndication) {
-            Write-Success "Error feedback strictly verified for invalid PIN submission (Toast event for package detected)."
+            Write-Success "Curbox showed the wrong password toast."
         } else {
-            Write-Fail "Error feedback for invalid PIN not found in logs! Expected Toast event for package."
+            Write-Fail "No wrong password toast from Curbox was seen. Last toast records: '$toasts'"
             $passedAll = $false
         }
     } else {

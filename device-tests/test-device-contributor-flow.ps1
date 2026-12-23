@@ -114,7 +114,7 @@ try {
     Start-Sleep -Seconds 2
     Write-Success "Switched to Home screen and waited 2 seconds for session flush."
 
-    Write-Step "4. Relaunching Target App ($TargetPackage) - Expecting Unblocked (MainActivity on top)..."
+    Write-Step "4. Relaunching Target App ($TargetPackage) - Expecting Unblocked (target app on top)..."
     adb shell "am force-stop $TargetPackage" | Out-Null
     Start-Sleep -Seconds 1
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
@@ -123,23 +123,17 @@ try {
     $finalFocus = Assert-WindowFocus -ExpectedActivity "$TargetPackage" -PassThru
     Write-Host "Target App Focused Window/App: $($finalFocus.RawFocus)"
 
-    $isBlockedByGuardian = $finalFocus.RawFocus -match "GuardianApprovalActivity"
-    $isMainActivityOnTop = $finalFocus.RawFocus -match [regex]::Escape($TargetActivity) -and (-not $isBlockedByGuardian)
-
-    if ($isMainActivityOnTop) {
-        Write-Success "Target App ($TargetPackage) is unblocked with $TargetActivity on top!"
-    } else {
+    # Require the app itself: Home or the guardian screen in front is a failure.
+    if (-not (Test-TargetAppFocused -RawFocus $finalFocus.RawFocus -PackageName $TargetPackage)) {
         # Retry once after 1 second if still transitioning
         Start-Sleep -Seconds 1
-        $retryFocus = Assert-WindowFocus -ExpectedActivity "$TargetPackage" -PassThru
-        $isBlockedRetry = $retryFocus.RawFocus -match "GuardianApprovalActivity"
-        $isMainActivityRetry = $retryFocus.RawFocus -match [regex]::Escape($TargetActivity) -and (-not $isBlockedRetry)
-        if ($isMainActivityRetry) {
-            Write-Success "Target App ($TargetPackage) is unblocked with $TargetActivity on top!"
-        } else {
-            Write-Fail "Target App was NOT unblocked or MainActivity is not on top! Current focus: $($retryFocus.RawFocus)"
-            $passedAll = $false
-        }
+        $finalFocus = Assert-WindowFocus -ExpectedActivity "$TargetPackage" -PassThru
+    }
+    if (Test-TargetAppFocused -RawFocus $finalFocus.RawFocus -PackageName $TargetPackage) {
+        Write-Success "Target App ($TargetPackage) is unblocked and in front!"
+    } else {
+        Write-Fail "Target App was NOT unblocked or is not in front! Current focus: $($finalFocus.RawFocus)"
+        $passedAll = $false
     }
 
     Write-Step "5. Final Result Summary"
