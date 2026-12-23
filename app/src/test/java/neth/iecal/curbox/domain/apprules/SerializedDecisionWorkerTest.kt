@@ -1337,6 +1337,98 @@ class SerializedDecisionWorkerTest {
     }
 
     @Test
+    fun failedLaunchSaveDoesNotGrowUsageAfterTheAppIsLeft() {
+        val repository = RecordingRepository()
+        val outcomes = RecordingOutcomeSink()
+        val worker = worker(
+            repository = repository,
+            sink = outcomes,
+            acceptedRuntime = acceptedRuntime(RuntimeRevision(1L), allowedMinutes = 2L)
+        )
+        try {
+            repository.failNextLaunch = true
+            submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            submitAndAwaitIdle(worker, outcomes, request(2L, 1L, OTHER_PACKAGE, capturedAtMs = 11_000L))
+            submitAndAwaitIdle(worker, outcomes, request(3L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS))
+
+            val target = outcomes.evaluations.last { it.packageName == TARGET_PACKAGE }.evaluation
+            assertEquals(10_000L, target.evaluations.single().usedMillis)
+            assertTrue(target.isAllowed)
+        } finally {
+            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+        }
+    }
+
+    @Test
+    fun replacedWorkerDoesNotCountTheTimeAwayAsUse() {
+        val repository = RecordingRepository()
+        endWorkerBeforeItsFirstCheckpoint(repository)
+        val outcomes = RecordingOutcomeSink()
+        val replacement = worker(
+            repository = repository,
+            sink = outcomes,
+            acceptedRuntime = acceptedRuntime(RuntimeRevision(1L), allowedMinutes = 2L)
+        )
+        try {
+            submitAndAwaitIdle(replacement, outcomes, request(1L, 1L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
+            submitAndAwaitIdle(replacement, outcomes, request(2L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 1_000L))
+
+            val target = outcomes.evaluations.last { it.packageName == TARGET_PACKAGE }.evaluation
+            assertEquals(0L, target.evaluations.single().usedMillis)
+            assertTrue(target.isAllowed)
+        } finally {
+            replacement.stop(recoveryStop(LifecycleGeneration(1L)))
+        }
+    }
+
+    @Test
+    fun replacedWorkerClosesTheOpenSessionOnALaterEventWhenTheFirstTryFails() {
+        val repository = RecordingRepository()
+        endWorkerBeforeItsFirstCheckpoint(repository)
+        val outcomes = RecordingOutcomeSink()
+        val replacement = worker(
+            repository = repository,
+            sink = outcomes,
+            acceptedRuntime = acceptedRuntime(RuntimeRevision(1L), allowedMinutes = 2L)
+        )
+        try {
+            repository.failNextRecovery = true
+            submitAndAwaitIdle(replacement, outcomes, request(1L, 1L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
+            submitAndAwaitIdle(replacement, outcomes, request(2L, 1L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS + 1_000L))
+            submitAndAwaitIdle(replacement, outcomes, request(3L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 2_000L))
+
+            val target = outcomes.evaluations.last { it.packageName == TARGET_PACKAGE }.evaluation
+            assertEquals(0L, target.evaluations.single().usedMillis)
+            assertTrue(target.isAllowed)
+        } finally {
+            replacement.stop(recoveryStop(LifecycleGeneration(1L)))
+        }
+    }
+
+    /** A worker that opens a session for the target app and dies before the first checkpoint. */
+    private fun endWorkerBeforeItsFirstCheckpoint(repository: RecordingRepository) {
+        val outcomes = RecordingOutcomeSink()
+        val scopeJob = SupervisorJob()
+        val worker = worker(
+            repository = repository,
+            sink = outcomes,
+            workerScope = CoroutineScope(Dispatchers.IO + scopeJob)
+        )
+        submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+        runBlocking { scopeJob.cancelAndJoin() }
+        assertFalse(worker.isReadyForSubmission())
+    }
+
+    private fun submitAndAwaitIdle(
+        worker: SerializedDecisionWorker,
+        outcomes: RecordingOutcomeSink,
+        request: DecisionRequest
+    ) {
+        assertEquals(SubmissionResult.ACCEPTED, worker.submit(request))
+        assertTrue("the event did not finish", outcomes.awaitIdle(worker))
+    }
+
+    @Test
     fun cancellationPropagatesToTheWorkerBoundaryWithoutBeingLogged() {
         val evaluationStarted = CountDownLatch(1)
         val workerScopeJob = SupervisorJob()
@@ -2652,6 +2744,8 @@ class SerializedDecisionWorkerTest {
     private open class RecordingRepository : CurrentUseDaySessionRepository {
         @Volatile var evaluatorFailure: Throwable? = null
         @Volatile var startFailure: Throwable? = null
+        @Volatile var failNextLaunch = false
+        @Volatile var failNextRecovery = false
         val operations = Collections.synchronizedList(mutableListOf<String>())
         val launchEvents = Collections.synchronizedList(mutableListOf<String>())
         val statisticsLaunches = Collections.synchronizedList(mutableListOf<String>())
@@ -2693,6 +2787,10 @@ class SerializedDecisionWorkerTest {
             launchedAtMs: Long,
             generationStartedAtMs: Long
         ) {
+            if (failNextLaunch) {
+                failNextLaunch = false
+                error("launch save failed")
+            }
             launchEvents += "$packageName@$launchedAtMs"
         }
 
@@ -2739,6 +2837,22 @@ class SerializedDecisionWorkerTest {
         }
 
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
+
+        /** Same rule as the Room query: an open row keeps no time. */
+        override suspend fun recoverOpenSessionsThrough(useDayId: String) {
+            if (failNextRecovery) {
+                failNextRecovery = false
+                error("recovery failed")
+            }
+            synchronized(sessions) {
+                sessions.indices.forEach { index ->
+                    val session = sessions[index]
+                    if (session.useDayId <= useDayId && session.endedAtMs == null) {
+                        sessions[index] = session.copy(endedAtMs = session.startedAtMs)
+                    }
+                }
+            }
+        }
 
         fun persistedSessions(): List<ForegroundSession> = synchronized(sessions) { sessions.toList() }
 
@@ -2909,6 +3023,7 @@ class SerializedDecisionWorkerTest {
         private const val TARGET_GROUP_ID = "target-group"
         private const val OTHER_GROUP_ID = "other-group"
         private const val TARGET_RULE_ID = "target-rule"
+        private const val ONE_HOUR_MS = 60 * 60_000L
         private const val WAIT_TIMEOUT_MS = 2_000L
     }
 }
