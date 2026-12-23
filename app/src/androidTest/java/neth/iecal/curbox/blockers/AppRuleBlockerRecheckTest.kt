@@ -1815,7 +1815,6 @@ class AppRuleBlockerRecheckTest {
             "a recent target event must not lose its expiration check to a stale other-app window " +
                 "(covers=${overlay.shown.size}, windowsReads=${windowReads.get()}, " +
                 "current=${getField(blocker, "currentForegroundPackage")}, " +
-                "evidenceAt=${getField(blocker, "currentForegroundEvidenceAtElapsedMs")}, " +
                 "nowElapsed=${SystemClock.elapsedRealtime()}, " +
                 "suspended=${getField(blocker, "foregroundEvidenceSuspended")}, " +
                 "scheduled=${scheduledKeys(blocker)})",

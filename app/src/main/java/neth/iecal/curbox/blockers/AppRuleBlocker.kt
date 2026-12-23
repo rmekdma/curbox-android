@@ -490,7 +490,6 @@ class AppRuleBlocker(
     private var pendingNotificationPublication: PendingNotificationPublication? = null
     @Volatile private var currentForegroundPackage: String? = null
     @Volatile private var lastNonessentialForegroundPackage: String? = null
-    @Volatile private var currentForegroundEvidenceAtElapsedMs = 0L
     @Volatile private var suspendedForegroundPackage: String? = null
     @Volatile private var foregroundEvidenceSuspended = false
     @Volatile private var screenOnAwaitingUserPresent = false
@@ -1302,18 +1301,13 @@ class AppRuleBlocker(
         packageName: String,
         evaluation: AppRulesEvaluation
     ) {
-        if (!isCurrentWorkerRequest(workerInstanceToken, request, accepted)) return
-        val evidenceAtElapsedMs = observationElapsedRealtimeMs()
         // This check is the one before the observer: recording evidence below calls nothing, so
         // the observer runs in the same main task with nothing between.
         if (!isCurrentWorkerRequest(workerInstanceToken, request, accepted) ||
             foregroundEvidenceSuspended
         ) return
         if (request.reason != ObservationKind.SYNTHETIC_RECHECK) {
-            recordForegroundEvidence(
-                packageName = packageName,
-                evidenceAtElapsedMs = evidenceAtElapsedMs
-            )
+            recordForegroundEvidence(packageName)
         }
         val observer = evaluationResultObserver ?: return
         try {
@@ -1411,7 +1405,6 @@ class AppRuleBlocker(
             // worker still owns the authoritative classification; this is only raw evidence.
             recordForegroundEvidenceIfCurrent(
                 packageName = eventPackageName,
-                evidenceAtElapsedMs = observationElapsedRealtimeMs(),
                 expectedConnectionGeneration = capturedBoundary.connectionGeneration,
                 expectedRecheckGeneration = capturedBoundary.recheckGeneration,
                 requireSuspended = capturedBoundary.foregroundEvidenceSuspended
@@ -1851,7 +1844,6 @@ class AppRuleBlocker(
         serviceConnectionId = ""
         guardianConfirmationTimeoutJob?.cancel()
         guardianConfirmationTimeoutJob = null
-        currentForegroundEvidenceAtElapsedMs = 0L
         suspendedForegroundPackage = null
         foregroundEvidenceSuspended = true
         screenOnAwaitingUserPresent = false
@@ -1963,7 +1955,6 @@ class AppRuleBlocker(
             if (foregroundEvidenceSuspended && resumedPackage != null) {
                 recordForegroundEvidenceIfCurrent(
                     packageName = resumedPackage,
-                    evidenceAtElapsedMs = facts.capturedAtElapsedMs,
                     expectedConnectionGeneration = connectionGeneration,
                     expectedRecheckGeneration = observationGeneration,
                     requireSuspended = true
@@ -1973,7 +1964,6 @@ class AppRuleBlocker(
                     ?.let { packageName ->
                         recordForegroundEvidenceIfCurrent(
                             packageName = packageName,
-                            evidenceAtElapsedMs = facts.capturedAtElapsedMs,
                             expectedConnectionGeneration = connectionGeneration,
                             expectedRecheckGeneration = observationGeneration,
                             requireSuspended = false
@@ -1982,7 +1972,6 @@ class AppRuleBlocker(
                     ?: moduleVisiblePackages.firstOrNull()?.let { packageName ->
                         recordForegroundEvidenceIfCurrent(
                             packageName = packageName,
-                            evidenceAtElapsedMs = facts.capturedAtElapsedMs,
                             expectedConnectionGeneration = connectionGeneration,
                             expectedRecheckGeneration = observationGeneration,
                             requireSuspended = false
@@ -3581,7 +3570,6 @@ class AppRuleBlocker(
         recheckGeneration.incrementAndGet()
         suspendedForegroundPackage = screenOffPackage
         currentForegroundPackage = null
-        currentForegroundEvidenceAtElapsedMs = 0L
         foregroundEvidenceSuspended = true
         pendingSchedulerWakeByPackage.clear()
         pendingSchedulerWakeGeneration = null
@@ -4222,20 +4210,9 @@ class AppRuleBlocker(
     }
 
     private fun recordForegroundEvidence(packageName: String) {
-        recordForegroundEvidence(
-            packageName = packageName,
-            evidenceAtElapsedMs = observationElapsedRealtimeMs()
-        )
-    }
-
-    private fun recordForegroundEvidence(
-        packageName: String,
-        evidenceAtElapsedMs: Long
-    ) {
         if (!isNonessentialPackage(packageName)) return
         currentForegroundPackage = packageName
         lastNonessentialForegroundPackage = packageName
-        currentForegroundEvidenceAtElapsedMs = evidenceAtElapsedMs
         suspendedForegroundPackage = null
         foregroundEvidenceSuspended = false
     }
@@ -4243,7 +4220,6 @@ class AppRuleBlocker(
     /** Revalidates every lifecycle input captured before a framework/provider read. */
     private fun recordForegroundEvidenceIfCurrent(
         packageName: String,
-        evidenceAtElapsedMs: Long,
         expectedConnectionGeneration: Long,
         expectedRecheckGeneration: Long,
         requireSuspended: Boolean
@@ -4256,7 +4232,6 @@ class AppRuleBlocker(
         ) return false
         currentForegroundPackage = packageName
         lastNonessentialForegroundPackage = packageName
-        currentForegroundEvidenceAtElapsedMs = evidenceAtElapsedMs
         suspendedForegroundPackage = null
         foregroundEvidenceSuspended = false
         foregroundEvidenceRecordObserver?.invoke(packageName)
