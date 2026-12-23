@@ -2,7 +2,7 @@
 \* Guardian auto-dismiss freshness (ticket R1, .scratch/architecture-test-cleanup/issues/R1-*.md).
 \* One connection, steady state: the connection is ready (ARB isReadyForChecks assumed TRUE), a
 \* guardian screen is OPEN (owner exists, ARB:2773-2782) and its confirmation is CHECKING or has
-\* timed out. ARB and SDW line numbers = 7dbac63e (c1b-c..e removed runtimeLock, decisionWorkerLock, wakeSchedulerLock and the coordinator lock; no step changed). DS: and BootReceiver: line numbers are f461393e: 40912b72 removed those broadcasts, so they describe only the PairBcast=TRUE rows (Current, cur-*). Config B is publishGuardianDismissal + guardianDismissalIntent (ba355401). ARB = blockers/AppRuleBlocker.kt, SDW =
+\* timed out. ARB and SDW line numbers = 72681d57 (c1b-c..e removed runtimeLock, decisionWorkerLock, wakeSchedulerLock and the coordinator lock; no step changed). DS: and BootReceiver: line numbers are f461393e: 40912b72 removed those broadcasts, so they describe only the PairBcast=TRUE rows (Current, cur-*). Config B is publishGuardianDismissal + guardianDismissalIntent (ba355401). ARB = blockers/AppRuleBlocker.kt, SDW =
 \* domain/apprules/SerializedDecisionWorker.kt, DS = utils/DataStore.kt.
 \*
 \* Question: can the service send the auto-dismiss broadcast (ARB:2817) for an evaluation that ran
@@ -18,7 +18,7 @@
 \*  - The collector never delivers an older store version after a newer one and may skip
 \*    versions (same assumption as SettingsOwner). refreshLane (ARB:281) only orders
 \*    posts that this model already lets interleave in every order.
-\*  - The worker accepts a runtime publication when it is processed (SDW:1373-1380, revisions only
+\*  - The worker accepts a runtime publication when it is processed (SDW:1412-1419, revisions only
 \*    grow here) and then evaluates dismissals on that accepted runtime (SDW:796-800). Both come
 \*    through the same FIFO channel `requests` (SDW:346, :446 submit, :477 submitGuardianWork, loop
 \*    :399), so a publication submitted before a dismissal request is accepted first.
@@ -57,7 +57,7 @@ CONSTANTS MaxVer,
           PairBcast,   \* TRUE: each store write is followed by a refresh broadcast
                        \*      (DS:381 updateAppRuleSnapshot, DS:1044, DS:1272, BootReceiver:138)
           Bs,          \* ids of write-paired broadcasts (one per possible write)
-          Us,          \* ids of usage-reset refresh broadcasts (ARB:1506, AppUsageTracker:436)
+          Us,          \* ids of usage-reset refresh broadcasts (ARB:1506, AppUsageTracker:426)
           Ws,          \* ids of dismissal wakes (ARB:2116, 2118, 2385, 3562)
           Gs,          \* ids of guardian refreshes (refreshRuntimeForGuardianCheck ARB:2748-2771)
           StoreCheck,  \* TRUE: config B, dismissal reads the store then compares (ARB:2807 readCurrent, 2876 settingsMatchRuntime in
@@ -113,7 +113,7 @@ WriteSend ==
     /\ UNCHANGED <<store, seen, coll, wk, gr, phase, scr, queue, wq, ap, wacc, rd,
                    sent, badStrict, badCause, badCur, misDropped, trigOk>>
 
-\* Usage reset refresh broadcast (ARB:1506 publishBroadcast, AppUsageTracker:436): Room only,
+\* Usage reset refresh broadcast (ARB:1506 publishBroadcast, AppUsageTracker:426): Room only,
 \* no store write, so it is never paired with one.
 USend(j) ==
     /\ bc[j].st = "none"
@@ -236,7 +236,7 @@ WorkerStep ==
     /\ LET w == Head(wq) IN
        /\ wq' = Tail(wq)
        /\ IF w.k = "pub"
-          THEN \* acceptRuntimePublication SDW:1373-1380
+          THEN \* acceptRuntimePublication SDW:1412-1419
                /\ wacc' = IF w.r.rev > wacc.rev THEN w.r ELSE wacc
                /\ UNCHANGED queue
           ELSE \* processGuardianDismissal SDW:796-835: evaluates on currentAcceptedRuntime (SDW:800),
@@ -248,7 +248,7 @@ WorkerStep ==
                    sent, badStrict, badCause, badCur, misDropped, trigOk>>
 
 \* ---- Config B only: read the store on IO, then decide in one main task ----
-\* ARB:2807 (readCurrent, suspend, AppRuleDeps.kt:38,54) then the second guardianDismissalIntent pass
+\* ARB:2807 (readCurrent, suspend, AppRuleDeps.kt:39,51) then the second guardianDismissalIntent pass
 \* (ARB:2811-2816, compare at 2876, analogue of classify ARB:3346-3389) compares the read settings with the runtime. Two separate steps: the store can change in between.
 DRead(r) ==
     /\ r \in rd /\ r.st = "new"

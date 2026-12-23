@@ -3,12 +3,12 @@
 \* main looper that owns its enforcement state. Settings VALUES reach the owner only from the
 \* settings collector. The FIRST value the collector delivers makes the connection ready
 \* (applyFirstSettings, ARB:756-795); there is no separate initial read (removed by SC2,
-\* 5cfa52a5). Not modelled: AppRuleSettingsInput.prepare (compaction of app rule overrides).
-\* It runs once BEFORE the collector starts (collectSettingsWithRetry), and a failure there only
-\* logs. So when prepare succeeds the first collector value already sees the compacted store;
-\* compaction itself is not a step here and the store simply starts at version 1.
-\* The model describes the code since 508928c1..5a68144b, checked at 7dbac63e (C1a 2b, 2c, 2d, 04d, c1b-a to c1b-f, A2, ticket 10, SC3 and SC4 are in), one
-\* connection only. ARB = AppRuleBlocker.kt at 7dbac63e. c1b-c..e removed runtimeLock, decisionWorkerLock,
+\* 5cfa52a5). Not modelled: the app rule override records and the session ledger. The prepare step
+\* that compacted them before the collector started is gone (30f93946). Compaction now happens only
+\* inside the write of an approval, and the decision worker deletes old ledger rows after it stores
+\* a settlement (80a638fb). Neither is a step here; the store simply starts at version 1.
+\* The model describes the code since 508928c1..5a68144b, checked at 72681d57 (C1a 2b, 2c, 2d, 04d, c1b-a to c1b-f, A2, ticket 10, SC3 and SC4 are in), one
+\* connection only. ARB = AppRuleBlocker.kt at 72681d57. c1b-c..e removed runtimeLock, decisionWorkerLock,
 \* wakeSchedulerLock, the coordinator lock and the external effect permits; that changed no step here,
 \* because each main step (Observe/CollPost, RunTask, GateDecide, Timeout task, ...) is one posted owner task and
 \* the IO steps (GateRead, the Timeout delay) only read or wait and then post. checkOwner is debug only.
