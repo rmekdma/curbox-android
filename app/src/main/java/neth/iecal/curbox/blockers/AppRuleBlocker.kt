@@ -484,6 +484,11 @@ class AppRuleBlocker(
 
     @Volatile private var launchablePackages: Set<String> = emptySet()
     @Volatile private var essentialPackages: Set<String> = emptySet()
+    /**
+     * Main thread. [essentialPackages] as the decision worker last got it. The field above can
+     * already hold a newer read that no publication carried.
+     */
+    private var essentialPackagesSentToWorker: Set<String> = emptySet()
     private var packageScopeReader: AppRulePackageScopeReader? = null
     private var receiverLifecycle: AppRuleReceiverLifecycle? = null
     @Volatile private var setupReady = false
@@ -954,7 +959,7 @@ class AppRuleBlocker(
         val initialRevision = RuntimeRevision(0L)
         latestRuntimeRevision = initialRevision
         val acceptedRuntime = AcceptedRuleRuntimeSnapshot(
-            runtime = ruleRuntimeSnapshot(),
+            runtime = ruleRuntimeForWorker(),
             runtimeRevision = initialRevision
         )
         return checkNotNull(
@@ -1089,7 +1094,7 @@ class AppRuleBlocker(
         }
         check(::sessionRepository.isInitialized) { "app-rule session repository is not ready" }
         val acceptedRuntime = AcceptedRuleRuntimeSnapshot(
-            runtime = ruleRuntimeSnapshot(),
+            runtime = ruleRuntimeForWorker(),
             runtimeRevision = latestRuntimeRevision
         )
         return installDecisionWorker(
@@ -1098,6 +1103,10 @@ class AppRuleBlocker(
             requireReadyForSubmission = true, firstWorkerOfConnection = false
         )
     }
+
+    /** Main thread. Use it for every runtime that is handed to the decision worker. */
+    private fun ruleRuntimeForWorker(): RuleRuntimeSnapshot =
+        ruleRuntimeSnapshot().also { essentialPackagesSentToWorker = essentialPackages }
 
     private fun ruleRuntimeSnapshot(): RuleRuntimeSnapshot =
         RuleRuntimeSnapshot(
@@ -1202,7 +1211,7 @@ class AppRuleBlocker(
             ),
             runtimePublication = RuntimePublication(
                 runtimeRevision = runtimeRevision,
-                candidateRuntime = ruleRuntimeSnapshot()
+                candidateRuntime = ruleRuntimeForWorker()
             )
         )
         submitDecisionRequest(
@@ -3633,7 +3642,14 @@ class AppRuleBlocker(
                             if (isReadyForChecks(connectionGeneration)) {
                                 refreshPackageScope(
                                     connectionGeneration = connectionGeneration,
-                                    writeOnOwner = true
+                                    writeOnOwner = true,
+                                    // A new Home app must be essential for the worker too. It
+                                    // only reads what a publication carries.
+                                    afterSuccessfulWrite = {
+                                        if (essentialPackages != essentialPackagesSentToWorker) {
+                                            publishRefreshTrigger(connectionGeneration)
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -3667,20 +3683,27 @@ class AppRuleBlocker(
      * Reads the package sets where it is called. With [writeOnOwner] the sets are written by a
      * main looper task posted before the caller's later publication, so the post order keeps the
      * write ahead of it. The result is then always false because nothing has changed yet.
+     * [afterSuccessfulWrite] runs in that task, and not after a failed read.
      */
     private fun refreshPackageScope(
         connectionGeneration: Long? = null,
-        writeOnOwner: Boolean = false
+        writeOnOwner: Boolean = false,
+        afterSuccessfulWrite: () -> Unit = {}
     ): Boolean {
         if (!::service.isInitialized) return false
         if (connectionGeneration != null && !isReadyForChecks(connectionGeneration)) return false
         val reader = packageScopeReader ?: return false
-        fun commit(launchable: Set<String>?, essential: Set<String>): Boolean {
+        fun commit(
+            launchable: Set<String>?,
+            essential: Set<String>,
+            afterWrite: () -> Unit = {}
+        ): Boolean {
             if (!writeOnOwner) {
                 return writePackageScope(launchable, essential, connectionGeneration)
             }
             postToOwner("package scope") {
                 writePackageScope(launchable, essential, connectionGeneration)
+                afterWrite()
             }
             return false
         }
@@ -3689,7 +3712,7 @@ class AppRuleBlocker(
             // cannot expose a half-updated all-apps scope.
             val nextLaunchable = reader.readLaunchablePackages()
             val nextEssential = reader.readEssentialPackages()
-            commit(nextLaunchable, nextEssential)
+            commit(nextLaunchable, nextEssential, afterSuccessfulWrite)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {

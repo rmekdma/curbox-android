@@ -16,12 +16,16 @@ class AppRulePackageScopeReader(
     fun readEssentialPackages(): Set<String> = essentialReader().normalizedPackages()
 
     companion object {
-        fun fromContext(context: Context): AppRulePackageScopeReader {
+        /** [failOnLauncherQueryError] is as in [AppRuleEssentialPackages.fromContext]. */
+        fun fromContext(
+            context: Context,
+            failOnLauncherQueryError: Boolean = false
+        ): AppRulePackageScopeReader {
             val appContext = context.applicationContext
             return AppRulePackageScopeReader(
                 launchableReader = { AppRuleLaunchablePackages.fromContext(appContext) },
                 essentialReader = {
-                    AppRuleEssentialPackages.fromContext(appContext).all +
+                    AppRuleEssentialPackages.fromContext(appContext, failOnLauncherQueryError).all +
                         appContext.packageName + Constants.SYSTEM_UI_PACKAGE_NAME
                 }
             )
@@ -48,7 +52,14 @@ data class AppRuleEssentialPackages(
         }
 
     companion object {
-        fun fromContext(context: Context): AppRuleEssentialPackages {
+        /**
+         * A failed Home app query gives no launcher packages. With [failOnLauncherQueryError]
+         * it throws, for a caller that must not take that for a device without a Home app.
+         */
+        fun fromContext(
+            context: Context,
+            failOnLauncherQueryError: Boolean = false
+        ): AppRuleEssentialPackages {
             val appContext = context.applicationContext
             val launcherPackages = runCatching {
                 val homeIntent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
@@ -58,7 +69,7 @@ data class AppRuleEssentialPackages(
                     homeIntent,
                     PackageManager.MATCH_DEFAULT_ONLY
                 ).mapNotNull { it.activityInfo?.packageName }.toSet()
-            }.getOrDefault(emptySet())
+            }.getOrElse { if (failOnLauncherQueryError) throw it else emptySet() }
             val inputMethod = runCatching {
                 Settings.Secure.getString(
                     appContext.contentResolver,
