@@ -4,7 +4,7 @@
 \* settings collector. The FIRST value the collector delivers makes the connection ready
 \* (applyFirstSettings, ARB:756-795); there is no separate initial read (removed by SC2,
 \* 5cfa52a5). Not modelled: the app rule override records and the session ledger. The prepare step
-\* that compacted them before the collector started is gone (30f93946). Compaction now happens only
+\* that compacted the override records before the collector started is gone (30f93946). Compaction now happens only
 \* inside the write of an approval, and the decision worker deletes old ledger rows after it stores
 \* a settlement (80a638fb). Neither is a step here; the store simply starts at version 1.
 \* The model describes the code since 508928c1..5a68144b, checked at 72681d57 (C1a 2b, 2c, 2d, 04d, c1b-a to c1b-f, A2, ticket 10, SC3 and SC4 are in), one
