@@ -1,6 +1,7 @@
 package neth.iecal.curbox.utils
 
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -13,7 +14,8 @@ import org.junit.Test
  * 2. production의 test 전용 hook(nullable 함수 type의 mutable property)도 같은 규칙을 따른다.
  * 3. test는 reflection으로 production lock/mutex를 읽지 않는다. 지금 남은 위반은 baseline으로 묶는다.
  *
- * 검사 대상 file 선정: AppRuleBlocker.kt, AppRuleDeps.kt, domain/apprules 전체.
+ * 검사 대상 file 선정: blockers/와 domain/apprules 전체. blockers/는 다른 기능의 file을 이름으로 빼서,
+ * AppRuleBlocker에서 나눈 새 file이 목록에 넣지 않아도 검사되게 한다.
  * RestCycleStore.kt는 ADR 0004가 허용한 예외(AtomicRestCycleStore의 lock)라서 뺀다.
  * ceiling 맵에 없는 file은 ceiling 0이므로, 새 file이 lock을 들이면 바로 실패한다.
  */
@@ -86,33 +88,44 @@ class AppRuleOwnershipRatchetTest {
     )
 
     /** 주석과 import는 낱말 하나로 횟수가 달라지므로 지우되, 줄 번호가 유지되게 줄바꿈은 남긴다. */
-    private fun code(file: File): String {
+    private fun code(file: File): String = code(file.readText())
+
+    private fun code(source: String): String {
         val noBlock = Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL)
-            .replace(file.readText()) { m -> "\n".repeat(m.value.count { it == '\n' }) }
+            .replace(source) { m -> "\n".repeat(m.value.count { it == '\n' }) }
         return noBlock.lines().joinToString("\n") { line ->
             if (line.trimStart().startsWith("import ")) "" else line.substringBefore("//")
         }
     }
 
+    /** blockers/에서 앱 규칙 집행이 아닌 기능의 file. ADR 0004의 대상이 아니다. uihider/도 같다. */
+    private val otherBlockers = setOf(
+        "AntiUninstallBlocker.kt", "BaseBlocker.kt", "BrowserBlocker.kt", "FocusModeBlocker.kt",
+        "KeywordBlocker.kt", "KeywordUsageLimit.kt", "ReelBlocker.kt", "ReelScriptRunner.kt",
+    )
+
+    /** 앱 규칙 집행 소스인가. path는 [mainRoot] 기준이다. */
+    internal fun isEnforcementSource(path: String): Boolean = when {
+        path.startsWith("blockers/uihider/") -> false
+        path.startsWith("blockers/") -> path.removePrefix("blockers/") !in otherBlockers
+        else -> path.startsWith("domain/apprules/") && !path.endsWith("/RestCycleStore.kt")
+    }
+
     private fun scannedMainFiles(): Map<String, File> {
-        val files = (
-            listOf(File(mainRoot, "blockers/AppRuleBlocker.kt"), File(mainRoot, "blockers/AppRuleDeps.kt")) +
-                File(mainRoot, "domain/apprules").walkTopDown().filter { it.isFile && it.extension == "kt" }
-            )
-            .filter { it.name != "RestCycleStore.kt" }
-        assertTrue("검사한 소스 file이 없다. 작업 디렉터리를 확인하라: ${mainRoot.absolutePath}", files.isNotEmpty())
-        val byPath = files.associateBy { it.relativeTo(mainRoot).invariantSeparatorsPath }
+        val byPath = mainRoot.walkTopDown().filter { it.isFile && it.extension == "kt" }
+            .associateBy { it.relativeTo(mainRoot).invariantSeparatorsPath }
+            .filterKeys(::isEnforcementSource)
+        assertTrue("검사한 소스 file이 없다. 작업 디렉터리를 확인하라: ${mainRoot.absolutePath}", byPath.isNotEmpty())
         val codeLines = byPath.values.sumOf { code(it).lines().count { l -> l.isNotBlank() } }
         assertTrue("검사한 코드가 0줄이다. 경로를 확인하라: ${mainRoot.absolutePath}", codeLines > 0)
         return byPath
     }
 
-    @Test
-    fun appRuleEnforcementDoesNotAddWaitingOrLocks() {
-        val files = scannedMainFiles()
+    /** [sources](path to 소스) 가운데 집행 소스의 lock과 대기가 ceiling과 다른 곳. */
+    internal fun lockProblems(sources: Map<String, String>): List<String> {
         val problems = mutableListOf<String>()
-        for ((path, file) in files) {
-            val text = code(file)
+        for ((path, source) in sources.filterKeys(::isEnforcementSource)) {
+            val text = code(source)
             for ((kind, regex) in blockingKinds) {
                 val actual = regex.findAll(text).count()
                 val allowed = blockingCeilings[path]?.get(kind)
@@ -127,6 +140,21 @@ class AppRuleOwnershipRatchetTest {
                 }
             }
         }
+        return problems
+    }
+
+    @Test
+    fun aLockInAFileSplitOutOfTheBlockerIsReported() {
+        val lock = "class Split { fun add() = synchronized(this) {} }"
+        val paths = listOf("blockers/AppRuleCovers.kt", "blockers/apprules/Covers.kt")
+
+        assertEquals(emptyList<String>(), paths.filter { lockProblems(mapOf(it to lock)).isEmpty() })
+    }
+
+    @Test
+    fun appRuleEnforcementDoesNotAddWaitingOrLocks() {
+        val files = scannedMainFiles()
+        val problems = lockProblems(files.mapValues { it.value.readText() })
         val missing = blockingCeilings.keys - files.keys
         assertTrue("ceiling에 적힌 file이 없다(옮김/삭제?): $missing", missing.isEmpty())
         assertTrue(problems.joinToString("\n"), problems.isEmpty())

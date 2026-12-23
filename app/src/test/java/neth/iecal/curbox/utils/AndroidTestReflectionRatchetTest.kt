@@ -1,6 +1,7 @@
 package neth.iecal.curbox.utils
 
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,7 +15,8 @@ import org.junit.Test
  *
  * What is counted: calls of the shared helpers (getField, setField, invokePrivate,
  * invokePrivateResult, awaitNonNullField) and direct getDeclared{Field,Method,Constructor}
- * lookups. Helper definitions (`fun getField(`) are not counted, but the getDeclaredField
+ * lookups, including their Kotlin property and kotlin-reflect spellings (declaredMethods,
+ * declaredFields, memberProperties and the like). Helper definitions (`fun getField(`) are not counted, but the getDeclaredField
  * inside them is, so a copied helper raises the count too. Comments and imports are ignored.
  */
 class AndroidTestReflectionRatchetTest {
@@ -37,16 +39,35 @@ class AndroidTestReflectionRatchetTest {
 
     private val reflectionCall = Regex(
         """(?<!fun )\b(?:getField|setField|awaitNonNullField|invokePrivateResult|invokePrivate)\(""" +
-            """|getDeclared(?:Field|Method|Constructor)s?\(""",
+            """|getDeclared(?:Field|Method|Constructor)s?\(""" +
+            // Kotlin spells the same lookups as properties, with no parentheses.
+            """|\bdeclared(?:Fields|Methods|Constructors|Members|MemberProperties|MemberFunctions)\b""" +
+            """|\bmember(?:Properties|Functions)\b""",
     )
 
+    internal fun reflectionCalls(source: String): Int = reflectionCall.findAll(code(source)).count()
+
     /** Drops comments and imports. Line endings do not matter because matching is per token. */
-    private fun code(file: File): String {
+    private fun code(source: String): String {
         val noBlock = Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL)
-            .replace(file.readText()) { m -> "\n".repeat(m.value.count { it == '\n' }) }
+            .replace(source) { m -> "\n".repeat(m.value.count { it == '\n' }) }
         return noBlock.lines().joinToString("\n") { line ->
             if (line.trimStart().startsWith("import ")) "" else line.substringBefore("//")
         }
+    }
+
+    @Test
+    fun everyWayToListMembersCounts() {
+        val spellings = listOf(
+            "target.javaClass.declaredMethods.first()",
+            "target.javaClass.declaredFields.first()",
+            "Target::class.java.declaredConstructors.first()",
+            "with(target.javaClass) { declaredMethods }",
+            "Target::class.declaredMemberProperties",
+            "Target::class.memberFunctions",
+            "Target::class.java.getDeclaredMethods()",
+        )
+        assertEquals(emptyList<String>(), spellings.filter { reflectionCalls(it) != 1 })
     }
 
     @Test
@@ -56,7 +77,7 @@ class AndroidTestReflectionRatchetTest {
             root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
         }
         assertTrue("No androidTest sources found. Check the working dir: ${roots.map { it.absolutePath }}", files.isNotEmpty())
-        val actual = files.associate { it.invariantSeparatorsPath to reflectionCall.findAll(code(it)).count() }
+        val actual = files.associate { it.invariantSeparatorsPath to reflectionCalls(it.readText()) }
         val missing = baseline.keys - actual.keys
         assertTrue("Baseline lists files that no longer exist (moved or deleted?): $missing", missing.isEmpty())
 
