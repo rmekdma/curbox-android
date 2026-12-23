@@ -9,6 +9,9 @@ import android.content.Context.RECEIVER_EXPORTED
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +68,7 @@ class FocusModeBlocker : BaseBlocker() {
     companion object {
         const val INTENT_ACTION_REFRESH_FOCUS_MODE = "neth.iecal.curbox.refresh.focus_mode"
         const val INTENT_ACTION_UNSUSPEND_ALL = "neth.iecal.curbox.unsuspend_all_apps"
+        private const val HOME_GATE_MS = 1000
     }
 
     @Volatile private var focusModeData: ManualFocusModeData? = null
@@ -137,8 +141,15 @@ class FocusModeBlocker : BaseBlocker() {
 
     fun doFocusModeCheck(event: AccessibilityEvent?) {
         val packageName = event?.packageName?.toString() ?: return
+        checkPackage(packageName, event.eventType)
+    }
+
+    private fun checkPackage(packageName: String, eventType: Int) {
         if (packageName == service.packageName) return
-        if (!service.isDelayOver(1000)) return
+        if (!service.isDelayOver(HOME_GATE_MS)) {
+            if (focusModeData != null) checkAppInFrontAfterGate()
+            return
+        }
 
         val focus = focusModeData
         if (focus != null) {
@@ -148,7 +159,7 @@ class FocusModeBlocker : BaseBlocker() {
                 return
             }
 
-            if (focusModeSendsHome(focus.focusGroupData, homePackages, packageName, event.eventType)) {
+            if (focusModeSendsHome(focus.focusGroupData, homePackages, packageName, eventType)) {
                 service.pressHome()
                 AppLog.d("focus mode", "home pressed $packageName")
                 return
@@ -173,6 +184,25 @@ class FocusModeBlocker : BaseBlocker() {
         }
     }
 
+    /**
+     * An app opened while the gate drops events may send nothing more once it is on screen, so
+     * waiting for its next event could leave it open until focus mode ends.
+     */
+    private fun checkAppInFrontAfterGate() {
+        mainHandler.removeCallbacks(appInFrontCheck)
+        val gateOpensInMs = service.lastBackPressTimeStamp + HOME_GATE_MS - SystemClock.uptimeMillis()
+        mainHandler.postDelayed(appInFrontCheck, gateOpensInMs.coerceAtLeast(0L) + 100L)
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val appInFrontCheck = Runnable {
+        containFeatureStep {
+            service.rootInActiveWindow?.packageName?.toString()?.let {
+                checkPackage(it, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+            }
+        }
+    }
+
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     fun setupReceivers() {
         val filter = IntentFilter().apply {
@@ -187,6 +217,7 @@ class FocusModeBlocker : BaseBlocker() {
     }
 
     fun removeReceivers() {
+        mainHandler.removeCallbacks(appInFrontCheck)
         service.unregisterReceiver(refreshReceiver)
     }
 
