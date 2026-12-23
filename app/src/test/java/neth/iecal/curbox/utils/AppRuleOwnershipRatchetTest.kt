@@ -98,11 +98,8 @@ class AppRuleOwnershipRatchetTest {
         }
     }
 
-    /** blockers/에서 앱 규칙 집행이 아닌 기능의 file. ADR 0004의 대상이 아니다. uihider/도 같다. */
-    private val otherBlockers = setOf(
-        "AntiUninstallBlocker.kt", "BaseBlocker.kt", "BrowserBlocker.kt", "FocusModeBlocker.kt",
-        "KeywordBlocker.kt", "KeywordUsageLimit.kt", "ReelBlocker.kt", "ReelScriptRunner.kt",
-    )
+    // Keyword, Reel, Focus, uihider/는 앱 규칙 집행이 아니라 ADR 0004 대상이 아니다. 나머지 새 file은 기본으로 검사한다.
+    private val otherBlockers = setOf("FocusModeBlocker.kt", "KeywordBlocker.kt", "ReelBlocker.kt")
 
     /** 앱 규칙 집행 소스인가. path는 [mainRoot] 기준이다. */
     internal fun isEnforcementSource(path: String): Boolean = when {
@@ -146,7 +143,7 @@ class AppRuleOwnershipRatchetTest {
     @Test
     fun aLockInAFileSplitOutOfTheBlockerIsReported() {
         val lock = "class Split { fun add() = synchronized(this) {} }"
-        val paths = listOf("blockers/AppRuleCovers.kt", "blockers/apprules/Covers.kt")
+        val paths = listOf("blockers/AppRuleCovers.kt", "blockers/apprules/Covers.kt", "blockers/NewBlocker.kt")
 
         assertEquals(emptyList<String>(), paths.filter { lockProblems(mapOf(it to lock)).isEmpty() })
     }

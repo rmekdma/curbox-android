@@ -84,11 +84,12 @@ class ServiceFeatureContainmentRatchetTest {
         ),
     )
 
-    private val collectCeilings: Map<String, Allowed> = mapOf(
-        "blockers/AppRuleDeps.kt" to Allowed(
-            1,
-            "`AppRuleSettingsInput.updates`가 flow를 그대로 넘긴다. 받는 쪽은 collectSettingsWithRetry다.",
-        ),
+    /**
+     * 허용하는 선언. file 전체가 아니라 이 줄만 뺀다. `AppRuleSettingsInput.updates`는 flow를 그대로 넘기고
+     * 받는 쪽은 collectSettingsWithRetry다.
+     */
+    private val allowedSettingsDeclarations: Map<String, String> = mapOf(
+        "blockers/AppRuleDeps.kt" to "override val updates: Flow<Settings> get() = dataStoreManager.settings",
     )
 
     private val exportedCeilings: Map<String, Allowed> = mapOf(
@@ -274,17 +275,23 @@ class ServiceFeatureContainmentRatchetTest {
     @Test
     fun serviceProcessCodeDoesNotCollectSettingsDirectly() {
         val problems = mutableListOf<String>()
-        for ((path, file) in scanned()) {
-            val actual = directSettingsCollects(file.readText())
-            val allowed = collectCeilings[path]
-            val ceiling = allowed?.count ?: 0
-            if (actual < ceiling) {
-                problems += "$path: 설정 flow 참조 ${actual}회 < 허용 $ceiling. collectCeilings를 $actual 로 낮춰라."
-            } else if (actual > ceiling) {
-                problems += "$path: 설정 flow를 직접 쓰는 `.settings` 참조 ${actual}회 > 허용 $ceiling. 본문이 던지면 그 collector가 끝난다. " +
+        val files = scanned()
+        for ((path, file) in files) {
+            var source = file.readText()
+            allowedSettingsDeclarations[path]?.let { declaration ->
+                if (source.split(declaration).size != 2) {
+                    problems += "$path: 허용한 선언이 하나가 아니다. allowedSettingsDeclarations를 고쳐라: $declaration"
+                }
+                source = source.replaceFirst(declaration, "")
+            }
+            val actual = directSettingsCollects(source)
+            if (actual > 0) {
+                problems += "$path: 설정 flow를 직접 쓰는 `.settings` 참조 ${actual}회. 본문이 던지면 그 collector가 끝난다. " +
                     "collectFeatureSettings 또는 collectLatestFeatureSettings(neth.iecal.curbox.services)를 써라."
             }
         }
+        val missing = allowedSettingsDeclarations.keys - files.keys
+        assertTrue("허용 목록의 file이 검사에 없다(옮김/삭제?): $missing", missing.isEmpty())
         assertTrue(problems.joinToString("\n"), problems.isEmpty())
     }
 
