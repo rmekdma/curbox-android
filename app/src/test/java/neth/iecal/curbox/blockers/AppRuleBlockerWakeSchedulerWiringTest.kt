@@ -262,6 +262,70 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         blocker.onDestroy()
     }
 
+    /** Follow-up ticket 17, case C on the path without a decision worker. */
+    @Test
+    fun refusedSettlementSaveIsTriedAgainBeforeTheNextReset() {
+        val nowMs = java.time.Instant.parse("2026-08-18T05:00:00Z").toEpochMilli()
+        val fakeScheduler = FakeWakeScheduler(
+            initialWallClockMs = nowMs,
+            initialElapsedRealtimeMs = 10_000L
+        )
+        val refused = AtomicInteger(0)
+        val coordinator = neth.iecal.curbox.domain.apprules.AppRuleRolloverCoordinator(
+            sessionRepository = object : neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository {
+                override suspend fun startSession(useDayId: String, packageName: String, startedAtMs: Long): Long = 1L
+                override suspend fun finishSession(id: Long, endedAtMs: Long) {}
+                override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) {}
+                override suspend fun sessionsForUseDay(useDayId: String): List<neth.iecal.curbox.data.models.ForegroundSession> = emptyList()
+                override suspend fun sessionsForUseDay(
+                    useDayId: String,
+                    generationStartedAtMs: Long
+                ): List<neth.iecal.curbox.data.models.ForegroundSession> = emptyList()
+                override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) {}
+            },
+            readSettings = {
+                Settings(
+                    appRuleSnapshot = sampleSnapshot(),
+                    appRuleRolloverState = AppRuleRolloverState(
+                        pools = mapOf("rule1" to RuleRolloverPool("rule1", 10L, "2026-08-17"))
+                    )
+                )
+            },
+            writeRolloverState = { _, _ ->
+                refused.incrementAndGet()
+                false
+            }
+        )
+        val ownerQueue = QueueOwnerPost()
+        val blocker = AppRuleBlocker(ownerPost = ownerQueue).apply {
+            wallClockMsProvider = { nowMs }
+            elapsedRealtimeMsProvider = { 10_000L }
+            wakeScheduler = fakeScheduler
+            rolloverCoordinator = coordinator
+            visibleApplicationCheckPostDelayed = { _, _ -> true }
+        }
+        setField(blocker, "setupReady", true)
+        blocker.scheduleNextSettlementAlarm()
+        val nextResetMs = checkNotNull(
+            fakeScheduler.getScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY)
+        ) { "no settlement alarm" }.dueAtWallClockMs
+
+        check(fakeScheduler.triggerWake(AppRuleBlocker.SETTLEMENT_WAKE_KEY)) { "no alarm to deliver" }
+        ownerQueue.awaitNext().run()
+        ownerQueue.runAll()
+        check(refused.get() == 1) { "the save was not refused once: ${refused.get()}" }
+
+        val retry = fakeScheduler.getScheduled(AppRuleBlocker.SETTLEMENT_WAKE_KEY)
+        assertTrue(
+            "a refused settlement must be tried again before the next reset, " +
+                "next wake ${retry?.let { java.time.Instant.ofEpochMilli(it.dueAtWallClockMs) }}, " +
+                "next reset ${java.time.Instant.ofEpochMilli(nextResetMs)}",
+            retry != null && retry.dueAtWallClockMs < nextResetMs
+        )
+
+        blocker.onDestroy()
+    }
+
     @Test
     fun destroyDropsOwnerTasksThatHaveNotRunYet() {
         val ownerQueue = QueueOwnerPost()
