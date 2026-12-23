@@ -82,7 +82,7 @@ class KeywordBlockerViewModel(application: Application) : AndroidViewModel(appli
 
 
     private fun requestKeywordBlockerRefresh() {
-        val intent = Intent(neth.iecal.curbox.blockers.KeywordBlocker.INTENT_ACTION_REFRESH_CONFIG)
+        val intent = Intent(neth.iecal.curbox.blockers.KeywordBlocker.INTENT_ACTION_REFRESH_CONFIG).setPackage(getApplication<Application>().packageName)
         getApplication<Application>().sendBroadcast(intent)
     }
     private fun updateConfig(transform: (neth.iecal.curbox.data.models.KeywordBlocker) -> neth.iecal.curbox.data.models.KeywordBlocker) {

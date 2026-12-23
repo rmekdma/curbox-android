@@ -36,7 +36,7 @@ class ReelBlockerViewModel(application: Application) : AndroidViewModel(applicat
 
 
     private fun requestReelBlockerRefresh() {
-        val intent = Intent(neth.iecal.curbox.blockers.ReelBlocker.INTENT_ACTION_REFRESH_REEL_BLOCKER)
+        val intent = Intent(neth.iecal.curbox.blockers.ReelBlocker.INTENT_ACTION_REFRESH_REEL_BLOCKER).setPackage(application.packageName)
         application.sendBroadcast(intent)
     }
     private fun updateConfig(newConfig: ReelBlocker) {

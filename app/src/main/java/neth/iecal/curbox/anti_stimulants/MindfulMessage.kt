@@ -2,13 +2,11 @@ package neth.iecal.curbox.anti_stimulants
 
 import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.utils.AppLog
-import android.annotation.SuppressLint
-import android.content.Context.RECEIVER_EXPORTED
 import android.content.IntentFilter
-import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.collectLatestFeatureSettings
@@ -49,7 +47,6 @@ class MindfulMessage {
         }
     }
 
-    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     fun setup(service: BaseBlockingService) {
         this.service = service
         this.overlayManager = MindfulMessageOverlayManager(service)
@@ -59,11 +56,12 @@ class MindfulMessage {
             addAction(ADD_NEW_INTENT)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            service.registerReceiver(intentReceiver, filter, RECEIVER_EXPORTED)
-        } else {
-            service.registerReceiver(intentReceiver, filter)
-        }
+        ContextCompat.registerReceiver(
+            service,
+            intentReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
 
         ignoredpackages = listOf(getCurrentKeyboardPackageName(service) ?: "com.google.android.inputmethod.latin",
             service.packageName,

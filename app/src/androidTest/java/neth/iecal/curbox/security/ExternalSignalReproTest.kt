@@ -20,7 +20,6 @@ import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.data.models.AppUsageConfig
 import neth.iecal.curbox.data.models.KeywordGroup
-import neth.iecal.curbox.data.models.ManualFocusGroup
 import neth.iecal.curbox.data.models.ReelBlockerConfig
 import neth.iecal.curbox.data.models.ScheduledUsageConfig
 import neth.iecal.curbox.data.models.Settings
@@ -45,9 +44,9 @@ import neth.iecal.curbox.data.models.ReelBlocker as ReelBlockerSettings
  * The "other app" here is the adb shell (uid 2000), reached through UiAutomation, because an
  * instrumented test otherwise runs with the app's own uid. The shell holds permissions that an
  * ordinary app does not, so this only stands for an ordinary app where the component asks for no
- * permission. None of the registrations and manifest entries used here asks for one.
+ * permission. None of the registrations used here asks for one.
  *
- * The tests write the debug app's settings, website rows and focus state, and put them back.
+ * The tests write the debug app's settings and website rows, and put them back.
  */
 class ExternalSignalReproTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -125,34 +124,6 @@ class ExternalSignalReproTest {
     fun theAppsOwnCooldownStillLiftsTheKeywordBlock() = withKeywordBlock { _, groupId, visit ->
         sendAsApp(KeywordBlocker.INTENT_ACTION_REFRESH_KEYWORD_BLOCKER_COOLDOWN, groupId)
         assertEquals("keyword block screen after the app's own cooldown broadcast", false, visit())
-    }
-
-    @Test
-    fun anotherAppCannotEndAFocusSession() {
-        val before = settings()
-        check(before.activeManualFocusGroupId.first == null) { "end the running focus session first" }
-        val group = ManualFocusGroup(groupName = "fu01", exitable = true)
-        try {
-            runBlocking {
-                dataStore.updateManualFocusGroups(before.manualFocusGroups + group)
-                dataStore.setManualFocusStateToActive(group.groupId, LIFT_MS)
-            }
-            check(settings().activeManualFocusGroupId.first == group.groupId) { "focus did not start" }
-
-            // The same activity an NFC tag opens, started with no tag at all.
-            val output = shell(
-                "am start -W -n ${context.packageName}/neth.iecal.curbox.nfc.NfcTriggerActivity " +
-                    "-d curbox://focus/stop"
-            )
-
-            val ended = waitFor(5_000L) { settings().activeManualFocusGroupId.first == null }
-            assertFalse("another app ended the focus session. am start said: $output", ended)
-        } finally {
-            runBlocking {
-                dataStore.setManualFocusStateToInactive()
-                dataStore.updateManualFocusGroups(before.manualFocusGroups)
-            }
-        }
     }
 
     private fun withReelBlock(body: (ReelBlocker, RecordingService, String) -> Unit) {

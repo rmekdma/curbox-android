@@ -953,7 +953,10 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
         } else {
             dataStore.updateData { it.copy(activeManualFocusGroupId = Pair(null, 0L)) }
         }
-        context.sendBroadcast(android.content.Intent(neth.iecal.curbox.blockers.FocusModeBlocker.INTENT_ACTION_REFRESH_FOCUS_MODE))
+        context.sendBroadcast(
+            android.content.Intent(neth.iecal.curbox.blockers.FocusModeBlocker.INTENT_ACTION_REFRESH_FOCUS_MODE)
+                .setPackage(context.packageName)
+        )
     }
 
     private fun jsonArrToList(arr: org.json.JSONArray?): List<String> {
