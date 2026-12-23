@@ -957,14 +957,21 @@ class AppRuleBlocker(
             runtime = ruleRuntimeSnapshot(),
             runtimeRevision = initialRevision
         )
-        return checkNotNull(installDecisionWorker(connectionGeneration, acceptedRuntime))
+        return checkNotNull(
+            installDecisionWorker(
+                connectionGeneration,
+                acceptedRuntime,
+                firstWorkerOfConnection = true
+            )
+        )
     }
 
     /** Same-lifecycle recovery must inherit host freshness instead of reinitializing it. */
     private fun installDecisionWorker(
         connectionGeneration: Long,
         acceptedRuntime: AcceptedRuleRuntimeSnapshot,
-        requireReadyForSubmission: Boolean = false
+        requireReadyForSubmission: Boolean = false,
+        firstWorkerOfConnection: Boolean
     ): SerializedDecisionWorker? {
         if (requireReadyForSubmission && !isReadyForChecks(connectionGeneration)) {
             return null
@@ -1052,7 +1059,8 @@ class AppRuleBlocker(
             enforcement = enforcement,
             elapsedRealtimeMs = { observationElapsedRealtimeMs() },
             coordinator = rolloverCoordinator,
-            restStore = restCycleStoreProvider(service.filesDir)
+            restStore = restCycleStoreProvider(service.filesDir),
+            firstWorkerOfConnection = firstWorkerOfConnection
         ).also {
 
             currentWorkerInstanceToken = workerInstanceToken
@@ -1087,7 +1095,7 @@ class AppRuleBlocker(
         return installDecisionWorker(
             connectionGeneration = connectionGeneration,
             acceptedRuntime = acceptedRuntime,
-            requireReadyForSubmission = true
+            requireReadyForSubmission = true, firstWorkerOfConnection = false
         )
     }
 
