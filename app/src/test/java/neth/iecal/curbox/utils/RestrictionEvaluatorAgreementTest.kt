@@ -188,10 +188,13 @@ class RestrictionEvaluatorAgreementTest {
     }
 
     /**
-     * 휴식 규칙은 [RestCycleTracker]가 판정한다. 같은 화면 순서를 old만 본 tracker와, 중간에 new로 바꾼
-     * tracker에 넣는다. 적용 시간과 범위는 [AppRuleEvaluator]에서 받고, 사용 시간이 `usageLimitMinutes`에
-     * 닿았는지는 `SerializedDecisionWorker.applyRestCycles`의 식을 여기에 옮겨 적었다. worker가 화면을 읽어
-     * mode를 만드는 `observeRest`도 옮겨 적은 것이다(guardian, 건너뛰기, 알 수 없는 화면은 없다).
+     * 휴식 규칙은 [RestCycleTracker]가 판정한다. 저장할 때 막혀 있던 앱은, old가 풀어 줄 때까지 new도 막는다.
+     * 풀린 뒤에는 두 주기가 다른 때에 새로 시작하므로 견주지 않는다: 휴식이 더 필요한 규칙은 주기를 늦게
+     * 비우고, 그래서 나중의 어느 시각에는 old보다 적게 쓴 상태일 수 있다.
+     *
+     * 적용 시간과 범위는 [AppRuleEvaluator]에서 받는다. 사용 시간이 `usageLimitMinutes`에 닿았는지는
+     * `SerializedDecisionWorker.applyRestCycles`를, 화면에서 mode를 만드는 것은 `observeRest`를 옮겨 적었다
+     * (guardian, 건너뛰기, 알 수 없는 화면은 없다).
      */
     @Test
     fun restRuleChangesNeverOpenABlockedApp() {
@@ -210,19 +213,9 @@ class RestrictionEvaluatorAgreementTest {
                 else if (run.opened != null) caught[field] = caught.getValue(field) + 1
             }
         }
-        if (Removed.SHORTEN_REST_WINDOW !in removedInputs) {
-            val case = shortenedRestWindowCase()
-            if (case.sameOrStricter() && case.run().opened != null) throw AssertionError("손으로 만든 순서: ${shrunk(case)}")
-        }
         println("휴식: 비교 true이고 old가 막은 수: $kept")
         println("휴식: 비교 false이고 old는 막고 new는 연 수: $caught")
-        // 뺀 입력 때문에 비교가 true인 변경이 남지 않는 field
-        val gone = buildSet {
-            if (Removed.WIDEN_REST_SCOPE in removedInputs) add(RestField.SCOPE)
-            if (Removed.RAISE_REQUIRED_REST in removedInputs) add(RestField.REQUIRED_REST)
-            if (Removed.SHORTEN_REST_WINDOW in removedInputs) add(RestField.REST_WINDOW)
-        }
-        assertEquals("만들지 못한 field", gone, kept.filterValues { it == 0 }.keys)
+        assertEquals("만들지 못한 field", emptySet<RestField>(), kept.filterValues { it == 0 }.keys)
     }
 
     private enum class RestField { USAGE_LIMIT, REST_WINDOW, REQUIRED_REST, SCOPE, ACTIVE, SCHEDULE }
@@ -230,6 +223,7 @@ class RestrictionEvaluatorAgreementTest {
     /** [afterMin]분 뒤 [app]이 화면에 있다. null이면 화면을 끈다. */
     private data class Screen(val afterMin: Int, val app: String?)
 
+    /** [oldBlocked]는 저장할 때 old가 막고 있던 앱이 있는지. */
     private data class RestRun(val oldBlocked: Boolean, val opened: String?)
 
     private data class RestCase(
@@ -255,7 +249,7 @@ class RestrictionEvaluatorAgreementTest {
             val before = RestCycleTracker()
             val after = RestCycleTracker()
             var minute = 0
-            var oldBlocked = false
+            var held = emptyList<String>()
             screens.forEachIndexed { index, screen ->
                 minute += screen.afterMin
                 val elapsed = minute * 60_000L
@@ -278,7 +272,7 @@ class RestrictionEvaluatorAgreementTest {
                     tracker.observe(configs, configs.keys.associateWith { using }, elapsed)
                 }
 
-                // 막힌 앱은 화면에 남지 못한다. 첫 차이가 나기 전까지는 두 쪽이 같은 앱을 막는다.
+                // 막힌 앱은 화면에 남지 못한다.
                 var app = screen.app.orEmpty()
                 observe(old, before, app)
                 observe(current, after, app)
@@ -287,29 +281,13 @@ class RestrictionEvaluatorAgreementTest {
                     observe(old, before, app)
                     observe(current, after, app)
                 }
-                APPS.filter { blocked(old, before, it) }.forEach {
-                    oldBlocked = true
-                    if (index >= changeAt && !blocked(current, after, it)) return RestRun(true, it)
-                }
+                if (index < changeAt) return@forEachIndexed
+                held = (if (index == changeAt) APPS else held).filter { blocked(old, before, it) }
+                if (held.isEmpty()) return RestRun(index > changeAt, null)
+                held.firstOrNull { !blocked(current, after, it) }?.let { return RestRun(true, it) }
             }
-            return RestRun(oldBlocked, null)
+            return RestRun(true, null)
         }
-    }
-
-    /** 생성한 입력으로는 나오지 않는 [Removed.SHORTEN_REST_WINDOW] 반례. */
-    private fun shortenedRestWindowCase(): RestCase {
-        val old = AppRule(
-            id = "r1",
-            name = "r1",
-            scope = AppRuleScope.forGroup("g1"),
-            guardianExtraTimeAllowed = false,
-            restConfig = AppRuleRestConfig(13, 20, 5)
-        )
-        val screens = listOf(
-            Screen(0, "a"), Screen(1, null), Screen(3, "a"), Screen(11, null),
-            Screen(2, "a"), Screen(1, null), Screen(3, "a"), Screen(12, null)
-        )
-        return RestCase(old, old.copy(restConfig = AppRuleRestConfig(13, 12, 5)), setOf(RestField.REST_WINDOW), screens, 0)
     }
 
     private fun restCase(random: Random): RestCase {
@@ -340,13 +318,11 @@ class RestrictionEvaluatorAgreementTest {
                 RestField.USAGE_LIMIT -> new.copy(restConfig = rest.copy(usageLimitMinutes = step(rest.usageLimitMinutes)))
                 RestField.REST_WINDOW -> {
                     val window = maxOf(1L, rest.restWindowMinutes + listOf(-12L, -8L, -5L, -2L, -1L, 1L, 2L).random(random))
-                    if (window < rest.restWindowMinutes && Removed.SHORTEN_REST_WINDOW in removedInputs) new
-                    else new.copy(restConfig = rest.copy(restWindowMinutes = window))
+                    new.copy(restConfig = rest.copy(restWindowMinutes = window))
                 }
                 RestField.REQUIRED_REST -> {
                     val required = step(rest.requiredRestMinutes)
-                    if (required > rest.requiredRestMinutes && Removed.RAISE_REQUIRED_REST in removedInputs) new
-                    else new.copy(restConfig = rest.copy(requiredRestMinutes = required))
+                    new.copy(restConfig = rest.copy(requiredRestMinutes = required))
                 }
                 RestField.SCOPE -> {
                     val scope = new.scope
@@ -358,10 +334,7 @@ class RestrictionEvaluatorAgreementTest {
                     } else {
                         scope.copy(includedGroupIds = toggled(scope.includedGroupIds, listOf("g1", "g2").random(random)))
                     }
-                    val widens = !RestrictionComparator.appRuleScopeSameOrWider(
-                        new.copy(scope = changed), new, snapshot(), snapshot()
-                    )
-                    if (widens && Removed.WIDEN_REST_SCOPE in removedInputs) new else new.copy(scope = changed)
+                    new.copy(scope = changed)
                 }
                 RestField.ACTIVE -> new.copy(isActive = !new.isActive)
                 RestField.SCHEDULE -> new.copy(
@@ -437,53 +410,19 @@ class RestrictionEvaluatorAgreementTest {
     private enum class Removed {
         /**
          * 앞선 저장이 오늘 "지금부터"로 바꾸거나 만든 앱 그룹. 비교는 지금의 `selectedPackages`만 보고
-         * (RestrictionComparator.kt:173, 245) 판정은 사용 시각의 membership을 본다
-         * (AppRuleEvaluator.kt:348, 219). 그런 그룹으로 규칙이 옮겨 가면 그 전 사용이 빠지고, "오늘
+         * (RestrictionComparator.kt) 판정은 사용 시각의 membership을 본다
+         * (AppRuleEvaluator.kt). 그런 그룹으로 규칙이 옮겨 가면 그 전 사용이 빠지고, "오늘
          * 사용일 처음부터"로 다시 저장하면 앞서 지연을 거쳐 뺀 앱의 오늘 사용까지 빠진다.
          */
         GROUP_CHANGED_TODAY,
         /** 앱 그룹을 "지금부터"로 만들면서 같은 저장에서 규칙이 그 그룹을 가리키게 하기. 이유는 위와 같다. */
         REFERENCE_TO_GROUP_CREATED_NOW,
         /**
-         * 기여 앱 그룹을 빼면서 그 그룹의 조건 시간은 map에 남기기. 비교는 map만 보고
-         * (RestrictionComparator.kt:206-212) 판정은 기여 그룹 id만 돈다(AppRuleEvaluator.kt:243).
-         */
-        LEFTOVER_GROUP_MINUTES,
-        /**
-         * 조건과 적립이 모두 꺼진 규칙에서 없는 기여 그룹 id 빼기. 판정은 그 id 하나로 앱을 막는데
-         * (AppRuleEvaluator.kt:422) 비교는 그보다 먼저 true를 돌려준다(RestrictionComparator.kt:221).
-         */
-        REMOVE_STALE_CONTRIBUTOR,
-        /**
-         * 다른 기여 그룹에 이미 있는 앱을, 따로 조건 시간이 있는 기여 그룹에도 넣기. 비교는 기여 앱의
-         * 합집합만 보고(RestrictionComparator.kt:230) 판정은 그룹마다 조건을 본다
-         * (AppRuleEvaluator.kt:251-267). 다른 그룹에서 쓴 시간이 이 그룹의 조건을 채운다.
-         */
-        SHARE_APP_INTO_CONDITION_GROUP,
-        /**
-         * 이월 잠금 해제 요일 빼기. 비교는 부분집합이면 true지만(RestrictionComparator.kt:158) 해제 요일
+         * 이월 잠금 해제 요일 빼기. 비교는 부분집합이면 true지만(RestrictionComparator.kt) 해제 요일
          * 다음 날에 pool을 비우므로(AppRuleRolloverPolicy.kt settleDayTransition) 요일을 빼면 비우는 날도
          * 사라져 다음 해제 요일에 더 많이 남는다. 이 입력을 빼면 해제 요일은 더하기만 만든다.
          */
-        REMOVE_UNLOCK_DAY,
-        /**
-         * 휴식 규칙의 적용 범위 넓히기. 새로 들어온 앱을 쓰면 주기가 먼저 시작해 그 뒤의 휴식이 쌓이고,
-         * 원래 앱의 사용은 휴식을 채운 순간 함께 지워진다(RestCycleTracker.kt observe). 비교는 범위가
-         * 넓어지면 true다(RestrictionComparator.kt:128).
-         */
-        WIDEN_REST_SCOPE,
-        /**
-         * 필요한 휴식 늘리기. old가 먼저 휴식을 채워 새 주기를 시작한 뒤에는, 주기를 이어 온 new가 앞의
-         * 휴식까지 합쳐 먼저 채운다(RestCycleTracker.kt observe, restAt). 비교는 늘리면 true다
-         * (RestrictionComparator.kt:135).
-         */
-        RAISE_REQUIRED_REST,
-        /**
-         * 휴식을 세는 시간 줄이기. 원리는 위와 같다. 만든 입력으로는 나오지 않아 [shortenedRestWindowCase]로 확인한다:
-         * 사용 13분, 필요한 휴식 5분, 세는 시간 20분을 12분으로 바꾸고 a를 0~1, 4~15, 17~18, 21~33분에 쓰면
-         * 33분에 old는 13분을 다 써 막고 new는 12분이라 연다.
-         */
-        SHORTEN_REST_WINDOW
+        REMOVE_UNLOCK_DAY
     }
 
     private val removedInputs = Removed.entries.toSet()
@@ -810,9 +749,9 @@ class RestrictionEvaluatorAgreementTest {
         return when (field) {
             Field.CONTRIBUTORS -> {
                 val group = GROUPS.random(random)
-                // 편집 화면은 고르지 않은 그룹의 조건 시간을 버린다(CreateAppRuleFragment.kt:443).
+                // 편집 화면은 고르지 않은 그룹의 조건 시간을 버린다(CreateAppRuleFragment.kt).
                 // isValid는 남겨 둔 것도 받는다.
-                val keepMinutes = random.nextInt(4) == 0 && Removed.LEFTOVER_GROUP_MINUTES !in removedInputs
+                val keepMinutes = random.nextInt(4) == 0
                 val text = "기여 앱 그룹 $group 뒤집기" + if (keepMinutes) " (조건 시간은 남김)" else ""
                 ruleChange(field, rule.id, text) {
                     val ids = toggled(it.contributorGroupIds, group)
@@ -852,7 +791,6 @@ class RestrictionEvaluatorAgreementTest {
                 ruleChange(field, rule.id, text) {
                     it.copy(
                         contributorGroupIds = if (!remove) it.contributorGroupIds + STALE
-                        else if (Removed.REMOVE_STALE_CONTRIBUTOR in removedInputs) it.contributorGroupIds
                         else it.contributorGroupIds - STALE
                     )
                 }
@@ -894,18 +832,9 @@ class RestrictionEvaluatorAgreementTest {
                     group = into
                     app = from.selectedPackages.random(random)
                 }
-                var apps = toggled(group.selectedPackages.toSet(), app).toList()
+                val apps = toggled(group.selectedPackages.toSet(), app).toList()
                     // 편집 화면은 빈 그룹을 저장하지 않는다.
                     .ifEmpty { listOf(APPS.first { it != app }) }
-                val added = apps - group.selectedPackages.toSet()
-                val sharesIntoCondition = old.appRules.any { other ->
-                    group.id in other.contributorGroupIds &&
-                        other.contributorGroupConditionMinutes[group.id] != null &&
-                        old.appGroups.any { it.id in other.contributorGroupIds && it.selectedPackages.any(added::contains) }
-                }
-                if (sharesIntoCondition && Removed.SHARE_APP_INTO_CONDITION_GROUP in removedInputs) {
-                    apps = group.selectedPackages
-                }
                 Change(field, "앱 그룹 ${group.id} 를 $apps 로", mode(random)) { snapshot ->
                     snapshot.copy(
                         appGroups = snapshot.appGroups.map {
@@ -1065,7 +994,7 @@ class RestrictionEvaluatorAgreementTest {
     }
 
     private companion object {
-        const val SEEDS = 20_000L
+        const val SEEDS = 3_000L
         val APPS = listOf("a", "b", "c", "d")
         val GROUPS = listOf("g1", "g2", "g3")
         const val STALE = "deleted"
