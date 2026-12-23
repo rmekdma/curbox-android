@@ -75,15 +75,15 @@ class AntiUninstallBlocker : BaseBlocker() {
             return
         }
 
-        val appNameMatch = service.rootInActiveWindow.findAccessibilityNodeInfosByText(service.getString(R.string.app_name))
+        val appNameMatch = service.rootInActiveWindow?.findAccessibilityNodeInfosByText(service.getString(R.string.app_name))
         if(appNameMatch!=null){
             //Device admin check
-            val admMatch = service.rootInActiveWindow.findAccessibilityNodeInfosByText("device admin app")
+            val admMatch = service.rootInActiveWindow?.findAccessibilityNodeInfosByText("device admin app")
             if(!admMatch.isNullOrEmpty()) bounce()
         }
 
         //Accessibility Service Block
-        val matches = service.rootInActiveWindow.findAccessibilityNodeInfosByText("Curbox App Blocker shortcut")
+        val matches = service.rootInActiveWindow?.findAccessibilityNodeInfosByText("Curbox App Blocker shortcut")
         if(!matches.isNullOrEmpty()){
             bounce()
             return
