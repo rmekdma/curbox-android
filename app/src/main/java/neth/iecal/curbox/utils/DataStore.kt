@@ -863,8 +863,7 @@ class DataStoreManager(private val context: Context) {
         settingsDataStore.updateData { current ->
             val delayConfig = current.settingsChangeDelayConfig2
             val timeGateActive = delayConfig.isEnabled && delayConfig.delayMinutes > 0
-            val tamperGated = delayConfig.requireTamperProtectionOff &&
-                current.antiUninstallConfig2.isEnabled
+            val tamperGated = current.uninstallProtectionHoldsChanges
 
             val remoteWithLocalRuntime = remote.copy(
                 blockedAppGroups = remote.blockedAppGroups.map { group ->
@@ -1116,36 +1115,12 @@ class DataStoreManager(private val context: Context) {
         }
     }
 
-    suspend fun temporarilyDisableAppGroup(groupId: String, durationMinutes: Long): Boolean {
-        val untilMs = temporaryDisableDeadline(durationMinutes)
-        var changed = false
-        var nextDeadline: Long? = null
-        settingsDataStore.updateData { current ->
-            if (current.settingsChangeDelayConfig2.isEnabled) return@updateData current
-            val groups = current.blockedAppGroups.map { group ->
-                if (group.id == groupId && group.isActive) {
-                    changed = true
-                    group.copy(isActive = false, temporarilyDisabledUntilMs = untilMs)
-                } else {
-                    group
-                }
-            }
-            val updated = current.copy(blockedAppGroups = groups)
-            nextDeadline = earliestTemporaryDisable(updated)
-            updated
-        }
-        if (changed) {
-            neth.iecal.curbox.services.TemporaryGroupDisableJob.schedule(context, nextDeadline)
-        }
-        return changed
-    }
-
     suspend fun temporarilyDisableKeywordGroup(groupId: String, durationMinutes: Long): Boolean {
         val untilMs = temporaryDisableDeadline(durationMinutes)
         var changed = false
         var nextDeadline: Long? = null
         settingsDataStore.updateData { current ->
-            if (current.settingsChangeDelayConfig2.isEnabled) return@updateData current
+            if (!current.temporaryDisableAllowed) return@updateData current
             val config = current.keywordBlockerConfig
             val groups = config.keywordGroups.map { group ->
                 if (group.id == groupId && group.isActive) {
@@ -1166,7 +1141,7 @@ class DataStoreManager(private val context: Context) {
         var changed = false
         var nextDeadline: Long? = null
         settingsDataStore.updateData { current ->
-            if (current.settingsChangeDelayConfig2.isEnabled ||
+            if (!current.temporaryDisableAllowed ||
                 !current.reelBlockerConfig.isActive
             ) return@updateData current
             changed = true
@@ -1263,7 +1238,7 @@ class DataStoreManager(private val context: Context) {
             val delayConfig = current.settingsChangeDelayConfig2
             // Tamper protection being on holds every pending change back, no matter how long
             // its own timer has already run out, until the user turns tamper protection off
-            val tamperBlocked = delayConfig.requireTamperProtectionOff && current.antiUninstallConfig2.isEnabled
+            val tamperBlocked = current.uninstallProtectionHoldsChanges
             val (due, waiting) = delayConfig.pendingChanges
                 .partition { it.appliesAtMs <= now && !tamperBlocked }
             appliedAny = due.isNotEmpty()
@@ -1332,7 +1307,7 @@ class DataStoreManager(private val context: Context) {
                 return@updateData current
             }
             val timeGateActive = delayConfig.isEnabled && delayConfig.delayMinutes > 0
-            tamperGated = delayConfig.requireTamperProtectionOff && current.antiUninstallConfig2.isEnabled
+            tamperGated = current.uninstallProtectionHoldsChanges
             val transactionNowMs = System.currentTimeMillis()
             if ((!timeGateActive && !tamperGated) ||
                 RestrictionComparator.isSameOrStricter(field, current, proposed)

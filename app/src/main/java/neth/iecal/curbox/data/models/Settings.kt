@@ -58,6 +58,18 @@ data class Settings(
 
     val guardianPasswordConfigured: Boolean
         get() = guardianAuthConfig.isConfigured
+
+    /** True while "turn off uninstall protection first" holds weaker changes back. */
+    val uninstallProtectionHoldsChanges: Boolean
+        get() = settingsChangeDelayConfig2.requireTamperProtectionOff && antiUninstallConfig2.isEnabled
+
+    /**
+     * A temporary disable weakens a restriction and cannot wait as a pending change, so it is
+     * refused while the change delay is on, even with no wait time, or while uninstall
+     * protection holds changes.
+     */
+    val temporaryDisableAllowed: Boolean
+        get() = !settingsChangeDelayConfig2.isEnabled && !uninstallProtectionHoldsChanges
 }
 /** Multi-day accumulated rollover pool for a single app rule. */
 data class RuleRolloverPool(
