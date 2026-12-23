@@ -86,6 +86,22 @@ class RemoteFocusTest {
     }
 
     @Test
+    fun aSessionIsNoLongerLockedAtItsEndTime() {
+        val after = running(endsAt = now).withRemoteFocusStopped(now)
+
+        assertEquals(Pair<String?, Long>(null, 0L), after.activeManualFocusGroupId)
+    }
+
+    @Test
+    fun aSessionWhoseGroupIsGoneIsNotLocked() {
+        val orphan = Settings(activeManualFocusGroupId = Pair("locked", later))
+
+        val after = orphan.withRemoteFocusStopped(now)
+
+        assertEquals(Pair<String?, Long>(null, 0L), after.activeManualFocusGroupId)
+    }
+
+    @Test
     fun remoteCanReplaceASessionThatCanBeEnded() {
         val open = locked.copy(exitable = true)
 

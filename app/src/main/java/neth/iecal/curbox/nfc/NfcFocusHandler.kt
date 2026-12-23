@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.first
 import neth.iecal.curbox.blockers.FocusModeBlocker
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.FocusStatsEntity
+import neth.iecal.curbox.data.models.lockedFocusGroup
 import neth.iecal.curbox.services.FeatureFailures
 import neth.iecal.curbox.utils.DataStoreManager
 
@@ -99,10 +100,10 @@ object NfcFocusHandler {
             val dataStore = DataStoreManager(app)
             val settings = dataStore.settings.first()
             when (request.action) {
-                "stop" -> stop(app, dataStore, settings)
+                "stop" -> stop(app, dataStore)
                 "start" -> start(app, dataStore, settings, request.groupId, request.minutes)
                 "toggle" ->
-                    if (isFocusActive(settings)) stop(app, dataStore, settings)
+                    if (isFocusActive(settings)) stop(app, dataStore)
                     else start(app, dataStore, settings, request.groupId, request.minutes)
                 else -> Result.Invalid
             }
@@ -120,13 +121,6 @@ object NfcFocusHandler {
         return id != null && endTime > System.currentTimeMillis()
     }
 
-    private fun isNonExitableActive(settings: neth.iecal.curbox.data.models.Settings): Boolean {
-        val (activeId, endTime) = settings.activeManualFocusGroupId
-        if (activeId == null || endTime <= System.currentTimeMillis()) return false
-        val activeGroup = settings.manualFocusGroups.firstOrNull { it.groupId == activeId }
-        return activeGroup != null && !activeGroup.exitable
-    }
-
     private suspend fun start(
         context: Context,
         dataStore: DataStoreManager,
@@ -134,7 +128,8 @@ object NfcFocusHandler {
         groupId: String?,
         minutes: Int?
     ): Result {
-        if (isNonExitableActive(settings)) return Result.NotExitable
+        // Asked first so that a locked session is named even when the tag's group does not resolve.
+        if (settings.lockedFocusGroup(System.currentTimeMillis()) != null) return Result.NotExitable
 
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -149,6 +144,7 @@ object NfcFocusHandler {
         val mins = (minutes ?: prefs.getInt(KEY_LAST_DURATION, 25)).coerceAtLeast(1)
         val durationMs = mins * 60_000L
         val now = System.currentTimeMillis()
+        if (!dataStore.setManualFocusStateToActive(group.groupId, durationMs)) return Result.NotExitable
 
         val statsDao = AppDatabase.getInstance(context).focusStatsDao()
         statsDao.insert(
@@ -160,7 +156,6 @@ object NfcFocusHandler {
                 status = 0
             )
         )
-        dataStore.setManualFocusStateToActive(group.groupId, durationMs)
         broadcast(context)
 
         prefs.edit()
@@ -171,12 +166,8 @@ object NfcFocusHandler {
         return Result.Started(group.groupName, mins)
     }
 
-    private suspend fun stop(
-        context: Context,
-        dataStore: DataStoreManager,
-        settings: neth.iecal.curbox.data.models.Settings
-    ): Result {
-        if (isNonExitableActive(settings)) return Result.NotExitable
+    private suspend fun stop(context: Context, dataStore: DataStoreManager): Result {
+        if (!dataStore.setManualFocusStateToInactive()) return Result.NotExitable
 
         val statsDao = AppDatabase.getInstance(context).focusStatsDao()
         val now = System.currentTimeMillis()
@@ -184,7 +175,6 @@ object NfcFocusHandler {
             val actEnd = if (session.estimatedEndTimeInMillis < now) session.estimatedEndTimeInMillis else now
             statsDao.update(session.copy(status = 1, actualEndTimeInMillis = actEnd))
         }
-        dataStore.setManualFocusStateToInactive()
         broadcast(context)
         return Result.Stopped
     }

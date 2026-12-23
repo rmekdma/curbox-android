@@ -123,6 +123,12 @@ class FocusModeBlocker : BaseBlocker() {
         val groupId = focusModeData?.focusGroupData?.groupId
         focusModeData = null
         scope.launch {
+            if (!service.dataStoreManager.setManualFocusStateToInactive()) {
+                // A locked session replaced the one held here. The settings may not change again,
+                // so the collector alone would not bring its blocking back.
+                applySettings(service.dataStoreManager.settings.first())
+                return@launch
+            }
             if (groupId != null) {
                 val db = neth.iecal.curbox.data.db.AppDatabase.getInstance(service)
                 val statsDao = db.focusStatsDao()
@@ -131,7 +137,6 @@ class FocusModeBlocker : BaseBlocker() {
                     statsDao.update(session.copy(status = 1, actualEndTimeInMillis = session.estimatedEndTimeInMillis))
                 }
             }
-            service.dataStoreManager.setManualFocusStateToInactive()
         }
         notificationManager.stopTimer()
         updateSuspendedPackages(service)

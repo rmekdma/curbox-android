@@ -166,6 +166,9 @@ val args = Bundle().apply {
 val status = api?.execute("START_FOCUS", args) // "OK"
 ```
 
+A focus session that the user set to not be ended early stays until its time is over. While it
+runs, `START_FOCUS` and `STOP_FOCUS` change nothing and return `FAILED`.
+
 ## 6. Read state: `query(state)`
 
 Returns a JSON object, or `null` when not allowed or the state is unknown.
