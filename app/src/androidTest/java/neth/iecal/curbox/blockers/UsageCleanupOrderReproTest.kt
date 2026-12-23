@@ -176,28 +176,6 @@ class UsageCleanupOrderReproTest {
         )
     }
 
-    /** Control for the test above: the alarm arrives before the first cleanup heartbeat. */
-    @Test
-    fun usedExtraTimeDoesNotRollOverWhenTheSettlementAlarmIsOnTime() {
-        val run = startRunningServiceBeforeAReset()
-
-        awaitWallClock(millis(run.reset) + SHORT_AFTER_RESET_MS)
-        check(SystemClock.uptimeMillis() - run.trackerSetupUptime < BEFORE_HEARTBEAT_MS) {
-            "the cleanup heartbeat may have run already"
-        }
-        check(usedMillis(run.records, yesterday(), 0L) == TWELVE_MINUTES_MS) {
-            "the usage record was already removed"
-        }
-        check(storedPool() == 10L to yesterday()) { "settled before the alarm: ${storedPool()}" }
-        deliverSettlementAlarm(run)
-        awaitSettlementInto(today())
-        check(SystemClock.uptimeMillis() - run.trackerSetupUptime < BEFORE_HEARTBEAT_MS) {
-            "the cleanup heartbeat may have run before the settlement"
-        }
-
-        assertEquals(28L to today(), storedPool())
-    }
-
     private class Records(
         val sessions: RoomCurrentUseDaySessionRepository,
         val usageReset: RoomUsageResetRepository
@@ -273,7 +251,7 @@ class UsageCleanupOrderReproTest {
      * Starts the two features in the order of AppBlockerService.onServiceConnected and
      * onAppRuleBlockerReady. Only the records, the alarm and the screen are replaced. The screen
      * shows no app, so the blocker writes no session of its own.
-     * Returns the uptime right after the tracker started its cleanup heartbeat.
+     * Returns the uptime right after the tracker was set up.
      */
     private fun startServiceFeatures(records: Records, scheduler: FakeWakeScheduler): Long {
         val service = recordingService()
@@ -429,7 +407,7 @@ class UsageCleanupOrderReproTest {
 
     /**
      * The next minute mark is then 20 to 45 seconds ahead. That leaves time to start before it,
-     * and the first cleanup heartbeat, one minute after the start, comes well after it.
+     * and one minute after the start, when the tracker used to clean up, comes well after it.
      */
     private fun awaitEarlyPartOfAMinute() {
         while (LocalTime.now().second !in 15..40) Thread.sleep(200L)
@@ -440,15 +418,15 @@ class UsageCleanupOrderReproTest {
     }
 
     /**
-     * Waits for the reset time and for a tracker's first cleanup heartbeat. The heartbeat is a
+     * Waits past the reset time and past the moment the tracker used to clean up. That was a
      * main looper delay, so its wait is measured in uptime.
      */
     private fun awaitPast(resetMs: Long, trackerSetupUptime: Long) {
         awaitWallClock(resetMs + SHORT_AFTER_RESET_MS)
         while (SystemClock.uptimeMillis() - trackerSetupUptime <
-            CLEANUP_HEARTBEAT_MS + HEARTBEAT_MARGIN_MS
+            OLD_TRACKER_CLEANUP_MS + CLEANUP_MARGIN_MS
         ) Thread.sleep(200L)
-        onMain { } // the due heartbeat ran before this
+        onMain { } // anything due on the main looper ran before this
         check(System.currentTimeMillis() > resetMs) { "the reset time has not passed" }
     }
 
@@ -471,10 +449,9 @@ class UsageCleanupOrderReproTest {
         const val RULE = "usage-repro-rule"
         const val PACKAGE = "neth.iecal.curbox.usagerepro.target"
         const val TWELVE_MINUTES_MS = 12 * 60_000L
-        const val CLEANUP_HEARTBEAT_MS = 60_000L
-        /** Well short of the heartbeat, which was posted just before its uptime was read. */
-        const val BEFORE_HEARTBEAT_MS = 55_000L
-        const val HEARTBEAT_MARGIN_MS = 5_000L
+        /** The tracker used to delete past use days on this timer, without asking settlement. */
+        const val OLD_TRACKER_CLEANUP_MS = 60_000L
+        const val CLEANUP_MARGIN_MS = 5_000L
         const val SHORT_AFTER_RESET_MS = 1_000L
         const val SETTLEMENT_WAIT_MS = 15_000L
     }
