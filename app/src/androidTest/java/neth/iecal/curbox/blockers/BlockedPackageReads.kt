@@ -3,7 +3,6 @@ package neth.iecal.curbox.blockers
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * A launchable package reader a test can hold. After [blockNext], the next call takes the value
@@ -19,7 +18,6 @@ internal class BlockedPackageReads(initial: Set<String>) {
     private val blockNext = AtomicBoolean(false)
     private val blocked = CountDownLatch(1)
     private val released = CountDownLatch(1)
-    private val returns = AtomicInteger(0)
 
     val reader: () -> Set<String> = {
         val value = current
@@ -29,12 +27,8 @@ internal class BlockedPackageReads(initial: Set<String>) {
             released.await(HOLD_MS, TimeUnit.MILLISECONDS)
             afterRelease()
         }
-        returns.incrementAndGet()
         value
     }
-
-    /** How many reads have returned, held or not. */
-    val returnCount: Int get() = returns.get()
 
     fun blockNext() = blockNext.set(true)
 
@@ -43,12 +37,6 @@ internal class BlockedPackageReads(initial: Set<String>) {
     }
 
     fun release() = released.countDown()
-
-    fun awaitReturns(count: Int) {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(AWAIT_MS)
-        while (returns.get() < count && System.nanoTime() < deadline) Thread.sleep(5L)
-        check(returns.get() >= count) { "only ${returns.get()} of $count reads returned" }
-    }
 
     private companion object {
         const val AWAIT_MS = 10_000L

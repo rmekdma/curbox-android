@@ -130,7 +130,10 @@ class ReelBlocker : BaseBlocker() {
     fun setupBlocker(service: BaseBlockingService) {
         this.service = service
 
-        notificationManager = TimerNotification(service)
+        // A refresh keeps the same one. A replaced one would count down with nothing left to stop it.
+        if (!::notificationManager.isInitialized) {
+            notificationManager = TimerNotification(service)
+        }
 
         settingsJob?.cancel()
         countJob?.cancel()

@@ -29,7 +29,7 @@ class ReelBlockerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             dataStoreManager.settingsForEditing.collectLatest { settings ->
                 _reelBlockerConfig.value = settings.reelBlockerConfig.upgradeLegacyConfig()
-                _temporaryDisableAvailable.value = !settings.settingsChangeDelayConfig2.isEnabled
+                _temporaryDisableAvailable.value = settings.temporaryDisableAllowed
             }
         }
     }
