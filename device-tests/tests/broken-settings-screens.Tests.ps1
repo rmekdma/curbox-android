@@ -13,6 +13,10 @@ Describe 'Broken settings screens' {
         $script:commandCount = 0
         $script:failFrom = [int]::MaxValue
 
+        $script:BrokenSettingsStopTimeoutSeconds = 0
+        $script:pids = ''
+        $script:survivesKill = $false
+
         function Invoke-FakeDevice([string]$Command) {
             $script:commandCount++
             if ($script:commandCount -ge $script:failFrom) { throw 'device disconnected' }
@@ -35,6 +39,8 @@ Describe 'Broken settings screens' {
                 return ''
             }
             if ($Command -match '^run-as \S+ rm (\S+)$') { $script:files.Remove($Matches[1]); return '' }
+            if ($Command -match '^am kill ') { if (-not $script:survivesKill) { $script:pids = '' }; return '' }
+            if ($Command -match '^pidof ') { return "$($script:pids)`npidof-done".Trim() }
             if ($Command -match '^pm path ') { return 'package:/data/app/test/base.apk' }
             if ($Command -match '-e brokenSettings true -e class (\S+)#(\S+) ') {
                 $class = $Matches[1]; $method = $Matches[2]
@@ -115,6 +121,28 @@ Describe 'Broken settings screens' {
         $script:DeviceTestShellHandler = { param($Command) if ($Command -notmatch ' cp ') { Invoke-FakeDevice $Command } }
         { Restore-DeviceSettingsBackup } | Should Throw 'differs from the backup'
         $script:files.ContainsKey('files/e2e-settings-backup.json') | Should Be $true
+    }
+
+    It 'does not touch the file while a Curbox process survives the kill' {
+        $script:pids = '4321'
+        $script:survivesKill = $true
+        Get-RunError | Should Match "still running \(pidof: '4321"
+        $script:files['files/datastore/settings.json'] | Should BeExactly $script:original
+        $script:files.ContainsKey('files/e2e-settings-backup.json') | Should Be $false
+    }
+
+    It 'keeps the backup when a process survives the restore, and the next run restores it' {
+        $script:files['files/e2e-settings-backup.json'] = $script:original
+        $script:files['files/datastore/settings.json'] = '{"todoAwardLedger":5}'
+        $script:pids = '4321'
+        $script:survivesKill = $true
+        Get-RunError | Should Match 'Run run-broken-settings-screens.ps1 again to restore it'
+        $script:files['files/datastore/settings.json'] | Should BeExactly '{"todoAwardLedger":5}'
+        $script:files['files/e2e-settings-backup.json'] | Should BeExactly $script:original
+
+        $script:survivesKill = $false
+        Get-RunError | Should Be ''
+        $script:files['files/datastore/settings.json'] | Should BeExactly $script:original
     }
 
     It 'does not break the file when the app files cannot be listed' {

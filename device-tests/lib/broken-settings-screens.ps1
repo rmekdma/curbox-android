@@ -8,6 +8,7 @@
 $script:BrokenSettingsPackage = 'neth.iecal.curbox.debug'
 $script:BrokenSettingsFile = 'files/datastore/settings.json'
 $script:BrokenSettingsBackup = 'files/e2e-settings-backup.json'
+$script:BrokenSettingsStopTimeoutSeconds = 10
 $script:BrokenSettingsContent = '{"todoAwardLedger":5}'
 $script:BrokenSettingsRunner = 'neth.iecal.curbox.debug.test/neth.iecal.curbox.testing.CurboxTestRunner'
 $script:BrokenSettingsClass = 'neth.iecal.curbox.ui.activity.SettingsUnreadableScreensTest'
@@ -24,8 +25,20 @@ function Get-DeviceAppFileSha256([string]$Path) {
     return $Matches[1].ToLowerInvariant()
 }
 
-function Stop-BrokenSettingsApp {
-    Invoke-TestDeviceShell -Command "am force-stop $script:BrokenSettingsPackage"
+# Ends the Curbox processes so none can hold or rewrite settings.json, and throws with $IfStillRunning
+# when one survives. Uses `am kill`, not force-stop, which leaves the package dropping broadcasts.
+function Stop-BrokenSettingsApp([string]$IfStillRunning) {
+    $package = $script:BrokenSettingsPackage
+    Invoke-TestDeviceShell -Command 'input keyevent 3'
+    $deadline = (Get-Date).AddSeconds($script:BrokenSettingsStopTimeoutSeconds)
+    while ($true) {
+        Invoke-TestDeviceShell -Command "am kill $package"
+        # The marker tells "no process" apart from a lost device, which also prints nothing.
+        $output = Get-TestDeviceShellOutput -Command "pidof $package ${package}:app_blocker_service ${package}:crash_handler; echo pidof-done"
+        if ($output.Trim() -ceq 'pidof-done') { return }
+        if ((Get-Date) -ge $deadline) { throw "Curbox is still running (pidof: '$($output.Trim())'). $IfStillRunning" }
+        Start-Sleep -Milliseconds 500
+    }
 }
 
 # Puts a leftover or current backup back over settings.json and removes it only after the bytes
@@ -36,14 +49,13 @@ function Restore-DeviceSettingsBackup {
     # A failed listing must not read as "no backup": the next step would back up a broken file.
     if ($listing -notcontains 'datastore') { throw "Cannot list the app files of $package." }
     if ($listing -notcontains (Split-Path $script:BrokenSettingsBackup -Leaf)) { return $false }
+    $rerun = "The backup is kept at $script:BrokenSettingsBackup. Run run-broken-settings-screens.ps1 again to restore it."
     # A test that is still running on the device can write the file after the copy.
-    Stop-BrokenSettingsApp
+    Stop-BrokenSettingsApp "settings.json was not restored. $rerun"
     Invoke-TestDeviceShell -Command "run-as $package cp $script:BrokenSettingsBackup $script:BrokenSettingsFile"
     Invoke-TestDeviceShell -Command "run-as $package chmod 660 $script:BrokenSettingsFile"
-    # A force-stopped package drops broadcasts. Any finished instrumentation run clears that state.
-    Get-TestDeviceShellOutput -Command "am instrument -w -e class $package.Ticket19ObserverBinderTest $script:BrokenSettingsRunner" | Out-Null
     if ((Get-DeviceAppFileSha256 $script:BrokenSettingsFile) -ne (Get-DeviceAppFileSha256 $script:BrokenSettingsBackup)) {
-        throw "settings.json differs from the backup. The backup is kept at $script:BrokenSettingsBackup."
+        throw "settings.json differs from the backup. $rerun"
     }
     Invoke-TestDeviceShell -Command "run-as $package rm $script:BrokenSettingsBackup"
     return $true
@@ -53,7 +65,7 @@ function Restore-DeviceSettingsBackup {
 function Backup-DeviceSettingsOnDevice {
     $package = $script:BrokenSettingsPackage
     $partial = "$script:BrokenSettingsBackup.partial"
-    Stop-BrokenSettingsApp
+    Stop-BrokenSettingsApp 'settings.json was not changed.'
     $original = Get-DeviceAppFileSha256 $script:BrokenSettingsFile
     # SHA-256 of no bytes.
     if ($original -eq 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855') { throw 'settings.json is empty. Open the app once first.' }
@@ -64,6 +76,7 @@ function Backup-DeviceSettingsOnDevice {
 }
 
 function Set-DeviceBrokenSettings {
+    Stop-BrokenSettingsApp 'settings.json was not broken for the next test.'
     $remote = '/data/local/tmp/e2e-broken-settings.json'
     Push-TempStringToDevice -Content $script:BrokenSettingsContent -RemotePath $remote
     Invoke-TestDeviceShell -Command "run-as $script:BrokenSettingsPackage cp $remote $script:BrokenSettingsFile"
