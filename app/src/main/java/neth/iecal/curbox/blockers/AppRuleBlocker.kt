@@ -971,7 +971,7 @@ class AppRuleBlocker(
         connectionGeneration: Long,
         acceptedRuntime: AcceptedRuleRuntimeSnapshot,
         requireReadyForSubmission: Boolean = false,
-        firstWorkerOfConnection: Boolean = false
+        firstWorkerOfConnection: Boolean
     ): SerializedDecisionWorker? {
         if (requireReadyForSubmission && !isReadyForChecks(connectionGeneration)) {
             return null
@@ -1095,7 +1095,7 @@ class AppRuleBlocker(
         return installDecisionWorker(
             connectionGeneration = connectionGeneration,
             acceptedRuntime = acceptedRuntime,
-            requireReadyForSubmission = true
+            requireReadyForSubmission = true, firstWorkerOfConnection = false
         )
     }
 

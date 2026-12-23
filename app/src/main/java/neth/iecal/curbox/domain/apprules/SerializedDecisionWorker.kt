@@ -330,7 +330,7 @@ class SerializedDecisionWorker internal constructor(
      * comes after the usage tracker handed over, and a row the tracker left open then belongs to
      * a usage reset still in flight.
      */
-    firstWorkerOfConnection: Boolean = false
+    firstWorkerOfConnection: Boolean
 ) {
     private sealed interface Work {
         data class Decision(val request: DecisionRequest) : Work
