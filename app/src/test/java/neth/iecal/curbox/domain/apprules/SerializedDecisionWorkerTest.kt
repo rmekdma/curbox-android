@@ -1406,6 +1406,70 @@ class SerializedDecisionWorkerTest {
     }
 
     @Test
+    fun replacedWorkerWhoseFirstEventIsHomeDoesNotCountTheTimeAfterIt() = withWorkerAfterOneDied { repository, outcomes, worker ->
+        submitAndAwaitIdle(worker, outcomes, homeRequest(1L, 11_000L))
+
+        assertEquals(1_000L, repository.targetSession().endedAtMs)
+    }
+
+    @Test
+    fun replacedWorkerWhoseFirstWorkIsAGuardianDismissalAllowsAnAppWithTimeLeft() =
+        withWorkerAfterOneDied { _, outcomes, worker ->
+            val dismissal = GuardianDismissalRequest(
+                screenRequestId = "screen",
+                packageName = TARGET_PACKAGE,
+                lifecycleGeneration = LifecycleGeneration(1L),
+                capturedAtWallMs = ONE_HOUR_MS,
+                capturedAtElapsedMs = ONE_HOUR_MS
+            )
+            assertEquals(SubmissionResult.ACCEPTED, worker.submitGuardianDismissal(dismissal))
+            assertTrue("the dismissal did not finish", outcomes.awaitIdle(worker))
+
+            assertTrue(outcomes.guardianDismissals.single().allowed)
+        }
+
+    @Test
+    fun replacedWorkerWhoseFirstWorkIsAUsageResetTakesOnlySavedTimeOffTheDailyTotals() {
+        val repository = RecordingRepository()
+        val resetRepository = RecordingUsageResetRepository(repository)
+        withWorkerAfterOneDied(repository, resetRepository) { _, outcomes, worker ->
+            val reset = UsageResetRequest(
+                useDayId = ConfigurableUseDayCalculator().idAt(ONE_HOUR_MS),
+                generationStartedAtMs = 0L,
+                packageNames = setOf(TARGET_PACKAGE),
+                resetAtMs = ONE_HOUR_MS,
+                requestId = "reset-after-replacement"
+            )
+            assertEquals(SubmissionResult.ACCEPTED, worker.submitUsageReset(reset, ONE_HOUR_MS))
+            assertTrue(outcomes.awaitUsageResetCount(1))
+
+            assertTrue("reset did not complete", outcomes.usageResets.single().second)
+            assertEquals(0L, resetRepository.subtractedMillis)
+        }
+    }
+
+    /** The worker takes over after one that opened the target app's session at 1 second and died. */
+    private fun withWorkerAfterOneDied(
+        repository: RecordingRepository = RecordingRepository(),
+        usageResetRepository: UsageResetRepository = RecordingUsageResetRepository(repository),
+        block: (RecordingRepository, RecordingOutcomeSink, SerializedDecisionWorker) -> Unit
+    ) {
+        endWorkerBeforeItsFirstCheckpoint(repository)
+        val outcomes = RecordingOutcomeSink()
+        val replacement = worker(
+            repository = repository,
+            sink = outcomes,
+            acceptedRuntime = runtimeWithLauncher(),
+            usageResetRepository = usageResetRepository
+        )
+        try {
+            block(repository, outcomes, replacement)
+        } finally {
+            replacement.stop(recoveryStop(LifecycleGeneration(1L)))
+        }
+    }
+
+    @Test
     fun firstWorkerOfAConnectionLeavesTheTrackersOpenSessionAlone() {
         val repository = RecordingRepository()
         val useDayId = ConfigurableUseDayCalculator().idAt(1_000L)
@@ -2690,7 +2754,16 @@ class SerializedDecisionWorkerTest {
     private fun RecordingRepository.targetSession(): ForegroundSession =
         persistedSessions().single { it.packageName == TARGET_PACKAGE }
 
-    /** A worker that knows the launcher as an essential package, like the service does. */
+    /** Knows the launcher as an essential package, like the service does. */
+    private fun runtimeWithLauncher() = AcceptedRuleRuntimeSnapshot(
+        runtime = runtime(allowedMinutes = 2L).copy(
+            evidencePolicy = ForegroundEvidencePolicySnapshot(
+                essentialPackages = setOf(LAUNCHER_PACKAGE)
+            )
+        ),
+        runtimeRevision = RuntimeRevision(1L)
+    )
+
     private fun withHomeWorker(
         block: (RecordingRepository, RecordingOutcomeSink, SerializedDecisionWorker) -> Unit
     ) {
@@ -2699,14 +2772,7 @@ class SerializedDecisionWorkerTest {
         val worker = worker(
             repository = repository,
             sink = outcomes,
-            acceptedRuntime = AcceptedRuleRuntimeSnapshot(
-                runtime = runtime(allowedMinutes = 2L).copy(
-                    evidencePolicy = ForegroundEvidencePolicySnapshot(
-                        essentialPackages = setOf(LAUNCHER_PACKAGE)
-                    )
-                ),
-                runtimeRevision = RuntimeRevision(1L)
-            )
+            acceptedRuntime = runtimeWithLauncher()
         )
         try {
             block(repository, outcomes, worker)
@@ -2999,6 +3065,11 @@ class SerializedDecisionWorkerTest {
         val usageResets: List<Pair<UsageResetRequest, Boolean>>
             get() = synchronized(values) {
                 values.filterIsInstance<DecisionOutcome.UsageResetFinished>().map { it.request to it.succeeded }
+            }
+
+        val guardianDismissals: List<DecisionOutcome.GuardianDismissalReady>
+            get() = synchronized(values) {
+                values.filterIsInstance<DecisionOutcome.GuardianDismissalReady>()
             }
 
         val evaluations: List<DecisionOutcome.EvaluationReady>

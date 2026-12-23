@@ -71,6 +71,8 @@ class UsageRecordRandomOrderTest {
     private fun generate(seed: Long): List<Step> {
         val random = Random(seed)
         var shown = emptyList<String>()
+        // 교체된 worker는 저장되지 않은 시간을 버린다. 짝수 seed는 교체 없이 약속 4를 본다.
+        val replaces = seed % 2 == 1L
         return List(STEPS) {
             val action = when (random.nextInt(100)) {
                 in 0..27 -> front(APPS.random(random))
@@ -93,6 +95,8 @@ class UsageRecordRandomOrderTest {
                     rejected = random.nextInt(4) == 0,
                     homeDuring = random.nextInt(3) == 0
                 )
+            }.let {
+                if (replaces && random.nextInt(100) < 3) Action.Replace else it
             }
             if (action is Action.Look && action.list == ListQuality.RELIABLE) {
                 shown = (action.listed - LAUNCHER).toList()
@@ -136,6 +140,7 @@ class UsageRecordRandomOrderTest {
                     listOf(Kind.SCREEN_OFF)
                 }
                 Action.Refresh -> listOf(Kind.REFRESH)
+                Action.Replace -> listOf(Kind.REPLACE)
                 is Action.Settle -> {
                     if (action.homeDuring) shown = emptySet()
                     listOf(Kind.SETTLE)
@@ -164,6 +169,9 @@ class UsageRecordRandomOrderTest {
         /** 설정 publication이 싣고 오는, window를 읽지 않은 갱신. */
         object Refresh : Action
 
+        /** 서비스가 멈춘 worker를 버리고 새 worker를 만든다. */
+        object Replace : Action
+
         /**
          * 하루 정산. [rejected]면 저장소가 정산 결과를 받지 않고, [homeDuring]이면 정산이 저장소를
          * 읽는 동안 Home 관찰이 들어온다.
@@ -184,6 +192,7 @@ class UsageRecordRandomOrderTest {
                 }
                 Action.ScreenOff -> "화면 끔"
                 Action.Refresh -> "window를 읽지 않은 설정 갱신"
+                Action.Replace -> "worker 교체"
                 is Action.Settle -> "정산" + (if (action.rejected) " (저장 거부)" else "") +
                     (if (action.homeDuring) ", 도는 동안 1초 뒤 Home" else "")
             }
@@ -193,7 +202,7 @@ class UsageRecordRandomOrderTest {
 
     private enum class Kind {
         FRONT, SPLIT, SAME_APP, SPLIT_SIDE_CLOSED, SCREEN_OFF, HOME, HOME_LISTING_APP,
-        STALE_LIST, PARTIAL_LIST, REFRESH, SETTLE, NEW_USE_DAY, NEW_USE_DAY_WHILE_SHOWN,
+        STALE_LIST, PARTIAL_LIST, REFRESH, REPLACE, SETTLE, NEW_USE_DAY, NEW_USE_DAY_WHILE_SHOWN,
         // 아래는 step이 아니라 실행 중에 실제로 일어난 일이다.
         REJECTED_SAVE, HOME_DURING_SETTLE, DELETED_ROW
     }
@@ -219,7 +228,7 @@ class UsageRecordRandomOrderTest {
                     else listed + APPS.filter { shown(it) != null }
                 }
                 Action.ScreenOff -> emptySet()
-                Action.Refresh, is Action.Settle -> return
+                Action.Refresh, Action.Replace, is Action.Settle -> return
             }
             APPS.forEach { app ->
                 val open = shown(app)
@@ -303,7 +312,7 @@ class UsageRecordRandomOrderTest {
                 return brokenPromise(steps.size)
                     ?: if (promisesTime(steps)) lostTime(steps.size) else null
             } finally {
-                stop()
+                stop(StopReason.DESTROY)
             }
         }
 
@@ -323,6 +332,10 @@ class UsageRecordRandomOrderTest {
                     ),
                     RuntimePublication(RuntimeRevision(++revision), runtime())
                 )
+                Action.Replace -> {
+                    stop(StopReason.REPLACEMENT)
+                    worker = newWorker(first = false)
+                }
                 is Action.Settle -> {
                     rejectSave = action.rejected
                     homeDuringSettle = action.homeDuring
@@ -422,8 +435,8 @@ class UsageRecordRandomOrderTest {
             evidencePolicy = ForegroundEvidencePolicySnapshot(setOf(LAUNCHER))
         )
 
-        private fun stop() {
-            worker.stop(RecoveryOnlyStop(elapsed(), StopReason.DESTROY, LifecycleGeneration(1L)))
+        private fun stop(reason: StopReason) {
+            worker.stop(RecoveryOnlyStop(elapsed(), reason, LifecycleGeneration(1L)))
         }
 
         private fun brokenPromise(stepsRun: Int): Broken? {
@@ -600,14 +613,16 @@ class UsageRecordRandomOrderTest {
 
         /**
          * 약속 4를 볼 수 있는 step 목록인지. 일부만 읽은 목록이 다른 app의 이름을 담고 있으면 지금 code는
-         * 목록에서 빠진, 보이던 app의 기록을 끝낸다. 어떻게 셀지 아직 정하지 않아(ticket 35) 이 모양만 뺀다.
+         * 목록에서 빠진, 보이던 app의 기록을 끝낸다. 어떻게 셀지 아직 정하지 않아(ticket 35) 이 모양을 뺀다.
+         * 교체된 worker가 버리는 시간도 여기서는 보지 않는다.
          */
         private fun promisesTime(steps: List<Step>): Boolean {
             val oracle = Oracle()
             return steps.none { (_, action) ->
                 val shown = APPS.filter { oracle.shown(it) != null }.toSet()
                 oracle.observe(if (action is Action.Settle && action.homeDuring) HOME else action, 0L)
-                action is Action.Look && action.list == ListQuality.UNKNOWN_SLOT &&
+                action == Action.Replace ||
+                    action is Action.Look && action.list == ListQuality.UNKNOWN_SLOT &&
                     (action.listed - LAUNCHER).let { it.isNotEmpty() && !it.containsAll(shown) }
             }
         }
