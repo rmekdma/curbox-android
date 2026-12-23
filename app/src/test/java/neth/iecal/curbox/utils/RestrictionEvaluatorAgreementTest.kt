@@ -37,6 +37,12 @@ class RestrictionEvaluatorAgreementTest {
     @Test
     fun allowanceChangesNeverOpenABlockedApp() = runSlice(focus = listOf(Field.ALLOWANCE), all = listOf(Field.ALLOWANCE))
 
+    @Test
+    fun scheduleAndRuleListChangesNeverOpenABlockedApp() {
+        val focus = listOf(Field.ACTIVE, Field.RULE_ADD, Field.RULE_REMOVE, Field.WEEKDAYS, Field.TIME_RANGES)
+        runSlice(focus, listOf(Field.ALLOWANCE) + focus)
+    }
+
     private fun runSlice(focus: List<Field>, all: List<Field>) {
         val kept = focus.associateWith { 0 }.toMutableMap()
         val caught = focus.associateWith { 0 }.toMutableMap()
@@ -124,7 +130,12 @@ class RestrictionEvaluatorAgreementTest {
     // ---- 만든 입력 ----
 
     private enum class Field(val label: String) {
-        ALLOWANCE("사용 가능 시간")
+        ALLOWANCE("사용 가능 시간"),
+        ACTIVE("활성 여부"),
+        RULE_ADD("규칙 추가"),
+        RULE_REMOVE("규칙 삭제"),
+        WEEKDAYS("요일"),
+        TIME_RANGES("시간대")
     }
 
     /** 편집 한 가지. [mode]는 앱 그룹 편집 화면에서 고르는 적용 시점이다. */
@@ -218,8 +229,9 @@ class RestrictionEvaluatorAgreementTest {
         val old = world.old() ?: return world
         val changes = mutableListOf<Change>()
         changes += change(random, focus.random(random), old)
-        if (random.nextInt(3) == 0) {
-            changes += change(random, all.random(random), changes[0].apply(old))
+        val next = changes[0].apply(old)
+        if (next.appRules.isNotEmpty() && random.nextInt(3) == 0) {
+            changes += change(random, all.random(random), next)
         }
         return world.copy(changes = changes)
     }
@@ -266,6 +278,39 @@ class RestrictionEvaluatorAgreementTest {
                     ALLOWANCES.random(random)
                 ).random(random).coerceAtLeast(0L)
                 ruleChange(field, rule.id, "사용 가능 시간을 ${minutes}분으로") { it.copy(allowedMinutes = minutes) }
+            }
+            Field.ACTIVE ->
+                ruleChange(field, rule.id, "활성 여부 뒤집기") { it.copy(isActive = !it.isActive) }
+            Field.RULE_ADD -> {
+                val added = rule(random, "new", FIRST_DATE)
+                Change(field, "규칙 추가 $added") { it.copy(appRules = it.appRules + added) }
+            }
+            Field.RULE_REMOVE -> Change(field, "규칙 ${rule.id} 삭제") { snapshot ->
+                snapshot.copy(appRules = snapshot.appRules.filterNot { it.id == rule.id })
+            }
+            Field.WEEKDAYS -> {
+                val day = random.nextInt(7)
+                ruleChange(field, rule.id, "요일 $day 뒤집기 (0=일요일)") {
+                    it.copy(weekdays = if (day in it.weekdays) it.weekdays - day else it.weekdays + day)
+                }
+            }
+            Field.TIME_RANGES -> {
+                val current = rule.effectiveTimeRanges()
+                val index = random.nextInt(current.size)
+                val old = current[index]
+                fun moved(minute: Int) = (minute + listOf(-60, -1, 1, 60).random(random)).coerceIn(0, 1439)
+                val next = when (random.nextInt(6)) {
+                    0 -> current + range(random)
+                    1 -> if (current.size > 1) current - old else listOf(range(random))
+                    2 -> current.toMutableList().apply { set(index, old.copy(startMinute = moved(old.startMinute))) }
+                    3 -> current.toMutableList().apply { set(index, old.copy(endMinute = moved(old.endMinute))) }
+                    // 화면의 time picker는 만들지 않지만 isValid가 받는 24:00 끝
+                    4 -> current.toMutableList().apply { set(index, old.copy(endMinute = 1440)) }
+                    else -> current.toMutableList().apply { set(index, range(random)) }
+                }
+                ruleChange(field, rule.id, "시간대를 $next 로") {
+                    it.copy(timeRanges = next, startMinute = next.first().startMinute, endMinute = next.first().endMinute)
+                }
             }
         }
     }
