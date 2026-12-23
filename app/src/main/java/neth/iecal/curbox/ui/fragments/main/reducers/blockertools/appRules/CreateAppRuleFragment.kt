@@ -98,6 +98,10 @@ class CreateAppRuleFragment : Fragment() {
             showGroupSelectionDialog(
                 titleRes = R.string.app_rules_contributor_groups,
                 selectedIds = selectedContributorGroupIds,
+                // From the stored rule, so an unchecked group can be checked again before saving.
+                deletedIds = editingRule?.let { rule ->
+                    missingContributorGroupIdsForEditor(rule, groups.map { it.id }.toSet())
+                }.orEmpty(),
                 onSelectionUpdated = {
                     updateButtonLabels()
                     renderContributorGroupConditionInputs()
@@ -230,7 +234,8 @@ class CreateAppRuleFragment : Fragment() {
         binding.contributorGroupConditionsContainer.removeAllViews()
         val groupsById = groups.associateBy { it.id }
         selectedContributorGroupIds.forEach { groupId ->
-            val groupName = groupsById[groupId]?.name?.ifBlank { groupId } ?: groupId
+            val groupName = groupsById[groupId]?.name?.ifBlank { groupId }
+                ?: getString(R.string.app_rules_unknown_contributor_group)
             val itemBinding = ItemAppRuleGroupConditionBinding.inflate(
                 LayoutInflater.from(requireContext()),
                 binding.contributorGroupConditionsContainer,
@@ -288,18 +293,21 @@ class CreateAppRuleFragment : Fragment() {
     private fun showGroupSelectionDialog(
         titleRes: Int,
         selectedIds: MutableSet<String>,
+        deletedIds: Set<String> = emptySet(),
         onSelectionUpdated: () -> Unit
     ) {
-        if (groups.isEmpty()) {
+        val deletedName = getString(R.string.app_rules_missing_contributor_item)
+        val options = groups.map { it.id to it.name } + deletedIds.map { it to deletedName }
+        if (options.isEmpty()) {
             Toast.makeText(requireContext(), R.string.app_rules_no_groups, Toast.LENGTH_SHORT).show()
             return
         }
-        val names = groups.map { it.name }.toTypedArray()
-        val checkedItems = groups.map { selectedIds.contains(it.id) }.toBooleanArray()
+        val names = options.map { (_, name) -> name }.toTypedArray()
+        val checkedItems = options.map { (id, _) -> id in selectedIds }.toBooleanArray()
         val dialog = MaterialAlertDialogBuilder(requireContext())
             .setTitle(titleRes)
             .setMultiChoiceItems(names, checkedItems) { _, which, isChecked ->
-                val groupId = groups[which].id
+                val groupId = options[which].first
                 if (isChecked) selectedIds.add(groupId) else selectedIds.remove(groupId)
             }
             .setPositiveButton(R.string.save) { _, _ -> onSelectionUpdated() }
