@@ -102,6 +102,8 @@ import neth.iecal.curbox.domain.apprules.GuardianApprovalEvaluationWindow
 import neth.iecal.curbox.domain.apprules.GuardianDismissalRequest
 import neth.iecal.curbox.domain.apprules.GuardianApprovalPolicyFingerprint
 import neth.iecal.curbox.domain.apprules.SettlementRequest
+import neth.iecal.curbox.domain.apprules.settlementRetryDelayMs
+import neth.iecal.curbox.domain.apprules.settlementWakeAtMs
 import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
 import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.domain.apprules.SubmissionResult
@@ -347,6 +349,12 @@ class AppRuleBlocker(
             logNonFatal(error)
         }
     }
+    // Main thread. Kept in memory only, because a restart settles again when the blocker is ready.
+    private var settledAtMs: Long? = null
+    private var settlementRetryAtMs = 0L
+
+    /** Attempts since the last stored settlement. It widens the retry interval. */
+    private var settlementAttempts = 0
     private val pluginSettlementWake = Channel<Unit>(Channel.CONFLATED)
     private var pluginSettlementJob: Job? = null
     private var settingsJob: kotlinx.coroutines.Job? = null
@@ -2132,6 +2140,12 @@ class AppRuleBlocker(
 
     internal fun triggerSettlementCatchup(wallClockMs: Long = observationWallClockMs()) {
         checkOwner("triggerSettlementCatchup")
+        // Booked before the attempt, so one that throws or whose result is dropped is tried again.
+        // Attempts are counted rather than failures for the same reason.
+        settlementAttempts++
+        settlementRetryAtMs =
+            observationWallClockMs() + settlementRetryDelayMs(settlementAttempts)
+        containFeatureStep(report = ::logNonFatal) { scheduleNextSettlementAlarm() }
         val request = SettlementRequest(wallClockMs = wallClockMs)
         val result = decisionWorker?.submitSettlement(request)
         if (result == SubmissionResult.ACCEPTED) {
@@ -2149,7 +2163,10 @@ class AppRuleBlocker(
                 logNonFatal(e)
             } finally {
                 postToOwner("settlement catchup") {
-                    if (committed) startPluginSettlement()
+                    if (committed) {
+                        noteSettlementStored(wallClockMs)
+                        startPluginSettlement()
+                    }
                     scheduleNextSettlementAlarm()
                     postVisibleApplicationCheck(observationKind = ObservationKind.REFRESH)
                 }
@@ -2159,14 +2176,25 @@ class AppRuleBlocker(
 
     private fun onSettlementFinished(
         workerInstanceToken: AppRuleWorkerInstanceToken,
-        @Suppress("UNUSED_PARAMETER") outcome: DecisionOutcome.SettlementFinished
+        outcome: DecisionOutcome.SettlementFinished
     ) {
         if (!isReadyForChecks() || !workerInstanceMatches(workerInstanceToken)) {
             return
         }
-        if (outcome.succeeded && outcome.result?.committed == true) startPluginSettlement()
+        if (outcome.succeeded && outcome.result?.committed == true) {
+            noteSettlementStored(outcome.request.wallClockMs)
+            startPluginSettlement()
+        }
         scheduleNextSettlementAlarm()
         postVisibleApplicationCheck(observationKind = ObservationKind.REFRESH)
+    }
+
+    private fun noteSettlementStored(requestedAtMs: Long) {
+        checkOwner("noteSettlementStored")
+        // Results can arrive out of order.
+        settledAtMs = maxOf(requestedAtMs, settledAtMs ?: requestedAtMs)
+        settlementAttempts = 0
+        settlementRetryAtMs = 0L
     }
 
     private fun startPluginSettlement() {
@@ -2192,13 +2220,22 @@ class AppRuleBlocker(
         }
     }
 
+    /**
+     * Books the one settlement wake. A settlement that is still owed is booked for now or for the
+     * end of its retry hold, not for the next reset. See [settlementWakeAtMs].
+     */
     internal fun scheduleNextSettlementAlarm() {
         if (!isReadyForChecks()) return
         val runtime = captureRuleRuntime()
         val nowMs = observationWallClockMs()
-        val nextBoundaryMs = ConfigurableUseDayCalculator(resetTime = runtime.resetTime).nextResetBoundaryAfter(nowMs)
         checkOwner("scheduleNextSettlementAlarm")
-        scheduleWakeAtWallClock(SETTLEMENT_WAKE_KEY, nextBoundaryMs)
+        val wakeAtMs = settlementWakeAtMs(
+            settledAtMs = settledAtMs,
+            retryAtMs = settlementRetryAtMs,
+            nowMs = nowMs,
+            calculator = ConfigurableUseDayCalculator(resetTime = runtime.resetTime)
+        )
+        scheduleWakeAtWallClock(SETTLEMENT_WAKE_KEY, wakeAtMs)
     }
 
     private val schedulerWakeReceiver = object : BroadcastReceiver() {

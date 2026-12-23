@@ -34,6 +34,7 @@ import org.junit.runner.RunWith
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The settlement of a use day must happen before the next reset even when its alarm is late or one
@@ -61,6 +62,8 @@ class LateSettlementReproTest {
     private val service = RecordingService()
     private lateinit var blocker: AppRuleBlocker
     @Volatile private var rejectNextWrite = false
+    /** Every settlement reads the settings once through this. */
+    private val settlementRuns = AtomicInteger()
 
     @Before
     fun saveSettings() {
@@ -89,6 +92,22 @@ class LateSettlementReproTest {
         scheduler.advanceWhenQuiescent(blocker, 0L)
 
         assertSettledBeforeTheNextReset()
+    }
+
+    /** The wake that setup books before the ready work must not settle a second time. */
+    @Test
+    fun oneConnectionSettlesOnceAndLaterWakeBookingsDoNotAddOne() {
+        startServiceAtNoonWithDay0Unsettled()
+        scheduler.advanceWhenQuiescent(blocker, 0L)
+        check(settlementRuns.get() > 0) { "the connection did not settle" }
+
+        turnScreenOff()
+        changeSettingsAndAwaitApply {
+            it.copy(isAppUsageTrackingEnabled = !it.isAppUsageTrackingEnabled)
+        }
+        scheduler.advanceWhenQuiescent(blocker, 2 * HOUR_MS)
+
+        assertEquals("settlements before the reset", 1, settlementRuns.get())
     }
 
     /** A */
@@ -184,6 +203,10 @@ class LateSettlementReproTest {
                         sessionRepository = sessions,
                         wallClockMs = depsContext.rolloverWallClockMs,
                         onNonFatalError = depsContext.onNonFatalError,
+                        readSettings = {
+                            settlementRuns.incrementAndGet()
+                            manager.settings.first()
+                        },
                         writeRolloverState = { state, basedOn ->
                             if (rejectNextWrite) {
                                 rejectNextWrite = false
