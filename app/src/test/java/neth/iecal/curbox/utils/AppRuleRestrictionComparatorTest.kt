@@ -376,6 +376,46 @@ class AppRuleRestrictionComparatorTest {
         assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
     }
 
+    /** 조건 그룹 A=[x], B=[y]가 각각 10분일 때 B에 x를 넣으면 x만 써도 두 조건이 다 찬다. */
+    @Test
+    fun sharingAContributorAppIntoAnotherConditionGroupIsDelayed() {
+        val a = AppRuleAppGroup("a", "A", listOf("com.x"))
+        val b = AppRuleAppGroup("b", "B", listOf("com.y"))
+        val configured = rule.copy(
+            contributorGroupIds = setOf("a", "b"),
+            usageConditionEnabled = true,
+            contributorGroupConditionMinutes = mapOf("a" to 10L, "b" to 10L)
+        )
+        val old = AppRuleSnapshot(listOf(group, a, b), listOf(configured))
+        val shared = old.copy(appGroups = listOf(group, a, b.copy(selectedPackages = listOf("com.y", "com.x"))))
+
+        assertFalse(RestrictionComparator.appRuleSnapshots(old, shared))
+        assertTrue(RestrictionComparator.appRuleSnapshots(shared, old))
+    }
+
+    /** 없는 그룹을 가리키는 id는 조건과 적립이 꺼져 있어도 앱을 막는다. */
+    @Test
+    fun removingAMissingContributorIsDelayedEvenWithoutAConditionOrEarnedTime() {
+        val broken = AppRuleSnapshot(listOf(group), listOf(rule.copy(contributorGroupIds = setOf("deleted"))))
+        val cleaned = AppRuleSnapshot(listOf(group), listOf(rule))
+
+        assertFalse(RestrictionComparator.appRuleSnapshots(broken, cleaned))
+    }
+
+    @Test
+    fun removingAConditionGroupIsDelayedEvenWhenItsMinutesAreLeftBehind() {
+        val a = AppRuleAppGroup("a", "A", listOf("com.x"))
+        val configured = rule.copy(
+            contributorGroupIds = setOf("a"),
+            usageConditionEnabled = true,
+            contributorGroupConditionMinutes = mapOf("a" to 10L)
+        )
+        val old = AppRuleSnapshot(listOf(group, a), listOf(configured))
+        val proposed = old.copy(appRules = listOf(configured.copy(contributorGroupIds = emptySet())))
+
+        assertFalse(RestrictionComparator.appRuleSnapshots(old, proposed))
+    }
+
     @Test
     fun enablingRolloverIsDelayedBecauseItWeakensRestriction() {
         val oldRule = rule.copy(rolloverEnabled = false, unlockDays = emptySet())

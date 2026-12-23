@@ -205,28 +205,36 @@ object RestrictionComparator {
             if (new.usageConditionMinutes < old.usageConditionMinutes) return false
             val oldGroupConds = old.effectiveContributorGroupConditionMinutes()
             val newGroupConds = new.effectiveContributorGroupConditionMinutes()
-            for ((groupId, oldMins) in oldGroupConds) {
-                if (oldMins > 0L) {
-                    val newMins = newGroupConds[groupId] ?: 0L
-                    if (newMins < oldMins) return false
-                }
+            val newContributorIds = new.effectiveContributorGroupIds()
+            for (groupId in old.effectiveContributorGroupIds()) {
+                val oldMins = oldGroupConds[groupId] ?: 0L
+                if (oldMins <= 0L) continue
+                // Minutes left behind for a group that no longer contributes are not enforced.
+                val newMins = if (groupId in newContributorIds) newGroupConds[groupId] ?: 0L else 0L
+                if (newMins < oldMins) return false
+                // Each group fills its own condition, so an app that already contributes through
+                // another group still makes this one easier.
+                val oldPackages = contributorPackages(groupId, oldGroups).orEmpty()
+                val newPackages = contributorPackages(groupId, newGroups).orEmpty()
+                if (!oldPackages.containsAll(newPackages)) return false
             }
         } else if (new.usageConditionEnabled) {
             return false
         }
         if (!old.earnedAllowanceEnabled && new.earnedAllowanceEnabled) return false
 
-        val oldDependsOnContributors = old.usageConditionEnabled || old.earnedAllowanceEnabled
-        val newDependsOnContributors = new.usageConditionEnabled || new.earnedAllowanceEnabled
-        if (!oldDependsOnContributors && !newDependsOnContributors) return true
-
         val oldResolution = resolveContributorPackages(old, oldGroups)
         val newResolution = resolveContributorPackages(new, newGroups)
         // A newly missing contributor cannot unlock or earn time, so preserving its stale ID is
-        // an immediate strengthening. Repairing an old missing reference restores capability and
-        // must wait behind the settings delay.
+        // an immediate strengthening. Repairing or removing an old missing reference restores
+        // capability and must wait behind the settings delay, even with no condition or earned
+        // time: the missing reference alone blocks the rule's apps.
         if (newResolution.hasMissingGroup) return true
         if (oldResolution.hasMissingGroup) return false
+
+        val oldDependsOnContributors = old.usageConditionEnabled || old.earnedAllowanceEnabled
+        val newDependsOnContributors = new.usageConditionEnabled || new.earnedAllowanceEnabled
+        if (!oldDependsOnContributors && !newDependsOnContributors) return true
         return newResolution.packages.all { it in oldResolution.packages }
     }
 
@@ -234,21 +242,22 @@ object RestrictionComparator {
         rule: AppRule,
         groups: List<AppRuleAppGroup>
     ): ContributorPackageResolution {
-        val byId = groups.associateBy { it.id.trim() }
         val packages = linkedSetOf<String>()
         var hasMissingGroup = false
         rule.effectiveContributorGroupIds().forEach { id ->
-            val group = byId[id]
-            if (group == null) {
-                hasMissingGroup = true
-            } else {
-                group.selectedPackages.map(String::trim)
-                    .filter(String::isNotEmpty)
-                    .forEach(packages::add)
-            }
+            val groupPackages = contributorPackages(id, groups)
+            if (groupPackages == null) hasMissingGroup = true else packages += groupPackages
         }
         return ContributorPackageResolution(packages, hasMissingGroup)
     }
+
+    /** Null when no group has this id. */
+    private fun contributorPackages(id: String, groups: List<AppRuleAppGroup>): Set<String>? =
+        groups.lastOrNull { it.id.trim() == id }
+            ?.selectedPackages
+            ?.map(String::trim)
+            ?.filter(String::isNotEmpty)
+            ?.toSet()
 
     private fun appGroup(o: AppGroup, n: AppGroup): Boolean {
         if (!n.isActive) return false
