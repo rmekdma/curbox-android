@@ -210,6 +210,10 @@ class RestrictionEvaluatorAgreementTest {
                 else if (run.opened != null) caught[field] = caught.getValue(field) + 1
             }
         }
+        if (Removed.SHORTEN_REST_WINDOW !in removedInputs) {
+            val case = shortenedRestWindowCase()
+            if (case.sameOrStricter() && case.run().opened != null) throw AssertionError("손으로 만든 순서: ${shrunk(case)}")
+        }
         println("휴식: 비교 true이고 old가 막은 수: $kept")
         println("휴식: 비교 false이고 old는 막고 new는 연 수: $caught")
         // 뺀 입력 때문에 비교가 true인 변경이 남지 않는 field
@@ -290,6 +294,22 @@ class RestrictionEvaluatorAgreementTest {
             }
             return RestRun(oldBlocked, null)
         }
+    }
+
+    /** 생성한 입력으로는 나오지 않는 [Removed.SHORTEN_REST_WINDOW] 반례. */
+    private fun shortenedRestWindowCase(): RestCase {
+        val old = AppRule(
+            id = "r1",
+            name = "r1",
+            scope = AppRuleScope.forGroup("g1"),
+            guardianExtraTimeAllowed = false,
+            restConfig = AppRuleRestConfig(13, 20, 5)
+        )
+        val screens = listOf(
+            Screen(0, "a"), Screen(1, null), Screen(3, "a"), Screen(11, null),
+            Screen(2, "a"), Screen(1, null), Screen(3, "a"), Screen(12, null)
+        )
+        return RestCase(old, old.copy(restConfig = AppRuleRestConfig(13, 12, 5)), setOf(RestField.REST_WINDOW), screens, 0)
     }
 
     private fun restCase(random: Random): RestCase {
@@ -459,7 +479,7 @@ class RestrictionEvaluatorAgreementTest {
          */
         RAISE_REQUIRED_REST,
         /**
-         * 휴식을 세는 시간 줄이기. 원리는 위와 같다. 만든 입력으로는 나오지 않아 손으로 만든 순서로 확인했다:
+         * 휴식을 세는 시간 줄이기. 원리는 위와 같다. 만든 입력으로는 나오지 않아 [shortenedRestWindowCase]로 확인한다:
          * 사용 13분, 필요한 휴식 5분, 세는 시간 20분을 12분으로 바꾸고 a를 0~1, 4~15, 17~18, 21~33분에 쓰면
          * 33분에 old는 13분을 다 써 막고 new는 12분이라 연다.
          */
