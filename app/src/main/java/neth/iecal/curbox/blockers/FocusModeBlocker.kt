@@ -216,6 +216,10 @@ class FocusModeBlocker : BaseBlocker() {
 
     fun removeReceivers() {
         mainHandler.removeCallbacks(appInFrontCheck)
+        settingsJob?.cancel()
+        if (this::notificationManager.isInitialized) {
+            notificationManager.release()
+        }
         service.unregisterReceiver(refreshReceiver)
     }
 

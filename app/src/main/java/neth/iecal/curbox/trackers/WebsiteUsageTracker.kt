@@ -352,8 +352,10 @@ class WebsiteUsageTracker {
     }
 
     fun onDestroy() {
+        mainHandler.removeCallbacks(heartbeat)
         recheckJob?.cancel()
-        saveSession()
-        onWebsiteObserved(null)
+        // Stores the last stretch and clears the site, so a later recheck has nothing to add.
+        // The scope stays alive because that store runs on it.
+        leaveCurrentWebsite()
     }
 }
