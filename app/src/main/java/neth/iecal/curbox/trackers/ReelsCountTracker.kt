@@ -19,13 +19,10 @@ import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.data.db.AppDatabase
-import neth.iecal.curbox.data.db.ReelStatsDao
-import neth.iecal.curbox.data.db.ReelStatsEntity
 import neth.iecal.curbox.data.models.ReelCounterOverlayConfig
 import neth.iecal.curbox.hardcoded.ReelAppConfig.Companion.reelData
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.ui.overlay.ReelsOverlayManager
-import neth.iecal.curbox.utils.TimeTools
 
 
 
@@ -37,16 +34,17 @@ class ReelsCountTracker {
 
     private lateinit var service: BaseBlockingService
     private lateinit var overlayManager: ReelsOverlayManager
-    private lateinit var reelStatsDao: ReelStatsDao
     private lateinit var crashLogger: CrashLogger
 
     private val scope = featureScope(Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
+    // Kept across setups, so a settings refresh does not start the count over.
+    private val dailyCount by lazy {
+        ReelDailyCount(AppDatabase.getInstance(service).reelStatsDao(), scope)
+    }
 
     private var isOnDisplayCounter = true
     private var overlayConfig = ReelCounterOverlayConfig()
-    private var todayCount = 0
-    private var lastDateStr = TimeTools.getCurrentDate()
     private var reelCountedCallback: (String) -> Unit = {}
 
 
@@ -67,9 +65,6 @@ class ReelsCountTracker {
         ignored = listOf("com.android.systemui",
             service.packageName,
             "com.google.android.apps.wellbeing")
-        val db = AppDatabase.getInstance(service)
-        this.reelStatsDao = db.reelStatsDao()
-
         scope.launch {
             collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 isOnDisplayCounter = settings.isReelCounterOn
@@ -77,14 +72,7 @@ class ReelsCountTracker {
             }
         }
 
-        scope.launch {
-            try {
-                lastDateStr = TimeTools.getCurrentDate()
-                todayCount = reelStatsDao.getCount(lastDateStr) ?: 0
-            } catch (_: Exception) {
-                todayCount = 0
-            }
-        }
+        dailyCount.load()
     }
     fun onEvent(event: AccessibilityEvent?, dynamicComparator: String?) {
         if (event == null) return
@@ -103,7 +91,7 @@ class ReelsCountTracker {
                 if (Settings.canDrawOverlays(service) && !overlayManager.isOverlayVisible) {
                     postOverlayUpdate {
                         if (!overlayManager.isOverlayVisible) {
-                            overlayManager.reelsScrolledThisSession = todayCount
+                            overlayManager.reelsScrolledThisSession = dailyCount.count
                             overlayManager.startDisplaying(overlayConfig, isOnDisplayCounter)
                         }
                     }
@@ -161,33 +149,22 @@ class ReelsCountTracker {
         }
     }
 
-    fun getTodayCount(): Int = todayCount
+    fun getTodayCount(): Int = dailyCount.count
 
     private fun onReelCounted(packageName: String) {
-        val date = TimeTools.getCurrentDate()
-        if (date != lastDateStr) {
-            todayCount = 0
-            lastDateStr = date
-        }
-        todayCount++
+        dailyCount.countOne()
         reelCountedCallback(packageName)
-        overlayManager.reelsScrolledThisSession = todayCount
+        overlayManager.reelsScrolledThisSession = dailyCount.count
 
         postOverlayUpdate {
             if (isOnDisplayCounter) {
                 overlayManager.binding?.reelCounter?.apply {
                     visibility = View.VISIBLE
-                    text = todayCount.toString()
+                    text = dailyCount.count.toString()
                 }
             } else {
                 overlayManager.binding?.reelCounter?.visibility = View.GONE
             }
-        }
-
-        scope.launch {
-            try {
-                reelStatsDao.upsert(ReelStatsEntity(date = date, count = todayCount))
-            } catch (_: Exception) { }
         }
     }
 
