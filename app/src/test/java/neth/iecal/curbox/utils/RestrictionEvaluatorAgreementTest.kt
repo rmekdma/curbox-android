@@ -49,16 +49,30 @@ class RestrictionEvaluatorAgreementTest {
         runSlice(focus, listOf(Field.ALLOWANCE, Field.TIME_RANGES, Field.WEEKDAYS) + focus, earlierEdits = true)
     }
 
-    private fun runSlice(focus: List<Field>, all: List<Field>, earlierEdits: Boolean = false) {
+    @Test
+    fun contributorChangesNeverOpenABlockedApp() {
+        val focus = listOf(
+            Field.CONTRIBUTORS, Field.CONDITION, Field.TOTAL_MINUTES, Field.GROUP_MINUTES, Field.EARNED, Field.STALE_ID
+        )
+        val shared = listOf(Field.ALLOWANCE, Field.GROUP_APPS, Field.GROUP_DELETE, Field.GROUP_ADD)
+        runSlice(focus + shared, shared + focus, contributors = true)
+    }
+
+    private fun runSlice(
+        focus: List<Field>,
+        all: List<Field>,
+        earlierEdits: Boolean = false,
+        contributors: Boolean = false
+    ) {
         val kept = focus.associateWith { 0 }.toMutableMap()
         val caught = focus.associateWith { 0 }.toMutableMap()
         for (seed in 1L..SEEDS) {
-            val world = generate(Random(seed), focus, all, earlierEdits)
+            val world = generate(Random(seed), focus, all, earlierEdits, contributors)
             val result = check(world) ?: continue
             assertTrue("seed $seed, 약속 2", result.reflexive)
             if (result.opened != null && result.sameOrStricter) throw AssertionError(shrunk(seed, world))
             if (!result.oldBlocks) continue
-            world.changes.map { it.field }.distinct().filter { it in kept }.forEach { field ->
+            result.fields.filter { it in kept }.forEach { field ->
                 if (result.sameOrStricter) kept[field] = kept.getValue(field) + 1
                 else if (result.opened != null) caught[field] = caught.getValue(field) + 1
             }
@@ -81,7 +95,23 @@ class RestrictionEvaluatorAgreementTest {
          */
         GROUP_CHANGED_TODAY,
         /** 앱 그룹을 "지금부터"로 만들면서 같은 저장에서 규칙이 그 그룹을 가리키게 하기. 이유는 위와 같다. */
-        REFERENCE_TO_GROUP_CREATED_NOW
+        REFERENCE_TO_GROUP_CREATED_NOW,
+        /**
+         * 기여 앱 그룹을 빼면서 그 그룹의 조건 시간은 map에 남기기. 비교는 map만 보고
+         * (RestrictionComparator.kt:206-212) 판정은 기여 그룹 id만 돈다(AppRuleEvaluator.kt:243).
+         */
+        LEFTOVER_GROUP_MINUTES,
+        /**
+         * 조건과 적립이 모두 꺼진 규칙에서 없는 기여 그룹 id 빼기. 판정은 그 id 하나로 앱을 막는데
+         * (AppRuleEvaluator.kt:422) 비교는 그보다 먼저 true를 돌려준다(RestrictionComparator.kt:221).
+         */
+        REMOVE_STALE_CONTRIBUTOR,
+        /**
+         * 다른 기여 그룹에 이미 있는 앱을, 따로 조건 시간이 있는 기여 그룹에도 넣기. 비교는 기여 앱의
+         * 합집합만 보고(RestrictionComparator.kt:230) 판정은 그룹마다 조건을 본다
+         * (AppRuleEvaluator.kt:251-267). 다른 그룹에서 쓴 시간이 이 그룹의 조건을 채운다.
+         */
+        SHARE_APP_INTO_CONDITION_GROUP
     }
 
     private val removedInputs = Removed.entries.toSet()
@@ -93,7 +123,9 @@ class RestrictionEvaluatorAgreementTest {
         val reflexive: Boolean,
         val oldBlocks: Boolean,
         /** old는 막고 new는 여는 앱. */
-        val opened: String?
+        val opened: String?,
+        /** 실제로 설정을 바꾼 편집의 field. 뺀 입력은 아무것도 바꾸지 않는 편집이 되어 세지 않는다. */
+        val fields: Set<Field>
     )
 
     /** 설정을 만들 수 없으면(저장이 거절되면) null. */
@@ -119,7 +151,15 @@ class RestrictionEvaluatorAgreementTest {
             reflexive = RestrictionComparator.appRuleSnapshots(old, old) &&
                 RestrictionComparator.appRuleSnapshots(saved.live, saved.live),
             oldBlocks = oldBlocked.isNotEmpty(),
-            opened = oldBlocked.firstOrNull { !blocked(saved.live, it) }
+            opened = oldBlocked.firstOrNull { !blocked(saved.live, it) },
+            fields = buildSet {
+                var current = old
+                world.changes.forEach { change ->
+                    val next = change.apply(current).normalized()
+                    if (next != current) add(change.field)
+                    current = next
+                }
+            }
         )
     }
 
@@ -165,7 +205,13 @@ class RestrictionEvaluatorAgreementTest {
         EXCLUDED("제외 앱 그룹"),
         GROUP_APPS("앱 그룹 구성"),
         GROUP_ADD("앱 그룹 추가"),
-        GROUP_DELETE("앱 그룹 삭제")
+        GROUP_DELETE("앱 그룹 삭제"),
+        CONTRIBUTORS("기여 앱 그룹"),
+        CONDITION("사용 조건 켜고 끄기"),
+        TOTAL_MINUTES("사용 조건 시간"),
+        GROUP_MINUTES("그룹별 조건 시간"),
+        EARNED("적립 허용량"),
+        STALE_ID("없는 그룹 id")
     }
 
     /** 편집 한 가지. [mode]는 앱 그룹 편집 화면에서 고르는 적용 시점이다. */
@@ -245,10 +291,17 @@ class RestrictionEvaluatorAgreementTest {
         }
     }
 
-    private fun generate(random: Random, focus: List<Field>, all: List<Field>, earlierEdits: Boolean): World {
+    private fun generate(
+        random: Random,
+        focus: List<Field>,
+        all: List<Field>,
+        earlierEdits: Boolean,
+        contributors: Boolean
+    ): World {
         val date = FIRST_DATE.plusDays(random.nextLong(7))
         val groups = GROUPS.associateWith { APPS.shuffled(random).take(1 + random.nextInt(2)) }
         val rules = List(1 + random.nextInt(2)) { rule(random, "r${it + 1}", date) }
+            .map { if (contributors) withContributors(random, it) else it }
         val boundaries = rules.flatMap { rule ->
             rule.effectiveTimeRanges().flatMap { listOf(offsetOf(it.startMinute), offsetOf(it.endMinute)) }
         }
@@ -318,6 +371,19 @@ class RestrictionEvaluatorAgreementTest {
         )
     }
 
+    private fun withContributors(random: Random, rule: AppRule): AppRule {
+        val ids = GROUPS.shuffled(random).take(random.nextInt(3)).toMutableSet()
+        val minutes = ids.filter { random.nextBoolean() }.associateWith { listOf(1L, 5L, 10L).random(random) }
+        if (random.nextInt(8) == 0) ids += STALE
+        return rule.copy(
+            contributorGroupIds = ids,
+            usageConditionEnabled = random.nextInt(3) == 0,
+            usageConditionMinutes = listOf(0L, 1L, 5L, 10L).random(random),
+            contributorGroupConditionMinutes = minutes,
+            earnedAllowanceEnabled = random.nextInt(3) == 0
+        )
+    }
+
     private fun range(random: Random): AppRuleTimeRange {
         fun minute() = if (random.nextBoolean()) random.nextInt(24) * 60 else random.nextInt(1440)
         val start = minute()
@@ -328,6 +394,55 @@ class RestrictionEvaluatorAgreementTest {
     private fun change(random: Random, field: Field, old: AppRuleSnapshot): Change {
         val rule = old.appRules.random(random)
         return when (field) {
+            Field.CONTRIBUTORS -> {
+                val group = GROUPS.random(random)
+                // 편집 화면은 고르지 않은 그룹의 조건 시간을 버린다(CreateAppRuleFragment.kt:443).
+                // isValid는 남겨 둔 것도 받는다.
+                val keepMinutes = random.nextInt(4) == 0 && Removed.LEFTOVER_GROUP_MINUTES !in removedInputs
+                val text = "기여 앱 그룹 $group 뒤집기" + if (keepMinutes) " (조건 시간은 남김)" else ""
+                ruleChange(field, rule.id, text) {
+                    val ids = toggled(it.contributorGroupIds, group)
+                    it.copy(
+                        contributorGroupIds = ids,
+                        contributorGroupConditionMinutes = if (keepMinutes) it.contributorGroupConditionMinutes
+                        else it.contributorGroupConditionMinutes.filterKeys(ids::contains)
+                    )
+                }
+            }
+            Field.CONDITION -> ruleChange(field, rule.id, "사용 조건 뒤집기") {
+                it.copy(usageConditionEnabled = !it.usageConditionEnabled)
+            }
+            Field.TOTAL_MINUTES -> {
+                val minutes = listOf(0L, rule.usageConditionMinutes + 1, rule.usageConditionMinutes - 1, 5L)
+                    .random(random).coerceAtLeast(0L)
+                ruleChange(field, rule.id, "사용 조건 시간을 ${minutes}분으로") { it.copy(usageConditionMinutes = minutes) }
+            }
+            Field.GROUP_MINUTES -> {
+                val group = rule.contributorGroupIds.randomOrNull(random) ?: GROUPS.random(random)
+                val before = rule.contributorGroupConditionMinutes[group] ?: 0L
+                val minutes = listOf(0L, before + 1, before - 1).random(random).coerceAtLeast(0L)
+                ruleChange(field, rule.id, "$group 조건 시간을 ${minutes}분으로") {
+                    if (group !in it.contributorGroupIds) it else it.copy(
+                        contributorGroupConditionMinutes = (it.contributorGroupConditionMinutes + (group to minutes))
+                            .filterValues { value -> value > 0L }
+                    )
+                }
+            }
+            Field.EARNED -> ruleChange(field, rule.id, "적립 허용량 뒤집기") {
+                it.copy(earnedAllowanceEnabled = !it.earnedAllowanceEnabled)
+            }
+            Field.STALE_ID -> {
+                // 화면은 없는 id를 새로 넣지도 빼지도 못한다. 그룹을 지우면 생긴다.
+                val remove = STALE in rule.contributorGroupIds
+                val text = "기여 앱 그룹에서 없는 id를 " + if (remove) "빼기" else "넣기"
+                ruleChange(field, rule.id, text) {
+                    it.copy(
+                        contributorGroupIds = if (!remove) it.contributorGroupIds + STALE
+                        else if (Removed.REMOVE_STALE_CONTRIBUTOR in removedInputs) it.contributorGroupIds
+                        else it.contributorGroupIds - STALE
+                    )
+                }
+            }
             Field.INCLUDE_ALL -> {
                 val group = GROUPS.random(random)
                 scopeChange(field, rule.id, "모든 앱 포함 뒤집기 (끄면 $group 포함)") {
@@ -352,11 +467,28 @@ class RestrictionEvaluatorAgreementTest {
                 }
             }
             Field.GROUP_APPS -> {
-                val group = old.appGroups.random(random)
-                val app = APPS.random(random)
-                val apps = toggled(group.selectedPackages.toSet(), app).toList()
+                var group = old.appGroups.random(random)
+                var app = APPS.random(random)
+                // 기여 그룹 사이로 앱을 옮기는 편집은 아무 그룹과 앱을 고르면 드물게만 나온다.
+                val shared = old.appRules.map { rule -> old.appGroups.filter { it.id in rule.contributorGroupIds } }
+                    .filter { it.size > 1 }
+                if (shared.isNotEmpty() && random.nextBoolean()) {
+                    val (into, from) = shared.random(random).shuffled(random)
+                    group = into
+                    app = from.selectedPackages.random(random)
+                }
+                var apps = toggled(group.selectedPackages.toSet(), app).toList()
                     // 편집 화면은 빈 그룹을 저장하지 않는다.
                     .ifEmpty { listOf(APPS.first { it != app }) }
+                val added = apps - group.selectedPackages.toSet()
+                val sharesIntoCondition = old.appRules.any { other ->
+                    group.id in other.contributorGroupIds &&
+                        other.contributorGroupConditionMinutes[group.id] != null &&
+                        old.appGroups.any { it.id in other.contributorGroupIds && it.selectedPackages.any(added::contains) }
+                }
+                if (sharesIntoCondition && Removed.SHARE_APP_INTO_CONDITION_GROUP in removedInputs) {
+                    apps = group.selectedPackages
+                }
                 Change(field, "앱 그룹 ${group.id} 를 $apps 로", mode(random)) { snapshot ->
                     snapshot.copy(
                         appGroups = snapshot.appGroups.map {
@@ -490,7 +622,12 @@ class RestrictionEvaluatorAgreementTest {
         rule.copy(weekdays = (0..6).toSet()),
         rule.copy(timeRanges = listOf(AppRuleTimeRange(0, 0)), startMinute = 0, endMinute = 0),
         rule.copy(scope = rule.scope.copy(excludedGroupIds = emptySet())),
-        rule.copy(guardianExtraTimeAllowed = false)
+        rule.copy(guardianExtraTimeAllowed = false),
+        rule.copy(earnedAllowanceEnabled = false),
+        rule.copy(usageConditionEnabled = false),
+        rule.copy(usageConditionMinutes = 0L),
+        rule.copy(contributorGroupConditionMinutes = emptyMap()),
+        rule.copy(contributorGroupIds = emptySet(), contributorGroupConditionMinutes = emptyMap())
     ).filter { it != rule }
 
     private fun describe(world: World): String = buildString {
@@ -511,6 +648,7 @@ class RestrictionEvaluatorAgreementTest {
         const val SEEDS = 20_000L
         val APPS = listOf("a", "b", "c", "d")
         val GROUPS = listOf("g1", "g2", "g3")
+        const val STALE = "deleted"
         val ALLOWANCES = listOf(0L, 1L, 5L, 10L, 30L)
         /** DST가 없는 zone. 규칙의 지역 시각과 경과 시간이 어긋나지 않는다. */
         val ZONE: ZoneId = ZoneId.of("Asia/Seoul")
