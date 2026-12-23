@@ -1517,6 +1517,8 @@ class SerializedDecisionWorkerTest {
             assertEquals(5_000L, outcomes.targetUsedMillis(sourceOrder = 4L))
             // A restart is a new row and a new launch, and the app is not on screen.
             assertTrue(resetRepository.commands.single().restarts.isEmpty())
+            // Nothing was saved for the app, so the reset has nothing to take off the daily totals.
+            assertEquals(0L, resetRepository.subtractedMillis)
         }
     }
 
@@ -3022,14 +3024,15 @@ class SerializedDecisionWorkerTest {
         fun persistedSessions(): List<ForegroundSession> = synchronized(sessions) { sessions.toList() }
 
         /** The Room reset removes these rows, so a later write to one of them fails. */
-        fun deleteSessions(request: UsageResetRequest) {
+        fun deleteSessions(request: UsageResetRequest): List<ForegroundSession> =
             synchronized(sessions) {
-                sessions.removeAll {
+                val deleted = sessions.filter {
                     it.useDayId == request.useDayId && it.packageName in request.packageNames &&
                         it.startedAtMs <= request.resetAtMs
                 }
+                sessions.removeAll(deleted)
+                deleted
             }
-        }
 
         fun restartSession(restart: UsageResetSessionRestart): Long {
             synchronized(sessions) {
@@ -3099,6 +3102,8 @@ class SerializedDecisionWorkerTest {
         @Volatile var resetFailure: Throwable? = null
         val commands = Collections.synchronizedList(mutableListOf<ResetCommand>())
         val restartedSessionIds = Collections.synchronizedList(mutableListOf<Pair<String, Long>>())
+        /** The time of the deleted rows, which the Room reset takes off the daily totals. */
+        @Volatile var subtractedMillis = 0L
 
         override suspend fun reset(request: UsageResetRequest): UsageResetResult =
             resetAndStartSessions(request, emptyList())
@@ -3109,7 +3114,10 @@ class SerializedDecisionWorkerTest {
         ): UsageResetResult {
             resetFailure?.let { throw it }
             commands += ResetCommand(request, restarts)
-            repository.deleteSessions(request)
+            // Like Room, a row handed over for a restart first ends at its saved point.
+            restarts.forEach { repository.updateSessionEnd(it.activeSessionId, it.persistedThroughMs) }
+            subtractedMillis = repository.deleteSessions(request)
+                .sumOf { (it.endedAtMs ?: request.resetAtMs) - it.startedAtMs }
             val restarted = restarts.map { restart ->
                 val id = repository.restartSession(restart)
                 restartedSessionIds += restart.packageName to id
