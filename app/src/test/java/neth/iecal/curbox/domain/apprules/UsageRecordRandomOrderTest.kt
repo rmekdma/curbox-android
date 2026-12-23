@@ -26,7 +26,7 @@ import org.junit.Test
  * 2. 같은 app의 기록은 겹치지 않는다.
  * 3. 어떤 사용일의 기록은 그날을 덮는 정산이 저장된 뒤에만 지우고, worker가 아직 쓰는 기록은
  *    지우지 않는다.
- * 4. 실패가 없는 run에서는 저장한 시간(지운 기록 포함)이 보인 시간과 같다.
+ * 4. window 목록을 늘 다 읽은 run에서는 저장한 시간(지운 기록 포함)이 보인 시간과 같다.
  */
 class UsageRecordRandomOrderTest {
 
@@ -50,16 +50,20 @@ class UsageRecordRandomOrderTest {
         val broken = run.execute(steps) ?: return run.happened()
         var shortest = steps.take(broken.stepsRun)
         var reason = broken
-        var index = shortest.lastIndex
-        while (index >= 0) {
-            val candidate = shortest.filterIndexed { i, _ -> i != index }
-            val again = Run().execute(candidate)
-            if (again != null && again.promise == broken.promise) {
-                shortest = candidate.take(again.stepsRun)
-                reason = again
+        // 앞 step이 빠진 뒤에야 뺄 수 있는 step이 있어 더 줄지 않을 때까지 되풀이한다.
+        do {
+            val size = shortest.size
+            var index = shortest.lastIndex
+            while (index >= 0) {
+                val candidate = shortest.filterIndexed { i, _ -> i != index }
+                val again = Run().execute(candidate)
+                if (again != null && again.promise == broken.promise) {
+                    shortest = candidate.take(again.stepsRun)
+                    reason = again
+                }
+                index = minOf(index - 1, shortest.lastIndex)
             }
-            index = minOf(index - 1, shortest.lastIndex)
-        }
+        } while (shortest.size < size)
         val list = shortest.mapIndexed { i, step -> "${i + 1}. $step" }.joinToString("\n")
         throw AssertionError("seed $seed, 약속 ${reason.promise}: ${reason.detail}\n$list")
     }
