@@ -366,6 +366,7 @@ class SerializedDecisionWorker internal constructor(
     private var currentLifecycleGeneration = lifecycleGeneration
     @Volatile private var currentAcceptedRuntime = acceptedRuntime
     private var evidenceModule = ForegroundEvidenceModule()
+    private var presenceEvidence = ForegroundPresenceEvidence()
     private val sessionPersistence = SerializedForegroundSessionPersistence(
         repository,
         closeSessionsLeftOpen = !firstWorkerOfConnection
@@ -553,6 +554,7 @@ class SerializedDecisionWorker internal constructor(
             currentLifecycleGeneration = lifecycleGeneration
             currentAcceptedRuntime = acceptedRuntime
             evidenceModule = ForegroundEvidenceModule()
+            presenceEvidence = ForegroundPresenceEvidence()
             sessionPersistence.clear()
             wallClockBoundaries.clear()
             boundarySourceOrderIdentities.clear()
@@ -648,6 +650,7 @@ class SerializedDecisionWorker internal constructor(
             facts = request.observation,
             policy = accepted.runtime.evidencePolicy
         )
+        presenceEvidence = presenceEvidence.after(request.observation)
         if (!isCurrent(request, accepted)) return
         if (request.runtimePublication == null) {
             observeRest(accepted, request.observation, evidence, request.guardianShowing)
@@ -682,11 +685,10 @@ class SerializedDecisionWorker internal constructor(
                 CommitStatus.FAILED
             }
         } else {
-            CommitStatus.NOT_REQUIRED
+            endDepartedSessions(request.observation, accepted.runtime)
         }
-        if (commitStatus != CommitStatus.NOT_REQUIRED && commitStatus != CommitStatus.COMMITTED) {
-            return
-        }
+        // A failed departure save keeps publishing: the block overlay lifts from this outcome.
+        if (shouldReconcile && commitStatus != CommitStatus.COMMITTED) return
         if (!isCurrent(request, accepted)) return
 
         evidence.outcomes
@@ -806,6 +808,34 @@ class SerializedDecisionWorker internal constructor(
             windowView = ForegroundWindowView.from(request.observation),
             publicationStatus = PublicationStatus.PUBLISHED
         )
+    }
+
+    /**
+     * Ends the sessions of apps proven gone when nothing else reconciles, for example on Home,
+     * where the launcher gives no verdict. "No verdict" alone never ends a session.
+     */
+    private suspend fun endDepartedSessions(
+        facts: ForegroundFacts,
+        runtime: RuleRuntimeSnapshot
+    ): CommitStatus {
+        // The view reads the lock latched after wake as unlocked, which is only right for covers.
+        if (facts.displayState != DisplayState.UNLOCKED) return CommitStatus.NOT_REQUIRED
+        val departed = sessionPersistence.trackedPackages().filter(presenceEvidence::provesGone)
+        if (departed.isEmpty()) return CommitStatus.NOT_REQUIRED
+        val committed = try {
+            sessionPersistence.reconcile(
+                visiblePackages = sessionPersistence.shownPackages() - departed.toSet(),
+                nowWallMs = facts.capturedAtWallMs,
+                nowElapsedMs = facts.capturedAtElapsedMs,
+                runtime = runtime
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            reportNonFatal(error)
+            false
+        }
+        return if (committed) CommitStatus.COMMITTED else CommitStatus.FAILED
     }
 
     private suspend fun processGuardianDismissal(request: GuardianDismissalRequest) {
@@ -1582,14 +1612,20 @@ private class SerializedForegroundSessionPersistence(
         return true
     }
 
+    /** Every package with an open session, including one whose ending save has not succeeded. */
+    fun trackedPackages(): Set<String> = active.keys.toSet()
+
+    /** The packages with an open session that have not left. */
+    fun shownPackages(): Set<String> = active.values
+        .filter { it.leftAtWallMs == null }
+        .mapTo(LinkedHashSet()) { it.packageName }
+
     suspend fun reconcileOpenSessions(
         nowWallMs: Long,
         nowElapsedMs: Long,
         runtime: RuleRuntimeSnapshot
     ): Boolean = reconcile(
-        visiblePackages = active.values
-            .filter { it.leftAtWallMs == null }
-            .mapTo(LinkedHashSet()) { it.packageName },
+        visiblePackages = shownPackages(),
         nowWallMs = nowWallMs,
         nowElapsedMs = nowElapsedMs,
         runtime = runtime
