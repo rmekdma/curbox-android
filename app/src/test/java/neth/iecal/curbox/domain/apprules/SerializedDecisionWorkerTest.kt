@@ -2557,6 +2557,164 @@ class SerializedDecisionWorkerTest {
         }
     }
 
+    @Test
+    fun goingHomeEndsTheAppAtTheHomeObservation() = withHomeWorker { repository, outcomes, worker ->
+        submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+        submitAndAwaitIdle(worker, outcomes, homeRequest(2L, 11_000L))
+        submitAndAwaitIdle(worker, outcomes, request(3L, 1L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
+
+        assertEquals(11_000L, repository.targetSession().endedAtMs)
+    }
+
+    @Test
+    fun windowListThatCannotProveAbsenceKeepsTheSession() {
+        val home = setOf(LAUNCHER_PACKAGE)
+        listOf(
+            ApplicationWindowsFact(
+                packages = home,
+                readState = ForegroundReadState.AVAILABLE,
+                freshness = ApplicationWindowsFreshness.STALE
+            ),
+            ApplicationWindowsFact(
+                packages = home,
+                unknownSlotCount = 1,
+                readState = ForegroundReadState.AVAILABLE
+            ),
+            ApplicationWindowsFact(
+                packages = home,
+                readState = ForegroundReadState.AVAILABLE,
+                stalePackages = setOf(TARGET_PACKAGE)
+            )
+        ).forEach { windows ->
+            assertHomeObservationKeepsTheSession { it.copy(applicationWindows = windows) }
+        }
+    }
+
+    @Test
+    fun lockScreenKeepsTheSessionEvenWhileTheWakeLatchIsHeld() {
+        assertHomeObservationKeepsTheSession {
+            it.copy(displayState = DisplayState.KEYGUARD, keyguardLatchedAfterWake = true)
+        }
+    }
+
+    @Test
+    fun appNamedByTheLastRealEventStaysWhenTheWindowListOmitsIt() {
+        assertHomeObservationKeepsTheSession {
+            it.copy(signal = SignalFact(kind = ObservationKind.SYNTHETIC_RECHECK))
+        }
+    }
+
+    @Test
+    fun systemWindowInFrontKeepsTheAppThatIsStillListed() = withHomeWorker { repository, outcomes, worker ->
+        submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+        submitAndAwaitIdle(worker, outcomes, launcherRequest(2L, LAUNCHER_PACKAGE, setOf(TARGET_PACKAGE), 11_000L))
+
+        assertEquals(1, repository.persistedSessions().size)
+        submitAndAwaitIdle(worker, outcomes, request(3L, 1L, TARGET_PACKAGE, capturedAtMs = 21_000L))
+        assertEquals(20_000L, outcomes.targetUsedMillis(sourceOrder = 3L))
+    }
+
+    @Test
+    fun closingOneSideOfASplitScreenEndsOnlyThatApp() = withHomeWorker { repository, outcomes, worker ->
+        val both = setOf(TARGET_PACKAGE, OTHER_PACKAGE)
+        submitAndAwaitIdle(worker, outcomes, launcherRequest(1L, TARGET_PACKAGE, both, 1_000L))
+        submitAndAwaitIdle(
+            worker,
+            outcomes,
+            launcherRequest(2L, LAUNCHER_PACKAGE, setOf(LAUNCHER_PACKAGE, OTHER_PACKAGE), 11_000L)
+        )
+
+        assertEquals(11_000L, repository.targetSession().endedAtMs)
+        val other = repository.persistedSessions().single { it.packageName == OTHER_PACKAGE }
+        assertEquals(11_000L, other.endedAtMs)
+        assertFalse("the app still shown was closed", "finish:${other.id}" in repository.operations)
+    }
+
+    @Test
+    fun refreshThatReadNoWindowsKeepsBothSidesOfASplitScreen() = withHomeWorker { repository, outcomes, worker ->
+        val both = setOf(TARGET_PACKAGE, OTHER_PACKAGE)
+        submitAndAwaitIdle(worker, outcomes, launcherRequest(1L, OTHER_PACKAGE, both, 1_000L))
+        // The observation a settings publication carries: the screen was not read at all.
+        val refresh = launcherRequest(2L, OTHER_PACKAGE, both, 11_000L).copy(
+            reason = ObservationKind.REFRESH,
+            observation = ForegroundFacts(
+                capturedAtWallMs = 11_000L,
+                capturedAtElapsedMs = 11_000L,
+                signal = SignalFact(kind = ObservationKind.REFRESH)
+            )
+        )
+        submitAndAwaitIdle(worker, outcomes, refresh)
+
+        assertEquals(null, repository.targetSession().endedAtMs)
+    }
+
+    @Test
+    fun settlementWhileAtHomeDoesNotExtendTheAppThatLeft() = withHomeWorker { repository, outcomes, worker ->
+        submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+        submitAndAwaitIdle(worker, outcomes, homeRequest(2L, 11_000L))
+        assertEquals(SubmissionResult.ACCEPTED, worker.submitSettlement(SettlementRequest(ONE_HOUR_MS)))
+        assertTrue("the settlement did not finish", outcomes.awaitIdle(worker))
+
+        assertEquals(11_000L, repository.targetSession().endedAtMs)
+    }
+
+    @Test
+    fun failedSaveOnGoingHomeStillPublishesAndLaterEndsAtTheTimeItLeft() =
+        withHomeWorker { repository, outcomes, worker ->
+            submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            repository.throwNextCheckpoint = true
+            submitAndAwaitIdle(worker, outcomes, homeRequest(2L, 11_000L))
+            // The cover lifts from this outcome, so a failed save must not swallow it.
+            assertEquals(
+                SourceOrderIdentity(2L),
+                outcomes.enforcementOutcomes.last().sourceOrderIdentity
+            )
+            submitAndAwaitIdle(worker, outcomes, homeRequest(3L, ONE_HOUR_MS))
+
+            assertEquals(11_000L, repository.targetSession().endedAtMs)
+        }
+
+    private fun homeRequest(sourceOrder: Long, capturedAtMs: Long): DecisionRequest =
+        launcherRequest(sourceOrder, LAUNCHER_PACKAGE, setOf(LAUNCHER_PACKAGE), capturedAtMs)
+
+    /** After the app, one Home observation changed by [change] must leave the session counting. */
+    private fun assertHomeObservationKeepsTheSession(change: (ForegroundFacts) -> ForegroundFacts) =
+        withHomeWorker { repository, outcomes, worker ->
+            submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            val home = homeRequest(2L, 11_000L)
+            submitAndAwaitIdle(worker, outcomes, home.copy(observation = change(home.observation)))
+
+            assertEquals(change(home.observation).toString(), null, repository.targetSession().endedAtMs)
+        }
+
+    private fun RecordingRepository.targetSession(): ForegroundSession =
+        persistedSessions().single { it.packageName == TARGET_PACKAGE }
+
+    /** A worker that knows the launcher as an essential package, like the service does. */
+    private fun withHomeWorker(
+        block: (RecordingRepository, RecordingOutcomeSink, SerializedDecisionWorker) -> Unit
+    ) {
+        val repository = RecordingRepository()
+        val outcomes = RecordingOutcomeSink()
+        val worker = worker(
+            repository = repository,
+            sink = outcomes,
+            acceptedRuntime = AcceptedRuleRuntimeSnapshot(
+                runtime = runtime(allowedMinutes = 2L).copy(
+                    evidencePolicy = ForegroundEvidencePolicySnapshot(
+                        essentialPackages = setOf(LAUNCHER_PACKAGE)
+                    )
+                ),
+                runtimeRevision = RuntimeRevision(1L)
+            )
+        )
+        try {
+            block(repository, outcomes, worker)
+        } finally {
+            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+        }
+    }
+
     private fun launcherRequest(
         sourceOrder: Long,
         activeRoot: String,
