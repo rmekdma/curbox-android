@@ -14,8 +14,11 @@ import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.AppRuleTimeRange
 import neth.iecal.curbox.data.models.ForegroundSession
+import neth.iecal.curbox.data.models.RuleRolloverPool
 import neth.iecal.curbox.domain.apprules.AppGroupMembershipTimeline
 import neth.iecal.curbox.domain.apprules.AppRuleEvaluator
+import neth.iecal.curbox.domain.apprules.AppRuleRolloverPolicy
+import neth.iecal.curbox.domain.apprules.GuardianApprovalSelection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,6 +59,123 @@ class RestrictionEvaluatorAgreementTest {
         )
         val shared = listOf(Field.ALLOWANCE, Field.GROUP_APPS, Field.GROUP_DELETE, Field.GROUP_ADD)
         runSlice(focus + shared, shared + focus, contributors = true)
+    }
+
+    @Test
+    fun guardianExtraTimeChangesNeverOpenABlockedApp() {
+        val focus = listOf(Field.GUARDIAN)
+        runSlice(focus, listOf(Field.ALLOWANCE, Field.TIME_RANGES, Field.ACTIVE, Field.INCLUDED) + focus)
+    }
+
+    /**
+     * 이월과 잠금 해제 요일은 [AppRuleEvaluator]가 읽지 않는다. 같은 pool과 같은 날마다의 남은 시간을
+     * [AppRuleRolloverPolicy]로 정산하고, 오늘 보호자가 꺼내 줄 수 있는 누적 시간
+     * ([GuardianApprovalSelection])이 new에서 더 많아지지 않는지 본다. 변경 전 날들은 old 규칙으로 정산한다.
+     */
+    @Test
+    fun rolloverChangesNeverOfferMoreAccumulatedTime() {
+        var kept = 0
+        var keptWithTime = 0
+        var caught = 0
+        for (seed in 1L..SEEDS) {
+            val case = rolloverCase(Random(seed))
+            if (case.sameOrStricter()) {
+                kept++
+                if (case.offered(case.old) > 0L) keptWithTime++
+                if (case.offered(case.new) > case.offered(case.old)) {
+                    throw AssertionError("seed $seed: 바로 적용되는 변경이 누적 시간을 늘린다\n${shrunk(case)}")
+                }
+            } else if (case.offered(case.new) > case.offered(case.old)) {
+                caught++
+            }
+        }
+        println("이월: 비교 true $kept (old가 누적 시간을 주는 $keptWithTime), 비교 false이고 new가 더 주는 $caught")
+        assertTrue(keptWithTime > 0)
+        assertTrue(caught > 0)
+    }
+
+    private data class RolloverCase(
+        val old: AppRule,
+        val new: AppRule,
+        val firstDay: LocalDate,
+        val poolMinutes: Long,
+        /** 날마다 남긴 보호자 추가시간. 첫 항목이 [firstDay]다. */
+        val unused: List<Long>,
+        /** [firstDay]에서 며칠 뒤에 저장했는지. */
+        val changedAfter: Int
+    ) {
+        private fun snapshot(rule: AppRule) =
+            AppRuleSnapshot(listOf(AppRuleAppGroup("g1", "g1", listOf("a"))), listOf(rule))
+
+        fun sameOrStricter() = RestrictionComparator.appRuleSnapshots(snapshot(old), snapshot(new))
+
+        fun offered(afterChange: AppRule): Long {
+            val byDay = unused.indices.associate { firstDay.plusDays(it.toLong()).toString() to unused[it] }
+            fun settle(pool: RuleRolloverPool, rule: AppRule, day: LocalDate) =
+                AppRuleRolloverPolicy.reconcileSettlement(pool, rule, day.toString(), unusedMinutesByDay = byDay).pool
+            val today = firstDay.plusDays(unused.size.toLong())
+            val start = RuleRolloverPool(old.id, poolMinutes, firstDay.toString())
+            val atChange = settle(start, old, firstDay.plusDays(changedAfter.toLong()))
+            val state = GuardianApprovalSelection.resolveAccumulatedButtonState(
+                afterChange, settle(atChange, afterChange, today), today.toString()
+            )
+            return if (state.isVisible) state.accumulatedMinutes else 0L
+        }
+    }
+
+    private fun rolloverCase(random: Random): RolloverCase {
+        fun days() = (0..6).filter { random.nextInt(3) == 0 }.toSet()
+        val old = AppRule(
+            id = "r1",
+            name = "r1",
+            appGroupId = "g1",
+            rolloverEnabled = random.nextInt(4) != 0,
+            unlockDays = days().ifEmpty { setOf(random.nextInt(7)) }
+        )
+        val new = if (random.nextInt(4) == 0) {
+            old.copy(rolloverEnabled = !old.rolloverEnabled)
+        } else {
+            val day = if (random.nextBoolean()) old.unlockDays.random(random) else random.nextInt(7)
+            val next = if (day in old.unlockDays) old.unlockDays - day else old.unlockDays + day
+            val removes = next.size < old.unlockDays.size
+            old.copy(
+                unlockDays = if (removes && Removed.REMOVE_UNLOCK_DAY in removedInputs) old.unlockDays
+                else next.ifEmpty { old.unlockDays }
+            )
+        }
+        val unused = List(1 + random.nextInt(10)) { listOf(0L, 5L, 10L).random(random) }
+        return RolloverCase(
+            old, new, FIRST_DATE.plusDays(random.nextLong(7)),
+            listOf(0L, 7L).random(random), unused, random.nextInt(unused.size + 1)
+        )
+    }
+
+    private fun shrunk(found: RolloverCase): String {
+        fun opens(case: RolloverCase) = case.sameOrStricter() && case.offered(case.new) > case.offered(case.old)
+        var case = found
+        while (true) {
+            case = sequence {
+                if (case.poolMinutes > 0L) yield(case.copy(poolMinutes = 0L))
+                if (case.unused.size > 1) {
+                    yield(case.copy(unused = case.unused.dropLast(1), changedAfter = minOf(case.changedAfter, case.unused.size - 1)))
+                    yield(case.copy(
+                        firstDay = case.firstDay.plusDays(1),
+                        unused = case.unused.drop(1),
+                        changedAfter = maxOf(case.changedAfter - 1, 0)
+                    ))
+                }
+                if (case.changedAfter > 0) yield(case.copy(changedAfter = case.changedAfter - 1))
+                case.unused.indices.filter { case.unused[it] > 0L }.forEach { index ->
+                    yield(case.copy(unused = case.unused.toMutableList().apply { set(index, 0L) }))
+                }
+            }.firstOrNull(::opens) ?: break
+        }
+        val dates = case.unused.indices.joinToString { "${case.firstDay.plusDays(it.toLong()).dayOfWeek}: ${case.unused[it]}분" }
+        return "old 이월 ${case.old.rolloverEnabled} 해제 요일 ${case.old.unlockDays} (0=일요일)\n" +
+            "new 이월 ${case.new.rolloverEnabled} 해제 요일 ${case.new.unlockDays}\n" +
+            "처음 pool ${case.poolMinutes}분, 날마다 남긴 시간 $dates\n" +
+            "첫날에서 ${case.changedAfter}일 뒤 저장, 오늘 ${case.firstDay.plusDays(case.unused.size.toLong()).dayOfWeek}, " +
+            "old ${case.offered(case.old)}분, new ${case.offered(case.new)}분"
     }
 
     private fun runSlice(
@@ -111,7 +231,13 @@ class RestrictionEvaluatorAgreementTest {
          * 합집합만 보고(RestrictionComparator.kt:230) 판정은 그룹마다 조건을 본다
          * (AppRuleEvaluator.kt:251-267). 다른 그룹에서 쓴 시간이 이 그룹의 조건을 채운다.
          */
-        SHARE_APP_INTO_CONDITION_GROUP
+        SHARE_APP_INTO_CONDITION_GROUP,
+        /**
+         * 이월 잠금 해제 요일 빼기. 비교는 부분집합이면 true지만(RestrictionComparator.kt:158) 해제 요일
+         * 다음 날에 pool을 비우므로(AppRuleRolloverPolicy.kt settleDayTransition) 요일을 빼면 비우는 날도
+         * 사라져 다음 해제 요일에 더 많이 남는다. 이 입력을 빼면 해제 요일은 더하기만 만든다.
+         */
+        REMOVE_UNLOCK_DAY
     }
 
     private val removedInputs = Removed.entries.toSet()
@@ -211,7 +337,8 @@ class RestrictionEvaluatorAgreementTest {
         TOTAL_MINUTES("사용 조건 시간"),
         GROUP_MINUTES("그룹별 조건 시간"),
         EARNED("적립 허용량"),
-        STALE_ID("없는 그룹 id")
+        STALE_ID("없는 그룹 id"),
+        GUARDIAN("보호자 추가시간 허용")
     }
 
     /** 편집 한 가지. [mode]는 앱 그룹 편집 화면에서 고르는 적용 시점이다. */
@@ -442,6 +569,9 @@ class RestrictionEvaluatorAgreementTest {
                         else it.contributorGroupIds - STALE
                     )
                 }
+            }
+            Field.GUARDIAN -> ruleChange(field, rule.id, "보호자 추가시간 허용 뒤집기") {
+                it.copy(guardianExtraTimeAllowed = !it.guardianExtraTimeAllowed)
             }
             Field.INCLUDE_ALL -> {
                 val group = GROUPS.random(random)
