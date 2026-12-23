@@ -186,6 +186,8 @@ ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
   "appRuleSnapshot": {"appGroups":[{"id":"g1"}],"appRules":[{"id":"r1"}]},
   "appRuleOverrideState": {"useDayId":"2026-12-09","useDayGenerationStartedAtMs":5,"grants":[{"ruleId":"r1"}],"skips":[{"ruleId":"r1"}]},
   "appRuleRolloverState": {"pools":{"r1":{"ruleId":"r1","accumulatedMinutes":0}}},
+  "manualFocusGroups": [{"groupId":"f1"}],
+  "activeManualFocusGroupId": {"first":"f1","second":9999999999999},
   "settingsChangeDelayConfig2": {"isEnabled":true,"delayMinutes":5,"requireTamperProtectionOff":false,
     "pendingChanges":[{"field":"APP_RULES","newValueJson":"{}"},{"field":"BLOCKED_KEYWORDS","newValueJson":"[]"}]}
 }
@@ -200,6 +202,8 @@ ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
             ($text -match "1 skip") | Should Be $true
             ($text -match "1 pool") | Should Be $true
             ($text -match "APP_RULES") | Should Be $true
+            ($text -match "manualFocusGroups has 1") | Should Be $true
+            ($text -match "focus mode is on") | Should Be $true
         }
 
         It "reports each pollution on its own" {
@@ -207,12 +211,17 @@ ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
             @(Get-DeviceTestBaselineViolations $auth).Count | Should Be 1
             $rule = '{"appRuleSnapshot":{"appGroups":[],"appRules":[{"id":"r"}]}}' | ConvertFrom-Json
             @(Get-DeviceTestBaselineViolations $rule).Count | Should Be 1
+            $focusGroup = '{"manualFocusGroups":[{"groupId":"f"}],"activeManualFocusGroupId":{"second":0}}' | ConvertFrom-Json
+            @(Get-DeviceTestBaselineViolations $focusGroup).Count | Should Be 1
+            $focusOn = '{"manualFocusGroups":[],"activeManualFocusGroupId":{"first":"f","second":1}}' | ConvertFrom-Json
+            @(Get-DeviceTestBaselineViolations $focusOn).Count | Should Be 1
         }
 
         It "accepts the default settings and ignores unrelated pending changes" {
             $clean = @'
 {"guardianAuthConfig":{"passwordSalt":"","passwordVerifier":""},"appRuleSnapshot":{"appGroups":[],"appRules":[]},
  "appRuleOverrideState":{"grants":[],"skips":[]},"appRuleRolloverState":{"pools":{}},
+ "manualFocusGroups":[],"activeManualFocusGroupId":{"second":0},
  "settingsChangeDelayConfig2":{"pendingChanges":[{"field":"BLOCKED_KEYWORDS"}]}}
 '@
             @(Get-DeviceTestBaselineViolations ($clean | ConvertFrom-Json)).Count | Should Be 0
@@ -1960,3 +1969,102 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
 
 
 
+
+Describe "Focus mode helpers" {
+    BeforeEach {
+        . "$PSScriptRoot/../lib/device-test-common.ps1"
+    }
+
+    $blocked = "com.android.calculator2"
+    $allowed = "com.google.android.deskclock"
+    $launcherFocus = "mCurrentFocus=Window{1 u0 com.android.launcher3/com.android.launcher3.Launcher}"
+    $blockedFocus = "mCurrentFocus=Window{2 u0 $blocked/$blocked.Calculator}"
+    $allowedFocus = "mCurrentFocus=Window{3 u0 $allowed/com.android.deskclock.DeskClock}"
+
+    function New-Start([long]$Ms, [string]$What) {
+        $intent = if ($What -eq "HOME") { "act=android.intent.action.MAIN cat=[android.intent.category.HOME] cmp=com.android.launcher3/.Launcher" } else { "cmp=$What/.Main" }
+        "{0}.{1:000}  100  200 I ActivityTaskManager: START u0 {{{2}}} from uid 2000" -f [math]::Floor($Ms / 1000), ($Ms % 1000), $intent
+    }
+    function New-Log { ($args | ForEach-Object { New-Start $_[0] $_[1] }) -join "`n" }
+
+    function Get-Reopen([string]$Log, [string]$Focus) {
+        Get-FocusModeStepVerdict -LogcatText $Log -RawFocus $Focus -SinceMs 1000 `
+            -LaunchPackages @($blocked, $blocked) -ExpectedHomeStarts 2 -FrontPackage $blocked -ExpectedInFront $false
+    }
+
+    It "passes a quick reopen that was sent Home again" {
+        $log = New-Log @(2000, $blocked) @(2300, "HOME") @(2400, $blocked) @(3400, "HOME")
+        $verdict = Get-Reopen $log $launcherFocus
+        $verdict.Status | Should Be "PASS"
+        $verdict.ReopenGapMs | Should Be 100
+    }
+
+    It "fails a quick reopen that got no second Home and stayed in front" {
+        $log = New-Log @(2000, $blocked) @(2300, "HOME") @(2400, $blocked)
+        (Get-Reopen $log $blockedFocus).Status | Should Be "FAIL"
+    }
+
+    It "fails a quick reopen that stayed in front although Home was counted twice" {
+        $log = New-Log @(2000, $blocked) @(2300, "HOME") @(2400, $blocked) @(3400, "HOME")
+        (Get-Reopen $log $blockedFocus).Status | Should Be "FAIL"
+    }
+
+    It "fails when Home keeps being pressed" {
+        $log = New-Log @(2000, $blocked) @(2300, "HOME") @(2400, $blocked) @(3400, "HOME") @(4500, "HOME")
+        (Get-Reopen $log $launcherFocus).Status | Should Be "FAIL"
+    }
+
+    It "fails, not invalidates, when focus mode never pressed Home" {
+        $log = New-Log @(2000, $blocked) @(5000, $blocked)
+        (Get-Reopen $log $blockedFocus).Status | Should Be "FAIL"
+    }
+
+    It "invalidates a second launch that came too long after Home" {
+        $log = New-Log @(2000, $blocked) @(2300, "HOME") @(3250, $blocked) @(4400, "HOME")
+        (Get-Reopen $log $launcherFocus).Status | Should Be "INVALID"
+    }
+
+    It "invalidates a second launch that came before Home" {
+        $log = New-Log @(2000, $blocked) @(2100, $blocked) @(2300, "HOME") @(3400, "HOME")
+        (Get-Reopen $log $launcherFocus).Status | Should Be "INVALID"
+    }
+
+    It "invalidates a step whose app never started" {
+        $log = New-Log @(2000, $blocked) @(2300, "HOME") @(3400, "HOME")
+        (Get-Reopen $log $launcherFocus).Status | Should Be "INVALID"
+        (Get-Reopen "" $launcherFocus).Status | Should Be "INVALID"
+    }
+
+    It "ignores lines from before the step" {
+        $log = New-Log @(500, $blocked) @(600, "HOME") @(2000, $blocked) @(2400, $blocked)
+        (Get-Reopen $log $blockedFocus).HomeStarts | Should Be 0
+    }
+
+    It "needs the allowed app in front with exactly one Home after it replaced the blocked app" {
+        $check = {
+            param($Log, $Focus)
+            (Get-FocusModeStepVerdict -LogcatText $Log -RawFocus $Focus -SinceMs 1000 `
+                -LaunchPackages @($blocked, $allowed) -ExpectedHomeStarts 1 -FrontPackage $allowed -ExpectedInFront $true).Status
+        }
+        $once = New-Log @(2000, $blocked) @(2300, "HOME") @(2400, $allowed)
+        $twice = New-Log @(2000, $blocked) @(2300, "HOME") @(2400, $allowed) @(3400, "HOME")
+        & $check $once $allowedFocus | Should Be "PASS"
+        & $check $once $launcherFocus | Should Be "FAIL"
+        & $check $twice $allowedFocus | Should Be "FAIL"
+    }
+
+    It "does not pass when no focused window can be read" {
+        $log = New-Log @(2000, $blocked) @(2300, "HOME") @(2400, $blocked) @(3400, "HOME")
+        (Get-Reopen $log "mCurrentFocus=null").Status | Should Be "FAIL"
+    }
+
+    It "keeps one group and one package as JSON arrays" {
+        $fields = New-FocusModeSettingsFields -SelectedPackage $blocked -BlockMode BLOCK_SELECTED -EndTimeMs 5000 -GroupId "g"
+        $json = ConvertTo-Json -InputObject $fields -Depth 25 -Compress
+        ($json -match '"manualFocusGroups":\[\{') | Should Be $true
+        ($json -match '"packages":\["com\.android\.calculator2"\]') | Should Be $true
+        ($json -match '"keywords":\[\]') | Should Be $true
+        $fields.activeManualFocusGroupId.first | Should Be "g"
+        $fields.activeManualFocusGroupId.second | Should Be 5000
+    }
+}

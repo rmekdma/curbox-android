@@ -1403,6 +1403,8 @@ function Get-DeviceTestBaselineFields($Settings) {
         appRuleSnapshot = [ordered]@{ appGroups = @(); appRules = @() }
         appRuleOverrideState = [ordered]@{ useDayId = ""; useDayGenerationStartedAtMs = 0; grants = @(); skips = @() }
         appRuleRolloverState = [ordered]@{ pools = [ordered]@{} }
+        manualFocusGroups = @()
+        activeManualFocusGroupId = [ordered]@{ second = 0 }
     }
     # Only APP_RULES entries are dropped; other fields' pending changes and the delay settings stay as the user left them.
     $delay = if ($Settings -and $Settings.PSObject.Properties['settingsChangeDelayConfig2']) { $Settings.settingsChangeDelayConfig2 } else { $null }
@@ -1442,6 +1444,13 @@ function Get-DeviceTestBaselineViolations($Settings) {
     if ($delay -and $delay.PSObject.Properties['pendingChanges']) {
         $pending = @($delay.pendingChanges | Where-Object { $_.field -eq "APP_RULES" }).Count
         if ($pending -gt 0) { $violations += "$pending pending APP_RULES settings change(s)" }
+    }
+    $focusGroups = @($Settings.manualFocusGroups | Where-Object { $null -ne $_ })
+    if ($focusGroups.Count -gt 0) { $violations += "manualFocusGroups has $($focusGroups.Count) entry(s)" }
+    # Stored focus mode that is off has no "first" key, because Gson leaves out null.
+    $activeFocus = if ($Settings.PSObject.Properties['activeManualFocusGroupId']) { $Settings.activeManualFocusGroupId } else { $null }
+    if ($activeFocus -and $activeFocus.PSObject.Properties['first'] -and $null -ne $activeFocus.first) {
+        $violations += "manual focus mode is on"
     }
     return @($violations)
 }
@@ -1898,3 +1907,86 @@ function Set-DeviceUseDayResetTime([int]$Hour, [int]$Minute, [string]$PackageNam
 }
 
 
+
+<#
+.SYNOPSIS
+    Builds the Settings fields that turn manual focus mode on for one selected app.
+#>
+function New-FocusModeSettingsFields(
+    [string]$SelectedPackage,
+    [ValidateSet("BLOCK_SELECTED", "BLOCK_ALL_EXCEPT_SELECTED")][string]$BlockMode,
+    [long]$EndTimeMs,
+    [string]$GroupId = "test-focus-group"
+) {
+    return @{
+        manualFocusGroups = @(@{
+            groupId = $GroupId
+            groupName = $GroupId
+            packages = @($SelectedPackage)
+            keywords = @()
+            blockMode = $BlockMode
+            exitable = $true
+            autoTurnOnDnd = $false
+        })
+        activeManualFocusGroupId = @{ first = $GroupId; second = $EndTimeMs }
+    }
+}
+
+<#
+.SYNOPSIS
+    Judges one focus mode step from ActivityTaskManager START lines (logcat -v epoch) and window focus.
+.DESCRIPTION
+    LaunchPackages holds the one or two apps the step opened, in order. Status is PASS, FAIL, or
+    INVALID. INVALID means the step did not test what it claims: an app did not start, or the
+    second launch did not come within MaxReopenGapMs after Home. An INVALID step is not a pass.
+    Home and target STARTs at or before SinceMs are ignored.
+#>
+function Get-FocusModeStepVerdict(
+    [string]$LogcatText,
+    [string]$RawFocus,
+    [long]$SinceMs,
+    [string[]]$LaunchPackages,
+    [int]$ExpectedHomeStarts,
+    [string]$FrontPackage,
+    [bool]$ExpectedInFront,
+    # The blocker ignores events for 1000ms after it presses Home, and counts from when the event
+    # arrives, not from the START line. A second launch close to 1000ms is judged by the normal path.
+    [int]$MaxReopenGapMs = 700
+) {
+    $homeStarts = 0
+    $launched = 0
+    $homeAfterFirstMs = $null
+    $gapMs = $null
+    foreach ($line in ($LogcatText -split "`r?`n")) {
+        $time = [regex]::Match($line, '^\s*(?<s>\d+)\.(?<ms>\d{3})\s')
+        if (-not $time.Success -or $line -notmatch 'START u0 ') { continue }
+        $timeMs = ([long]$time.Groups['s'].Value * 1000) + [long]$time.Groups['ms'].Value
+        if ($timeMs -le $SinceMs) { continue }
+        if ($line -match 'category\.HOME') {
+            $homeStarts++
+            if ($launched -eq 1) { $homeAfterFirstMs = $timeMs }
+        } elseif ($launched -lt $LaunchPackages.Count -and
+            $line -match ('cmp=' + [regex]::Escape($LaunchPackages[$launched]) + '/')) {
+            $launched++
+            if ($launched -eq 2 -and $null -ne $homeAfterFirstMs) { $gapMs = $timeMs - $homeAfterFirstMs }
+        }
+    }
+
+    $status = "PASS"
+    $reason = "Home STARTs: $homeStarts"
+    if ($launched -lt $LaunchPackages.Count) {
+        $status = "INVALID"; $reason = "no START line for $($LaunchPackages[$launched])"
+    } elseif ($LaunchPackages.Count -eq 2 -and $homeStarts -gt 0 -and $null -eq $gapMs) {
+        $status = "INVALID"; $reason = "the second launch came before Home"
+    } elseif ($LaunchPackages.Count -eq 2 -and $null -ne $gapMs -and $gapMs -gt $MaxReopenGapMs) {
+        $status = "INVALID"; $reason = "the second launch came ${gapMs}ms after Home, over ${MaxReopenGapMs}ms"
+    } elseif ($homeStarts -ne $ExpectedHomeStarts) {
+        $status = "FAIL"; $reason = "expected $ExpectedHomeStarts Home START(s), saw $homeStarts"
+    } elseif ($RawFocus -notmatch 'mCurrentFocus=Window\{') {
+        $status = "FAIL"; $reason = "no focused window to read: $RawFocus"
+    } elseif ((Test-TargetAppFocused -RawFocus $RawFocus -PackageName $FrontPackage) -ne $ExpectedInFront) {
+        $state = if ($ExpectedInFront) { "is not in front" } else { "stayed in front" }
+        $status = "FAIL"; $reason = "$FrontPackage ${state}: $RawFocus"
+    }
+    return [pscustomobject]@{ Status = $status; Reason = $reason; HomeStarts = $homeStarts; ReopenGapMs = $gapMs }
+}
