@@ -1116,30 +1116,6 @@ class DataStoreManager(private val context: Context) {
         }
     }
 
-    suspend fun temporarilyDisableAppGroup(groupId: String, durationMinutes: Long): Boolean {
-        val untilMs = temporaryDisableDeadline(durationMinutes)
-        var changed = false
-        var nextDeadline: Long? = null
-        settingsDataStore.updateData { current ->
-            if (current.settingsChangeDelayConfig2.isEnabled) return@updateData current
-            val groups = current.blockedAppGroups.map { group ->
-                if (group.id == groupId && group.isActive) {
-                    changed = true
-                    group.copy(isActive = false, temporarilyDisabledUntilMs = untilMs)
-                } else {
-                    group
-                }
-            }
-            val updated = current.copy(blockedAppGroups = groups)
-            nextDeadline = earliestTemporaryDisable(updated)
-            updated
-        }
-        if (changed) {
-            neth.iecal.curbox.services.TemporaryGroupDisableJob.schedule(context, nextDeadline)
-        }
-        return changed
-    }
-
     suspend fun temporarilyDisableKeywordGroup(groupId: String, durationMinutes: Long): Boolean {
         val untilMs = temporaryDisableDeadline(durationMinutes)
         var changed = false
