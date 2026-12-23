@@ -349,6 +349,7 @@ class AppRuleBlocker(
             logNonFatal(error)
         }
     }
+
     // Main thread. Kept in memory only, because a restart settles again when the blocker is ready.
     private var settledAtMs: Long? = null
     private var settlementRetryAtMs = 0L
