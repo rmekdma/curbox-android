@@ -323,7 +323,14 @@ class SerializedDecisionWorker internal constructor(
     private val onRequestCancellation: ((CancellationException) -> Unit)? = null,
     private val enforcement: AppRuleEnforcement = AppRuleEnforcement(repository),
     private val coordinator: AppRuleRolloverCoordinator? = null,
-    private val restStore: RestCycleStore = RestCycleStore.None
+    private val restStore: RestCycleStore = RestCycleStore.None,
+    /**
+     * False for a worker that takes over from an earlier one. It then closes the sessions left
+     * open before it stores anything. The first worker of a connection must not: its first work
+     * comes after the usage tracker handed over, and a row the tracker left open then belongs to
+     * a usage reset still in flight.
+     */
+    firstWorkerOfConnection: Boolean = false
 ) {
     private sealed interface Work {
         data class Decision(val request: DecisionRequest) : Work
@@ -359,7 +366,10 @@ class SerializedDecisionWorker internal constructor(
     private var currentLifecycleGeneration = lifecycleGeneration
     @Volatile private var currentAcceptedRuntime = acceptedRuntime
     private var evidenceModule = ForegroundEvidenceModule()
-    private val sessionPersistence = SerializedForegroundSessionPersistence(repository)
+    private val sessionPersistence = SerializedForegroundSessionPersistence(
+        repository,
+        closeSessionsLeftOpen = !firstWorkerOfConnection
+    )
     private val restCycles = RestCycleTracker()
     private val restStoreSession = restStore.beginSession()
     private var restRestored = false
@@ -1475,7 +1485,8 @@ class SerializedDecisionWorker internal constructor(
 
 /** Private worker-owned session persistence. */
 private class SerializedForegroundSessionPersistence(
-    private val repository: CurrentUseDaySessionRepository
+    private val repository: CurrentUseDaySessionRepository,
+    private var closeSessionsLeftOpen: Boolean
 ) {
     private data class ActiveSession(
         val packageName: String,
@@ -1500,6 +1511,12 @@ private class SerializedForegroundSessionPersistence(
         val currentUseDayId = calculator.idAt(nowWallMs)
         val usageTrackingDecision = runtime.usageTrackingDecision
         val recordingEnabled = usageTrackingDecision.shouldRecordSessions
+        // An open row counts as used until now, and nothing else will end the ones an earlier
+        // worker left. A failure here fails this event, and the next one tries again.
+        if (closeSessionsLeftOpen) {
+            repository.recoverOpenSessionsThrough(currentUseDayId)
+            closeSessionsLeftOpen = false
+        }
         val existingPackages = active.keys.toList()
         val suppressLaunchForRotation = mutableSetOf<String>()
         for (packageName in existingPackages) {
@@ -1529,6 +1546,17 @@ private class SerializedForegroundSessionPersistence(
                 generationStartedAtMs = runtime.useDayGenerationStartedAtMs,
                 statisticsTracked = usageTrackingDecision.recordStatistics
             )
+            // Registered before the launch is recorded: a row this worker forgets stays open.
+            active[packageName] = ActiveSession(
+                packageName = packageName,
+                useDayId = currentUseDayId,
+                useDayGenerationStartedAtMs = runtime.useDayGenerationStartedAtMs,
+                sessionId = id,
+                recordingEnabled = recordingEnabled,
+                statisticsTracked = usageTrackingDecision.recordStatistics,
+                lastCommittedWallMs = nowWallMs,
+                lastCommittedElapsedMs = nowElapsedMs
+            )
             if (usageTrackingDecision.recordStatistics &&
                 packageName !in suppressLaunchForRotation
             ) {
@@ -1540,16 +1568,6 @@ private class SerializedForegroundSessionPersistence(
                 )
                 repository.recordLaunchStatistics(packageName, nowWallMs)
             }
-            active[packageName] = ActiveSession(
-                packageName = packageName,
-                useDayId = currentUseDayId,
-                useDayGenerationStartedAtMs = runtime.useDayGenerationStartedAtMs,
-                sessionId = id,
-                recordingEnabled = recordingEnabled,
-                statisticsTracked = usageTrackingDecision.recordStatistics,
-                lastCommittedWallMs = nowWallMs,
-                lastCommittedElapsedMs = nowElapsedMs
-            )
         }
         return true
     }

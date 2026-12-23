@@ -1405,6 +1405,25 @@ class SerializedDecisionWorkerTest {
         }
     }
 
+    @Test
+    fun firstWorkerOfAConnectionLeavesTheTrackersOpenSessionAlone() {
+        val repository = RecordingRepository()
+        val useDayId = ConfigurableUseDayCalculator().idAt(1_000L)
+        runBlocking { repository.startSession(useDayId, TARGET_PACKAGE, 1_000L) }
+        val outcomes = RecordingOutcomeSink()
+        val worker = worker(repository = repository, sink = outcomes, firstWorkerOfConnection = true)
+        try {
+            submitAndAwaitIdle(worker, outcomes, request(1L, 1L, OTHER_PACKAGE, capturedAtMs = 2_000L))
+
+            assertEquals(
+                null,
+                repository.persistedSessions().single { it.packageName == TARGET_PACKAGE }.endedAtMs
+            )
+        } finally {
+            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+        }
+    }
+
     /** A worker that opens a session for the target app and dies before the first checkpoint. */
     private fun endWorkerBeforeItsFirstCheckpoint(repository: RecordingRepository) {
         val outcomes = RecordingOutcomeSink()
@@ -2444,7 +2463,8 @@ class SerializedDecisionWorkerTest {
         usageResetRepository: UsageResetRepository = RecordingUsageResetRepository(repository),
         onNonFatalError: (Throwable) -> Unit = {},
         elapsedRealtimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
-        workerScope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        workerScope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+        firstWorkerOfConnection: Boolean = false
     ): SerializedDecisionWorker = SerializedDecisionWorker(
         lifecycleGeneration = lifecycleGeneration,
         acceptedRuntime = acceptedRuntime.copy(
@@ -2457,7 +2477,8 @@ class SerializedDecisionWorkerTest {
         usageResetRepository = usageResetRepository,
         onNonFatalError = onNonFatalError,
         elapsedRealtimeMs = elapsedRealtimeMs,
-        workerScope = workerScope
+        workerScope = workerScope,
+        firstWorkerOfConnection = firstWorkerOfConnection
     )
 
     private fun request(
