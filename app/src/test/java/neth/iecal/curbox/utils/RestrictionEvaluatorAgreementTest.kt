@@ -178,16 +178,26 @@ class RestrictionEvaluatorAgreementTest {
             "old ${case.offered(case.old)}분, new ${case.offered(case.new)}분"
     }
 
+    /** 약속 3. 두 번 저장한다. 둘째 저장은 첫 저장이 남긴 설정과 membership 이력 위에서 한다. */
+    @Test
+    fun twoImmediateSavesInARowNeverOpenABlockedApp() {
+        val all = Field.entries.toList()
+        runSlice(all, all, contributors = true, twoSaves = true)
+    }
+
     private fun runSlice(
         focus: List<Field>,
         all: List<Field>,
         earlierEdits: Boolean = false,
-        contributors: Boolean = false
+        contributors: Boolean = false,
+        twoSaves: Boolean = false
     ) {
         val kept = focus.associateWith { 0 }.toMutableMap()
         val caught = focus.associateWith { 0 }.toMutableMap()
         for (seed in 1L..SEEDS) {
-            val world = generate(Random(seed), focus, all, earlierEdits, contributors)
+            val random = Random(seed)
+            var world = generate(random, focus, all, earlierEdits, contributors)
+            if (twoSaves) world = thenSaveAgain(random, world, all)
             val result = check(world) ?: continue
             assertTrue("seed $seed, 약속 2", result.reflexive)
             if (result.opened != null && result.sameOrStricter) throw AssertionError(shrunk(seed, world))
@@ -257,7 +267,11 @@ class RestrictionEvaluatorAgreementTest {
     /** 설정을 만들 수 없으면(저장이 거절되면) null. */
     private fun check(world: World): Result? {
         val old = world.old() ?: return null
-        val saved = save(old, world.changes, world.editMin, world) ?: return null
+        val first = save(old, world.changes, world.editMin, world) ?: return null
+        val saved = if (world.later.isEmpty()) first else {
+            val second = save(first.live, world.later, world.laterMin, world) ?: return null
+            Saved(first.sameOrStricter && second.sameOrStricter, second.live)
+        }
         val sessions = world.sessions()
         val overrides = world.overrides()
         fun blocked(snapshot: AppRuleSnapshot, app: String) = !AppRuleEvaluator.evaluate(
@@ -280,7 +294,7 @@ class RestrictionEvaluatorAgreementTest {
             opened = oldBlocked.firstOrNull { !blocked(saved.live, it) },
             fields = buildSet {
                 var current = old
-                world.changes.forEach { change ->
+                (world.changes + world.later).forEach { change ->
                     val next = change.apply(current).normalized()
                     if (next != current) add(change.field)
                     current = next
@@ -347,7 +361,9 @@ class RestrictionEvaluatorAgreementTest {
         val text: String,
         val mode: AppGroupEditMode? = null,
         val apply: (AppRuleSnapshot) -> AppRuleSnapshot
-    )
+    ) {
+        fun at(mode: AppGroupEditMode) = Change(field, text, this.mode?.let { mode }, apply)
+    }
 
     /** 사용일 시작에서 [from]분부터 [until]분까지. null이면 아직 열려 있다. */
     private data class Use(val app: String, val from: Int, val until: Int?)
@@ -375,7 +391,10 @@ class RestrictionEvaluatorAgreementTest {
         val grants: List<Grant>,
         val skips: List<Skip>,
         val editMin: Int,
-        val nowMin: Int
+        val nowMin: Int,
+        /** 둘째 저장. 비어 있으면 한 번만 저장한다. */
+        val later: List<Change> = emptyList(),
+        val laterMin: Int = editMin
     ) {
         val useDayId: String get() = date.toString()
 
@@ -471,6 +490,38 @@ class RestrictionEvaluatorAgreementTest {
             changes.any { it.field == Field.GROUP_ADD }
         // 한 저장의 적용 시점은 하나다. 첫 편집의 것을 쓰므로 그룹을 더하는 편집을 앞에 둔다.
         return world.copy(changes = if (forced) changes.sortedBy { it.field != Field.GROUP_ADD } else changes)
+    }
+
+    private fun thenSaveAgain(random: Random, world: World, all: List<Field>): World {
+        if (world.changes.isEmpty()) return world
+        val old = world.old() ?: return world
+        // 같은 앱의 그룹을 새로 만들고 규칙을 옮기는 두 저장은 field를 아무렇게나 고르면 거의 나오지 않는다.
+        val copy = if (random.nextInt(8) == 0) copyThenSwitch(random, old) else null
+        val changes = copy?.first?.let(::listOf) ?: world.changes
+        // 첫 저장이 "지금부터"면 둘째 저장이 보는 설정에는 하루 중간 이력이 있다.
+        val first = if (Removed.GROUP_CHANGED_TODAY !in removedInputs) changes
+        else changes.map { it.at(AppGroupEditMode.CURRENT_USE_DAY_START) }
+        val saved = save(old, first, world.editMin, world) ?: return world.copy(changes = first)
+        if (saved.live.appRules.isEmpty()) return world.copy(changes = first)
+        return world.copy(
+            changes = first,
+            later = listOf(copy?.second ?: change(random, all.random(random), saved.live)),
+            laterMin = world.editMin + random.nextInt(world.nowMin - world.editMin + 1)
+        )
+    }
+
+    private fun copyThenSwitch(random: Random, old: AppRuleSnapshot): Pair<Change, Change>? {
+        val (rule, from) = old.appRules
+            .flatMap { rule -> rule.effectiveScope().includedGroupIds.map { rule.id to it } }
+            .randomOrNull(random) ?: return null
+        val apps = old.appGroups.firstOrNull { it.id == from }?.selectedPackages ?: return null
+        val add = Change(Field.GROUP_ADD, "앱 그룹 g4 = $apps 추가", AppGroupEditMode.NOW) {
+            it.copy(appGroups = it.appGroups + AppRuleAppGroup("g4", "g4", apps))
+        }
+        val switch = scopeChange(Field.INCLUDED, rule, "포함 앱 그룹 $from 를 g4로") {
+            it.copy(includedGroupIds = it.includedGroupIds - from + "g4")
+        }
+        return add to switch
     }
 
     private fun rule(random: Random, id: String, date: LocalDate): AppRule {
@@ -583,7 +634,7 @@ class RestrictionEvaluatorAgreementTest {
                 }
             }
             Field.INCLUDED -> {
-                val (one, other) = GROUPS.shuffled(random)
+                val one = old.appGroups.map { it.id }.shuffled(random).firstOrNull() ?: GROUPS.first()
                 val swap = random.nextBoolean()
                 val text = if (swap) "포함 앱 그룹을 $one 하나로" else "포함 앱 그룹 $one 뒤집기"
                 scopeChange(field, rule.id, text) {
@@ -597,7 +648,7 @@ class RestrictionEvaluatorAgreementTest {
                 }
             }
             Field.GROUP_APPS -> {
-                var group = old.appGroups.random(random)
+                var group = old.appGroups.randomOrNull(random) ?: return Change(field, "바꿀 앱 그룹 없음") { it }
                 var app = APPS.random(random)
                 // 기여 그룹 사이로 앱을 옮기는 편집은 아무 그룹과 앱을 고르면 드물게만 나온다.
                 val shared = old.appRules.map { rule -> old.appGroups.filter { it.id in rule.contributorGroupIds } }
@@ -649,7 +700,7 @@ class RestrictionEvaluatorAgreementTest {
                 }
             }
             Field.GROUP_DELETE -> {
-                val group = old.appGroups.random(random).id
+                val group = old.appGroups.randomOrNull(random)?.id ?: GROUPS.first()
                 // 화면의 "참조 빼기"와 "규칙도 삭제"
                 val removeReferences = random.nextBoolean()
                 val text = "앱 그룹 $group 삭제 (" + if (removeReferences) "참조 빼기)" else "규칙도 삭제)"
@@ -727,6 +778,7 @@ class RestrictionEvaluatorAgreementTest {
     private fun smaller(world: World): Sequence<World> = sequence {
         fun <T> List<T>.without(index: Int) = filterIndexed { i, _ -> i != index }
         world.changes.indices.forEach { if (world.changes.size > 1) yield(world.copy(changes = world.changes.without(it))) }
+        if (world.later.size > 1) world.later.indices.forEach { yield(world.copy(later = world.later.without(it))) }
         world.history.indices.forEach { yield(world.copy(history = world.history.without(it))) }
         world.uses.indices.forEach { yield(world.copy(uses = world.uses.without(it))) }
         world.grants.indices.forEach { yield(world.copy(grants = world.grants.without(it))) }
@@ -771,7 +823,9 @@ class RestrictionEvaluatorAgreementTest {
         world.uses.forEach { appendLine("사용 ${it.app} ${at(it.from)} ~ ${it.until?.let(::at) ?: "지금"}") }
         world.grants.forEach { appendLine("보호자 추가시간 ${it.rule} ${it.minutes}분 (${at(it.at)})") }
         world.skips.forEach { appendLine("건너뛰기 ${it.rule} ${at(it.from)} ~ ${at(it.until)}") }
-        world.changes.forEach { appendLine("변경 ${it.text}" + (it.mode?.let { mode -> " ($mode)" } ?: "")) }
+        fun line(change: Change) = change.text + (change.mode?.let { mode -> " ($mode)" } ?: "")
+        world.changes.forEach { appendLine("변경 ${line(it)}") }
+        world.later.forEach { appendLine("그다음 저장 ${at(world.laterMin)}: ${line(it)}") }
     }
 
     private companion object {
