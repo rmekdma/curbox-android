@@ -14,4 +14,14 @@ $params = @{
 .\device-tests\run-instrumentation.ps1 @params
 ```
 
-The script runs every instrumentation test with a plain `am instrument` call. The existing `run-all-device-tests.ps1` remains the separate ADB device scenario suite.
+The script runs every instrumentation test with a plain `am instrument` call. It prints the number and names of the skipped tests, because the `OK (n tests)` line counts them as run. After the suite passes, it runs the broken settings screens below. The existing `run-all-device-tests.ps1` remains the separate ADB device scenario suite.
+
+## Broken settings screens
+
+`SettingsUnreadableScreensTest` skips in the full run, because `settings.json` must be broken before the test process starts. This command runs each of its methods in a new process over a broken file. Install the debug app and its instrumentation APK, open the app once, and disable the Debug Curbox accessibility service first.
+
+```powershell
+.\device-tests\run-broken-settings-screens.ps1 -DeviceId '<adb serial>'
+```
+
+The original file is copied to `files/e2e-settings-backup.json` inside the app and is restored byte for byte. If a run is cut off, run the command again. It restores the leftover backup before anything else. Do not clear the app data while that backup exists.
