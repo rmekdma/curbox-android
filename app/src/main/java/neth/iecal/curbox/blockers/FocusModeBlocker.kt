@@ -9,6 +9,9 @@ import android.content.Context.RECEIVER_EXPORTED
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +30,33 @@ import neth.iecal.curbox.utils.AppSuspendHelper
 import neth.iecal.curbox.utils.TimerNotification
 import neth.iecal.curbox.utils.getCurrentKeyboardPackageName
 import neth.iecal.curbox.utils.getDefaultLauncherPackageName
+import neth.iecal.curbox.utils.getHomePackageNames
+
+private const val APP_ON_SCREEN_EVENTS =
+    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+
+/**
+ * True when an event of [packageName] shows an app that [group] blocks, so it must be sent Home.
+ *
+ * It keeps no memory of earlier events. After Home the service drops every event for a second, so a
+ * remembered app would stay "already handled" when the user opens it again in that time.
+ */
+internal fun focusModeSendsHome(
+    group: ManualFocusGroup,
+    homePackages: Set<String>,
+    packageName: String,
+    eventType: Int
+): Boolean {
+    // Other events, such as a notification, can come from an app that is not on screen.
+    if ((eventType and APP_ON_SCREEN_EVENTS) == 0) return false
+    // Home leads here, so sending it Home again would repeat until focus mode ends.
+    if (packageName in homePackages) return false
+    val selected = packageName in group.packages
+    return when (group.blockMode) {
+        FocusBlockMode.BLOCK_SELECTED -> selected
+        FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED -> !selected
+    }
+}
 
 class FocusModeBlocker : BaseBlocker() {
 
@@ -38,10 +68,10 @@ class FocusModeBlocker : BaseBlocker() {
     companion object {
         const val INTENT_ACTION_REFRESH_FOCUS_MODE = "neth.iecal.curbox.refresh.focus_mode"
         const val INTENT_ACTION_UNSUSPEND_ALL = "neth.iecal.curbox.unsuspend_all_apps"
+        private const val HOME_GATE_MS = 1000
     }
 
     @Volatile private var focusModeData: ManualFocusModeData? = null
-    private var lastPackage = ""
     private var lastBlockTime = 0L
     private var lastWebsiteCheckTime = 0L
     private lateinit var service: AppBlockerService
@@ -50,6 +80,7 @@ class FocusModeBlocker : BaseBlocker() {
     private var focusKeywordsPatterns = Pair(emptyList<Regex>(), emptyList<String>())
 
     @Volatile private var essentialPackages: Set<String> = emptySet()
+    @Volatile private var homePackages: Set<String> = emptySet()
 
     @Volatile private var currentlySuspendedPackages = setOf<String>()
 
@@ -110,40 +141,38 @@ class FocusModeBlocker : BaseBlocker() {
 
     fun doFocusModeCheck(event: AccessibilityEvent?) {
         val packageName = event?.packageName?.toString() ?: return
+        checkPackage(packageName, event.eventType)
+    }
+
+    private fun checkPackage(packageName: String, eventType: Int) {
         if (packageName == service.packageName) return
-        if (!service.isDelayOver(1000)) return
+        if (!service.isDelayOver(HOME_GATE_MS)) {
+            if (focusModeData != null) checkAppInFrontAfterGate()
+            return
+        }
 
-        if (focusModeData != null) {
-            if (lastPackage != packageName) {
-                lastPackage = packageName
-                when (focusModeData!!.focusGroupData.blockMode) {
-                    FocusBlockMode.BLOCK_SELECTED -> {
-                        if (focusModeData!!.focusGroupData.packages.contains(packageName)) {
-                            service.pressHome()
-
-                            AppLog.d("focus mode","home pressed $packageName")
-                            return
-                        }
-                    }
-                    FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED -> {
-                        if (!focusModeData!!.focusGroupData.packages.contains(packageName)) {
-                            service.pressHome()
-                            AppLog.d("focus mode","home pressed $packageName")
-
-                            return
-                        }
-                    }
-                }
+        val focus = focusModeData
+        if (focus != null) {
+            // First, because a blocked app in front returns below on every event.
+            if (focus.endTimeInMillis < System.currentTimeMillis()) {
+                turnOffFocusMode()
+                return
             }
 
-            if (focusModeData!!.focusGroupData.keywords.isNotEmpty() &&
+            if (focusModeSendsHome(focus.focusGroupData, homePackages, packageName, eventType)) {
+                service.pressHome()
+                AppLog.d("focus mode", "home pressed $packageName")
+                return
+            }
+
+            if (focus.focusGroupData.keywords.isNotEmpty() &&
                 URL_BAR_ID_LIST.containsKey(packageName)) {
 
                 val now = System.currentTimeMillis()
                 // Throttle website checks to every 400ms within the same app to preserve performance
                 if (now - lastWebsiteCheckTime > 400) {
                     lastWebsiteCheckTime = now
-                    if (keywordBlocker.isFocusWebsiteBlocked(packageName, focusKeywordsPatterns, focusModeData!!.focusGroupData.blockMode)) {
+                    if (keywordBlocker.isFocusWebsiteBlocked(packageName, focusKeywordsPatterns, focus.focusGroupData.blockMode)) {
                         if (now - lastBlockTime > 1500) {
                             service.pressBack()
                             AppLog.d("focus mode","back pressed")
@@ -152,9 +181,24 @@ class FocusModeBlocker : BaseBlocker() {
                     }
                 }
             }
+        }
+    }
 
-            if (focusModeData!!.endTimeInMillis < System.currentTimeMillis()) {
-                turnOffFocusMode()
+    /**
+     * An app opened while the gate drops events may send nothing more once it is on screen, so
+     * waiting for its next event could leave it open until focus mode ends.
+     */
+    private fun checkAppInFrontAfterGate() {
+        mainHandler.removeCallbacks(appInFrontCheck)
+        val gateOpensInMs = service.lastBackPressTimeStamp + HOME_GATE_MS - SystemClock.uptimeMillis()
+        mainHandler.postDelayed(appInFrontCheck, gateOpensInMs.coerceAtLeast(0L) + 100L)
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val appInFrontCheck = Runnable {
+        containFeatureStep {
+            service.rootInActiveWindow?.packageName?.toString()?.let {
+                checkPackage(it, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
             }
         }
     }
@@ -173,6 +217,7 @@ class FocusModeBlocker : BaseBlocker() {
     }
 
     fun removeReceivers() {
+        mainHandler.removeCallbacks(appInFrontCheck)
         service.unregisterReceiver(refreshReceiver)
     }
 
@@ -226,6 +271,7 @@ class FocusModeBlocker : BaseBlocker() {
                 } else {
                     currentFocusingGroup
                 }
+                homePackages = getHomePackageNames(service.packageManager)
                 focusModeData = ManualFocusModeData(effectiveGroup, settings.activeManualFocusGroupId.second)
                 focusKeywordsPatterns = keywordBlocker.compileKeywords(effectiveGroup.keywords)
                 withContext(Dispatchers.Main) {
