@@ -19,7 +19,6 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
-import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
@@ -38,8 +37,6 @@ import neth.iecal.curbox.ui.fragments.installation.onboarding.OnboardingViewMode
 import neth.iecal.curbox.ui.fragments.main.usage.AllAppsUsageFragment
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.PermissionUtils
-import neth.iecal.curbox.utils.ZipUtils
-import neth.iecal.curbox.utils.ZipUtils.unzipSharedPreferencesFromUri
 import neth.iecal.curbox.utils.GuardianSessionRegistry
 
 class OnboardingPermissionsFragment : Fragment() {
@@ -62,16 +59,6 @@ class OnboardingPermissionsFragment : Fragment() {
             }
         }
     }
-
-    private val restorePicker: ActivityResultLauncher<Intent> =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            GuardianSessionRegistry.completeOneShotSystemResult()
-            result.data?.data?.let { uri ->
-                val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-                activity?.contentResolver?.takePersistableUriPermission(uri, takeFlags)
-                unzipSharedPreferencesFromUri(requireContext(), uri)
-            }
-        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
