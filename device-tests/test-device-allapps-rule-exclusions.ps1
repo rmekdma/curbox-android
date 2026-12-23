@@ -140,7 +140,9 @@ try {
             # Through the settings patch, not the screen: the screen may be the thing that is blocked.
             try {
                 Set-DeviceAppRuleSnapshot -AppRuleSnapshot @{ appGroups = @(); appRules = @() } | Out-Null
-                $left = @((Get-DeviceSettings -AsObject).appRuleSnapshot.appRules | Where-Object { $_ }).Count
+                $settings = Get-DeviceSettings -AsObject
+                if (-not $settings -or -not $settings.PSObject.Properties['appRuleSnapshot']) { throw "Could not read back the stored rules." }
+                $left = @($settings.appRuleSnapshot.appRules | Where-Object { $_ }).Count
                 if ($left -ne 0) { throw "$left rule(s) are still stored." }
                 Write-Success "Removed the all apps rule."
             } catch {
