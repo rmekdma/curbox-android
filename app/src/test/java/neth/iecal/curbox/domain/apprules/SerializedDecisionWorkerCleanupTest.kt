@@ -63,6 +63,20 @@ class SerializedDecisionWorkerCleanupTest {
         assertEquals(at(18, 4, 12), rowsOf(TODAY).single { it.packageName == OPEN }.endedAtMs)
     }
 
+    /** 통계만 켜고 앱 규칙이 없으면 저장할 보관함이 없다. 그래도 어제 기록은 쌓이지 않아야 한다. */
+    @Test
+    fun withoutAppRulesYesterdayIsStillDeleted() {
+        settings = Settings(useDayResetHour = 4, useDayResetMinute = 0)
+        val worker = worker()
+        observe(worker, OPEN, at(18, 3, 50))
+        assertEquals("yesterday was recorded", 1, rowsOf(YESTERDAY).size)
+
+        settle(worker, at(18, 4, 10))
+
+        assertEquals(0, rowsOf(YESTERDAY).size)
+        assertEquals(listOf(OPEN), rowsOf(TODAY).map { it.packageName })
+    }
+
     @Test
     fun aRejectedCommitKeepsYesterdayUntilALaterSettlementIsStored() {
         val worker = worker()
