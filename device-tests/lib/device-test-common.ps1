@@ -327,7 +327,14 @@ function Get-DeviceSettings([string]$PackageName = "neth.iecal.curbox.debug", [s
     if ($script:DeviceTestSettingsReader -is [scriptblock]) {
         return (& $script:DeviceTestSettingsReader $PackageName ([bool]$AsObject))
     }
-    $rawSettings = (adb shell "run-as $PackageName cat files/datastore/settings.json" | Out-String).Trim().Trim([char]65279)
+    # settings.json is UTF-8. PowerShell 5.1 would decode adb output with the console code page.
+    $consoleEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        $rawSettings = (adb shell "run-as $PackageName cat files/datastore/settings.json" | Out-String).Trim().Trim([char]65279)
+    } finally {
+        [Console]::OutputEncoding = $consoleEncoding
+    }
     if (-not $rawSettings -or $rawSettings -notmatch "\{") {
         return $null
     }
@@ -444,7 +451,8 @@ function Get-AppRuleSnapshotMismatch($Expected, $Actual) {
         foreach ($item in $wanted) {
             $match = $stored | Where-Object { $_.id -ceq $item.id }
             foreach ($property in $item.PSObject.Properties) {
-                if ($property.Name -eq 'membershipHistory') { continue }
+                # The app drops properties its model does not have.
+                if ($property.Name -eq 'membershipHistory' -or -not $match.PSObject.Properties[$property.Name]) { continue }
                 $want = ConvertTo-CanonicalJsonText $property.Value
                 $got = ConvertTo-CanonicalJsonText $match.($property.Name)
                 if ($want -cne $got) { "$kind $($item.id).$($property.Name): injected $want, stored $got" }

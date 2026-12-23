@@ -1686,6 +1686,11 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
             { Inject-TestAppRules -AppRuleSnapshot $script:wanted -PreserveOverrides -ApplyTimeoutSeconds 0 } | Should Throw "selectedPackages"
         }
 
+        It "ignores an injected property that the app model does not have" {
+            $script:wanted.appRules[0] | Add-Member -NotePropertyName "autoAppRuleSchedule" -NotePropertyValue $false
+            { Inject-TestAppRules -AppRuleSnapshot $script:wanted -PreserveOverrides -ApplyTimeoutSeconds 0 } | Should Not Throw
+        }
+
         It "ignores membership history that the app rewrites on a group edit" {
             $script:stored.appGroups[0].membershipHistory = @()
             { Inject-TestAppRules -AppRuleSnapshot $script:wanted -PreserveOverrides -ApplyTimeoutSeconds 0 } | Should Not Throw
