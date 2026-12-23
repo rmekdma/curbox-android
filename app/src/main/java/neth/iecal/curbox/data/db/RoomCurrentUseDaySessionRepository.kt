@@ -153,6 +153,10 @@ class RoomCurrentUseDaySessionRepository(
         dao.discardOpenForUseDay(useDayId)
     }
 
+    override suspend fun recoverOpenSessionsThrough(useDayId: String) {
+        dao.discardOpenThroughUseDay(useDayId)
+    }
+
     override suspend fun cleanupBeforeUseDay(
         currentUseDayId: String,
         generationStartedAtMs: Long

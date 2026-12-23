@@ -9,10 +9,18 @@ import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.DataStoreManager
 
+/** The use day and use day generation that a settlement was calculated for. */
+data class SettlementUseDay(
+    val id: String,
+    val generationStartedAtMs: Long
+)
+
+/** [useDay] is null when the settlement failed before it could be calculated. */
 data class RolloverCoordinatorResult(
     val settledPools: Map<String, RuleRolloverPool>,
     val transitions: Map<String, List<RolloverSettlementResult>>,
-    val committed: Boolean
+    val committed: Boolean,
+    val useDay: SettlementUseDay?
 )
 
 class AppRuleRolloverCoordinator(
@@ -121,7 +129,8 @@ class AppRuleRolloverCoordinator(
             return RolloverCoordinatorResult(
                 settledPools = existingPools,
                 transitions = allTransitions,
-                committed = committed
+                committed = committed,
+                useDay = SettlementUseDay(currentUseDayId, generationStartedAtMs)
             )
         } catch (e: CancellationException) {
             throw e
@@ -133,7 +142,8 @@ class AppRuleRolloverCoordinator(
             return RolloverCoordinatorResult(
                 settledPools = emptyMap(),
                 transitions = emptyMap(),
-                committed = false
+                committed = false,
+                useDay = null
             )
         }
     }

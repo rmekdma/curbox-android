@@ -353,7 +353,7 @@ class SerializedDecisionWorker internal constructor(
     private val wallClockBoundaries = mutableMapOf<String, Long>()
     private val boundarySourceOrderIdentities = mutableMapOf<String, SourceOrderIdentity>()
     private var currentLifecycleGeneration = lifecycleGeneration
-    private var currentAcceptedRuntime = acceptedRuntime
+    @Volatile private var currentAcceptedRuntime = acceptedRuntime
     private var evidenceModule = ForegroundEvidenceModule()
     private val sessionPersistence = SerializedForegroundSessionPersistence(repository)
     private val restCycles = RestCycleTracker()
@@ -1333,14 +1333,53 @@ class SerializedDecisionWorker internal constructor(
 
     private suspend fun processSettlement(work: Work.Settlement) {
         try {
+            val runtime = currentAcceptedRuntime.runtime
+            val openSessionsMoved =
+                moveOpenSessionsToCurrentUseDay(work.request.wallClockMs, runtime)
             val result = coordinator?.reconcileSettlement(work.request.wallClockMs)
             val succeeded = result?.committed == true
+            if (openSessionsMoved && succeeded) deleteSettledRecords(result?.useDay, runtime)
             publishSettlementComplete(work.request, succeeded, result)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
             reportNonFatal(error)
             publishSettlementComplete(work.request, succeeded = false, result = null)
+        }
+    }
+
+    /**
+     * This worker fails every later decision once a row it still writes is deleted. Open sessions
+     * therefore move to the current use day before anything older is removed.
+     */
+    private suspend fun moveOpenSessionsToCurrentUseDay(
+        nowWallMs: Long,
+        runtime: RuleRuntimeSnapshot
+    ): Boolean = try {
+        sessionPersistence.reconcileOpenSessions(nowWallMs, elapsedRealtimeMs(), runtime)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        reportNonFatal(error)
+        false
+    }
+
+    private suspend fun deleteSettledRecords(
+        useDay: SettlementUseDay?,
+        runtime: RuleRuntimeSnapshot
+    ) {
+        // A different generation means the reset time changed and the open sessions still follow
+        // the old one. The next settlement deletes.
+        if (useDay == null || useDay.generationStartedAtMs != runtime.useDayGenerationStartedAtMs) {
+            return
+        }
+        try {
+            repository.cleanupBeforeUseDay(useDay.id, useDay.generationStartedAtMs)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            // The settlement is already stored, so a failed delete must not report it as failed.
+            reportNonFatal(error)
         }
     }
 
@@ -1509,6 +1548,12 @@ private class SerializedForegroundSessionPersistence(
         }
         return true
     }
+
+    suspend fun reconcileOpenSessions(
+        nowWallMs: Long,
+        nowElapsedMs: Long,
+        runtime: RuleRuntimeSnapshot
+    ): Boolean = reconcile(active.keys.toSet(), nowWallMs, nowElapsedMs, runtime)
 
     fun usageResetRestarts(request: UsageResetRequest): List<UsageResetSessionRestart> =
         active.values
