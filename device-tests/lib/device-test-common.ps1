@@ -56,6 +56,10 @@
     - Get-GuardianCurrentTotalMinutes: Read the current total from the grant form UI dump
     - Test-ToastFromPackage: Find one toast record with the package and message
     - Get-GuardianDenialRuleNames: List the rules on the newest guardian screen log line
+    - New-AllAppsAppRuleConfig: Build a 0 minute all apps rule that stops applying after a few minutes
+    - Get-HomeActivityFromResolveOutput: Read the default Home activity from resolve-activity --brief
+    - Measure-TestSurfaceBlocking: Open a screen and count overlay windows, guardian starts and focus misses
+    - Get-SurfaceBlockingViolations: Say why a measured screen was not left alone
 #>
 
 # Optional script-scoped command seams keep helper tests offline. Production runs
@@ -1897,4 +1901,110 @@ function Set-DeviceUseDayResetTime([int]$Hour, [int]$Minute, [string]$PackageNam
     return $true
 }
 
+<#
+.SYNOPSIS
+    Builds a 0 minute rule for all apps that stops applying on its own.
+.DESCRIPTION
+    DeviceClock is the device's `date +'%H %M %S %w'` output (%w is 0 for Sunday,
+    the same numbers the app uses). The rule covers only that weekday, from the
+    current minute for DurationMinutes. It stays stored and applies again on the
+    same weekday and time next week, so a test still has to remove it.
+#>
+function New-AllAppsAppRuleConfig(
+    [string]$DeviceClock,
+    [int]$DurationMinutes = 10,
+    [string]$RuleId = "test-rule-allapps-01"
+) {
+    # The app reads equal start and end minutes as a full 24 hours.
+    if ($DurationMinutes -lt 1 -or $DurationMinutes -gt 60) {
+        throw "DurationMinutes must be 1 to 60, got $DurationMinutes."
+    }
+    if ($DeviceClock -notmatch '^\s*(\d{1,2}) (\d{1,2}) \d{1,2} ([0-6])\s*$') {
+        throw "Cannot read the device clock: '$DeviceClock'"
+    }
+    $startMinute = ([int]$Matches[1] * 60) + [int]$Matches[2]
+    $weekday = [int]$Matches[3]
+    $endMinute = ($startMinute + $DurationMinutes) % 1440
 
+    $rule = [PSCustomObject]@{
+        id = $RuleId
+        name = "All apps test rule"
+        isActive = $true
+        weekdays = @($weekday)
+        startMinute = $startMinute
+        endMinute = $endMinute
+        appGroupId = ""
+        allowedMinutes = 0
+        guardianExtraTimeAllowed = $true
+        timeRanges = @([PSCustomObject]@{ startMinute = $startMinute; endMinute = $endMinute })
+        scope = [PSCustomObject]@{ includeAllApps = $true; includedGroupIds = @(); excludedGroupIds = @() }
+    }
+    return [PSCustomObject]@{ appGroups = @(); appRules = @($rule) }
+}
+
+# Package and activity of the default Home app, from `cmd package resolve-activity --brief`.
+function Get-HomeActivityFromResolveOutput([string]$Output) {
+    $component = @($Output -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[\w.]+/[\w.$]+$' }) | Select-Object -Last 1
+    if (-not $component) { throw "No Home activity in: '$Output'" }
+    $packageName, $activityName = $component -split '/', 2
+    # Without a default Home app Android answers with its own chooser.
+    if ($packageName -eq 'android') { throw "No default Home app is set: '$component'" }
+    return [pscustomobject]@{ PackageName = $packageName; ActivityName = $activityName }
+}
+
+<#
+.SYNOPSIS
+    Opens a screen, stays on it, and records what an app rule did there.
+.DESCRIPTION
+    Only guardian screen starts after this call began count, so call it after an
+    earlier denial flow finished. FocusPattern is a regex for the screen that must
+    keep the window focus. OverlayCount is the highest overlay count of any sample.
+#>
+function Measure-TestSurfaceBlocking(
+    [string]$PackageName,
+    [string]$ActivityName = "",
+    [string]$FocusPattern,
+    [int]$ObserveSeconds = 8,
+    [int]$SettleMilliseconds = 1000
+) {
+    $sinceMs = Get-TestDeviceEpochTimeMs
+    if (-not $sinceMs) { throw "Could not read the device clock." }
+    $overlayCount = Start-TestAppSamplingBlockOverlay -PackageName $PackageName -ActivityName $ActivityName
+    Start-Sleep -Milliseconds $SettleMilliseconds
+
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $focusSamples = 0
+    $focusMisses = 0
+    $lastMissedFocus = ""
+    do {
+        $overlayCount = [math]::Max($overlayCount, (Get-TestDeviceBlockOverlayCount))
+        $focus = Assert-WindowFocus -ExpectedActivity $FocusPattern -PassThru
+        $focusSamples++
+        if (-not $focus.Success) {
+            $focusMisses++
+            $lastMissedFocus = $focus.RawFocus
+        }
+        Start-Sleep -Milliseconds 300
+    } while ($watch.Elapsed.TotalSeconds -lt $ObserveSeconds)
+
+    $summary = Get-TestDeviceDenialFlowSummary -TargetPackage $PackageName -SinceMs $sinceMs
+    return [pscustomobject]@{
+        SinceMs = $sinceMs
+        OverlayCount = $overlayCount
+        GuardianStartCount = $summary.GuardianStartCount
+        FocusSamples = $focusSamples
+        FocusMisses = $focusMisses
+        LastMissedFocus = $lastMissedFocus
+    }
+}
+
+# One message per sign that the screen was blocked or never shown; empty means it was left alone.
+function Get-SurfaceBlockingViolations($Measurement) {
+    $violations = @()
+    if ($Measurement.GuardianStartCount -ne 0) { $violations += "the guardian screen started $($Measurement.GuardianStartCount) time(s)" }
+    if ($Measurement.OverlayCount -ne 0) { $violations += "$($Measurement.OverlayCount) block overlay window(s) were drawn" }
+    if ($Measurement.FocusMisses -ne 0) {
+        $violations += "the screen did not have focus in $($Measurement.FocusMisses) of $($Measurement.FocusSamples) samples: $($Measurement.LastMissedFocus)"
+    }
+    return @($violations)
+}

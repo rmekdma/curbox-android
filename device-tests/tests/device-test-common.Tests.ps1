@@ -1939,6 +1939,87 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
     }
 }
 
+Describe "All apps rule spares Home and Curbox" {
+    BeforeEach {
+        . "$PSScriptRoot/../lib/device-test-common.ps1"
+
+        $script:surfaceOverlay = ""
+        $script:surfaceLogcat = ""
+        $script:surfaceFocus = "  mCurrentFocus=Window{1a u0 com.example.launcher/com.example.launcher.Home}"
+        $script:DeviceTestShellOutputHandler = {
+            param($Command)
+            if ($Command -like 'date *') { return '1796131104000' }
+            if ($Command -like 'logcat *') { return $script:surfaceLogcat }
+            if ($Command -like '*ty=ACCESSIBILITY_OVERLAY*') { return $script:surfaceOverlay }
+            if ($Command -like '*mCurrentFocus*') { return $script:surfaceFocus }
+            throw "Unexpected device command: $Command"
+        }
+        function Measure-FixtureHome {
+            Measure-TestSurfaceBlocking -PackageName 'com.example.launcher' -ActivityName '.Home' `
+                -FocusPattern 'mCurrentFocus=Window\{[^}]* com\.example\.launcher/' -ObserveSeconds 0 -SettleMilliseconds 0
+        }
+        $script:guardianStart = '  1796131105.000  1000  1100 I ActivityTaskManager: START u0 {cmp=neth.iecal.curbox.debug/neth.iecal.curbox.ui.activity.GuardianApprovalActivity} from uid 10001'
+        $script:overlayLine = '    mAttrs={(0,0)(fillxfill) ty=2032 fmt=TRANSLUCENT}'
+    }
+    AfterEach { $script:DeviceTestShellOutputHandler = $null }
+
+    It "reports nothing when the screen is left alone" {
+        @(Get-SurfaceBlockingViolations (Measure-FixtureHome)).Count | Should Be 0
+    }
+    It "reports the guardian screen, the overlay and the lost focus of a blocked screen" {
+        $script:surfaceOverlay = $script:overlayLine
+        $script:surfaceLogcat = $script:guardianStart
+        $script:surfaceFocus = "  mCurrentFocus=Window{2b u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.activity.GuardianApprovalActivity}"
+        $text = @(Get-SurfaceBlockingViolations (Measure-FixtureHome)) -join '; '
+        $text | Should Match 'guardian screen started 1 time'
+        $text | Should Match '1 block overlay window'
+        $text | Should Match 'did not have focus in 1 of 1'
+    }
+    It "does not count a guardian screen that started before the measurement" {
+        $script:surfaceLogcat = $script:guardianStart -replace '1796131105', '1796131100'
+        @(Get-SurfaceBlockingViolations (Measure-FixtureHome)).Count | Should Be 0
+    }
+    It "fails on an overlay alone" {
+        $script:surfaceOverlay = $script:overlayLine
+        @(Get-SurfaceBlockingViolations (Measure-FixtureHome)) -join '; ' | Should Be '1 block overlay window(s) were drawn'
+    }
+    It "fails when another screen is in front without any block sign" {
+        $script:surfaceFocus = "  mCurrentFocus=Window{3c u0 com.example.other/com.example.other.Main}"
+        @(Get-SurfaceBlockingViolations (Measure-FixtureHome)) -join '; ' | Should Match '^the screen did not have focus'
+    }
+
+    It "limits the all apps rule to today and ends it after the duration" {
+        $rule = (New-AllAppsAppRuleConfig -DeviceClock '14 05 59 3' -DurationMinutes 10).appRules[0]
+        $rule.scope.includeAllApps | Should Be $true
+        $rule.allowedMinutes | Should Be 0
+        @($rule.weekdays) -join ',' | Should Be '3'
+        $rule.timeRanges[0].startMinute | Should Be 845
+        $rule.timeRanges[0].endMinute | Should Be 855
+    }
+    It "wraps the end of the rule past midnight" {
+        $rule = (New-AllAppsAppRuleConfig -DeviceClock '23 55 00 6' -DurationMinutes 10).appRules[0]
+        $rule.timeRanges[0].startMinute | Should Be 1435
+        $rule.timeRanges[0].endMinute | Should Be 5
+    }
+    It "refuses a duration the app would read as a whole day" {
+        { New-AllAppsAppRuleConfig -DeviceClock '10 00 00 1' -DurationMinutes 1440 } | Should Throw
+        { New-AllAppsAppRuleConfig -DeviceClock '10 00 00 1' -DurationMinutes 0 } | Should Throw
+    }
+    It "refuses a clock it cannot read instead of using midnight" {
+        { New-AllAppsAppRuleConfig -DeviceClock '' } | Should Throw
+    }
+
+    It "reads the default Home activity" {
+        $homeApp = Get-HomeActivityFromResolveOutput "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true`ncom.example.launcher/.Home"
+        $homeApp.PackageName | Should Be 'com.example.launcher'
+        $homeApp.ActivityName | Should Be '.Home'
+    }
+    It "refuses the chooser and an empty answer" {
+        { Get-HomeActivityFromResolveOutput "android/com.android.internal.app.ResolverActivity" } | Should Throw
+        { Get-HomeActivityFromResolveOutput "No activity found" } | Should Throw
+    }
+}
+
 } finally {
     $env:PATH = $script:OfflineAdbOriginalPath
     if ($script:OfflineAdbHadScriptFunction) {
