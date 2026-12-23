@@ -93,6 +93,7 @@ class UsageCleanupOrderReproTest {
             28L to today(),
             storedPool()
         )
+        assertYesterdayIsDeleted(records)
     }
 
     /** Control for the test above: the same stored state, settled with nothing running before. */
@@ -174,6 +175,7 @@ class UsageCleanupOrderReproTest {
             28L to today(),
             storedPool()
         )
+        assertYesterdayIsDeleted(run.records)
     }
 
     private class Records(
@@ -436,6 +438,15 @@ class UsageCleanupOrderReproTest {
             check(SystemClock.elapsedRealtime() < deadline) { "no settlement: ${storedPool()}" }
             Thread.sleep(50L)
         }
+    }
+
+    /** The settled day must also go away, or its rows pile up. That happens after the settlement. */
+    private fun assertYesterdayIsDeleted(records: Records) {
+        val deadline = SystemClock.elapsedRealtime() + SETTLEMENT_WAIT_MS
+        while (usedMillis(records, yesterday(), 0L) > 0L &&
+            SystemClock.elapsedRealtime() < deadline
+        ) Thread.sleep(50L)
+        assertEquals("yesterday's usage after the settlement", 0L, usedMillis(records, yesterday(), 0L))
     }
 
     private object NoScreenEffects : AppRuleEffects {
