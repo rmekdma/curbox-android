@@ -85,13 +85,17 @@ class UsageRecordRandomOrderTest {
                 else -> Action.Refresh
             }.let {
                 // 정산은 화면과 상관없이 오므로 다른 step 사이에 섞는다.
-                if (random.nextInt(100) < 8) Action.Settle(rejected = random.nextInt(4) == 0) else it
+                if (random.nextInt(100) >= 8) it
+                else Action.Settle(
+                    rejected = random.nextInt(4) == 0,
+                    homeDuring = random.nextInt(3) == 0
+                )
             }.let {
                 if (reliableOnly && it is Action.Look) it.copy(list = ListQuality.RELIABLE) else it
             }
             if (action is Action.Look && action.list == ListQuality.RELIABLE) {
                 shown = (action.listed - LAUNCHER).toList()
-            } else if (action == Action.ScreenOff) {
+            } else if (action == Action.ScreenOff || (action is Action.Settle && action.homeDuring)) {
                 shown = emptyList()
             }
             Step(gap(random), action)
@@ -124,7 +128,10 @@ class UsageRecordRandomOrderTest {
                     listOf(Kind.SCREEN_OFF)
                 }
                 Action.Refresh -> listOf(Kind.REFRESH)
-                is Action.Settle -> listOf(Kind.SETTLE)
+                is Action.Settle -> {
+                    if (action.homeDuring) shown = emptySet()
+                    listOf(Kind.SETTLE)
+                }
             }
         }
     }
@@ -149,8 +156,11 @@ class UsageRecordRandomOrderTest {
         /** 설정 publication이 싣고 오는, window를 읽지 않은 갱신. */
         object Refresh : Action
 
-        /** 하루 정산. [rejected]면 저장소가 정산 결과를 받지 않는다. */
-        data class Settle(val rejected: Boolean) : Action
+        /**
+         * 하루 정산. [rejected]면 저장소가 정산 결과를 받지 않고, [homeDuring]이면 정산이 저장소를
+         * 읽는 동안 Home 관찰이 들어온다.
+         */
+        data class Settle(val rejected: Boolean, val homeDuring: Boolean) : Action
     }
 
     /** window 목록을 믿을 수 있는지. 낡았거나 일부를 모르면 빠진 app이 나갔다고 할 수 없다. */
@@ -166,7 +176,8 @@ class UsageRecordRandomOrderTest {
                 }
                 Action.ScreenOff -> "화면 끔"
                 Action.Refresh -> "window를 읽지 않은 설정 갱신"
-                is Action.Settle -> if (action.rejected) "정산 (저장 거부)" else "정산"
+                is Action.Settle -> "정산" + (if (action.rejected) " (저장 거부)" else "") +
+                    (if (action.homeDuring) ", 도는 동안 1초 뒤 Home" else "")
             }
             return "${afterMs / 1000}초 뒤 $what"
         }
@@ -176,7 +187,7 @@ class UsageRecordRandomOrderTest {
         FRONT, SPLIT, SAME_APP, SPLIT_SIDE_CLOSED, SCREEN_OFF, HOME, HOME_LISTING_APP,
         STALE_LIST, PARTIAL_LIST, REFRESH, SETTLE,
         // 아래는 step이 아니라 실행 중에 실제로 일어난 일이다.
-        REJECTED_SAVE, DELETED_ROW
+        REJECTED_SAVE, HOME_DURING_SETTLE, DELETED_ROW
     }
 
     private data class Broken(val promise: Int, val detail: String, val stepsRun: Int)
@@ -222,6 +233,8 @@ class UsageRecordRandomOrderTest {
         private val oracle = Oracle()
         private var rejectSave = false
         private var rejectedSaves = 0
+        private var homeDuringSettle = false
+        private var homesDuringSettle = 0
         private val repository = RoomLikeRepository(
             now = { nowMs },
             settledThrough = { settings.appRuleRolloverState.pools[RULE]?.lastSettledUseDayId }
@@ -238,10 +251,19 @@ class UsageRecordRandomOrderTest {
             useDayResetHour = 4,
             useDayResetMinute = 0
         )
-        private val coordinator = AppRuleRolloverCoordinator(
+        private val coordinator: AppRuleRolloverCoordinator = AppRuleRolloverCoordinator(
             sessionRepository = repository,
             onNonFatalError = { errors += it.message.orEmpty() },
-            readSettings = { settings },
+            readSettings = {
+                if (homeDuringSettle) {
+                    homeDuringSettle = false
+                    // 정산이 아직 도는 중이라 Home은 queue에서 기다린다.
+                    if (worker.drainSnapshot().inFlightWork > 0) homesDuringSettle += 1
+                    nowMs += 1_000L
+                    observe(HOME)
+                }
+                settings
+            },
             writeRolloverState = { state, _ ->
                 if (rejectSave) {
                     rejectSave = false
@@ -253,9 +275,10 @@ class UsageRecordRandomOrderTest {
                 }
             }
         )
-        private var worker = newWorker(first = true)
+        private var worker: SerializedDecisionWorker = newWorker(first = true)
 
         fun happened(): List<Kind> = List(rejectedSaves) { Kind.REJECTED_SAVE } +
+            List(homesDuringSettle) { Kind.HOME_DURING_SETTLE } +
             List(repository.deletedRows) { Kind.DELETED_ROW }
 
         fun execute(steps: List<Step>): Broken? {
@@ -277,14 +300,12 @@ class UsageRecordRandomOrderTest {
         }
 
         private fun apply(action: Action) {
-            oracle.observe(action, nowMs)
             when (action) {
-                is Action.Look -> {
-                    // AppRuleBlocker.doAppRuleCheck는 event를 보낸 app을 기억한다.
-                    if (action.root != LAUNCHER) hostPackage = action.root
-                    submit(lookFacts(action))
+                is Action.Look -> observe(action)
+                Action.ScreenOff -> {
+                    oracle.observe(action, nowMs)
+                    submit(screenOffFacts())
                 }
-                Action.ScreenOff -> submit(screenOffFacts())
                 Action.Refresh -> submit(
                     ForegroundFacts(
                         capturedAtWallMs = nowMs,
@@ -296,6 +317,7 @@ class UsageRecordRandomOrderTest {
                 )
                 is Action.Settle -> {
                     rejectSave = action.rejected
+                    homeDuringSettle = action.homeDuring
                     val result = worker.submitSettlement(SettlementRequest(nowMs))
                     check(result == SubmissionResult.ACCEPTED) { "settlement: $result" }
                     awaitIdle()
@@ -304,6 +326,13 @@ class UsageRecordRandomOrderTest {
                 }
             }
             awaitIdle()
+        }
+
+        private fun observe(look: Action.Look) {
+            oracle.observe(look, nowMs)
+            // AppRuleBlocker.doAppRuleCheck는 event를 보낸 app을 기억한다.
+            if (look.root != LAUNCHER) hostPackage = look.root
+            submit(lookFacts(look))
         }
 
         private fun lookFacts(look: Action.Look) = ForegroundFacts(
