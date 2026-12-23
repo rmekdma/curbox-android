@@ -989,6 +989,51 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
         }
     }
 
+    Context "Screen off time and the daily limit" {
+        # 1 minute allowance. Launch at 1000s, screen off from 1021s to 1066s (45s).
+        $launch = 1796000000000
+
+        It "passes a block that waited for the screen off time" {
+            $check = Get-LimitBlockTimeCheck -LaunchMs $launch -ScreenOffMs ($launch + 21000) -ScreenOnMs ($launch + 66000) -BlockedMs ($launch + 108000) -AllowedMinutes 1 -RequiredOffSeconds 45
+            $check.Success | Should Be $true
+        }
+
+        It "fails a block right after wake, as when screen off time is counted" {
+            $check = Get-LimitBlockTimeCheck -LaunchMs $launch -ScreenOffMs ($launch + 21000) -ScreenOnMs ($launch + 66000) -BlockedMs ($launch + 67500) -AllowedMinutes 1 -RequiredOffSeconds 45
+            $check.Success | Should Be $false
+            $check.Reason | Should Match 'lower bound'
+        }
+
+        It "fails a block that leaves out only part of the screen off time" {
+            $check = Get-LimitBlockTimeCheck -LaunchMs $launch -ScreenOffMs ($launch + 21000) -ScreenOnMs ($launch + 66000) -BlockedMs ($launch + 88000) -AllowedMinutes 1 -RequiredOffSeconds 45
+            $check.Success | Should Be $false
+        }
+
+        It "fails when the screen off start was not read" {
+            $check = Get-LimitBlockTimeCheck -LaunchMs $launch -ScreenOffMs $null -ScreenOnMs ($launch + 66000) -BlockedMs ($launch + 108000) -AllowedMinutes 1 -RequiredOffSeconds 45
+            $check.Success | Should Be $false
+        }
+
+        It "fails when the screen was off for much less than asked" {
+            $check = Get-LimitBlockTimeCheck -LaunchMs $launch -ScreenOffMs ($launch + 21000) -ScreenOnMs ($launch + 24000) -BlockedMs ($launch + 67000) -AllowedMinutes 1 -RequiredOffSeconds 45
+            $check.Success | Should Be $false
+            $check.Reason | Should Match 'off for 3s'
+        }
+
+        It "reads the wakefulness line and not its neighbors" {
+            $script:DeviceTestShellOutputHandler = { param($Command) "  mWakefulnessChanging=false`n  mWakefulness=Dozing" }
+            (Get-DeviceWakefulness) | Should Be "Dozing"
+        }
+
+        It "treats only a known state other than Awake as screen off" {
+            (Test-DeviceScreenOff "Dozing") | Should Be $true
+            (Test-DeviceScreenOff "Asleep") | Should Be $true
+            (Test-DeviceScreenOff "Awake") | Should Be $false
+            $script:DeviceTestShellOutputHandler = { param($Command) "" }
+            (Test-DeviceScreenOff (Get-DeviceWakefulness)) | Should Be $false
+        }
+    }
+
     Context "Test-AppRuleSkip" {
         It "returns true when skips contains matching ruleId and valid skipUntilMs" {
             $overrideState = [PSCustomObject]@{
