@@ -101,7 +101,7 @@ inline fun containFeatureStep(
 private const val SETTINGS_RETRY_BASE_DELAY_MS = 1_000L
 private const val SETTINGS_RETRY_CEILING_DELAY_MS = 30_000L
 
-/** [collectSettingsWithRetry] over a settings flow, with no prepare step. */
+/** [collectSettingsWithRetry] over a settings flow. */
 private class FeatureSettingsInput(private val flow: Flow<Settings>) : AppRuleSettingsInput {
     override suspend fun readCurrent(): Settings = flow.first()
     override val updates: Flow<Settings> get() = flow
