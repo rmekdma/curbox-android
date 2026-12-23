@@ -98,7 +98,7 @@ class UsageRecordRandomOrderTest {
             }.let {
                 when (if (trouble) random.nextInt(100) else 100) {
                     in 0..2 -> Action.Replace
-                    in 3..9 -> Action.FailNextWrite
+                    in 3..9 -> Action.FailWrite(after = random.nextInt(3))
                     else -> it
                 }
             }
@@ -145,7 +145,7 @@ class UsageRecordRandomOrderTest {
                 }
                 Action.Refresh -> listOf(Kind.REFRESH)
                 Action.Replace -> listOf(Kind.REPLACE)
-                Action.FailNextWrite -> emptyList()
+                is Action.FailWrite -> emptyList()
                 is Action.Settle -> {
                     if (action.homeDuring) shown = emptySet()
                     listOf(Kind.SETTLE)
@@ -177,8 +177,8 @@ class UsageRecordRandomOrderTest {
         /** 서비스가 멈춘 worker를 버리고 새 worker를 만든다. */
         object Replace : Action
 
-        /** 다음 저장 한 번이 실패한다. */
-        object FailNextWrite : Action
+        /** 저장이 [after]번 된 뒤 한 번 실패한다. */
+        data class FailWrite(val after: Int) : Action
 
         /**
          * 하루 정산. [rejected]면 저장소가 정산 결과를 받지 않고, [homeDuring]이면 정산이 저장소를
@@ -201,7 +201,7 @@ class UsageRecordRandomOrderTest {
                 Action.ScreenOff -> "화면 끔"
                 Action.Refresh -> "window를 읽지 않은 설정 갱신"
                 Action.Replace -> "worker 교체"
-                Action.FailNextWrite -> "다음 저장 한 번이 실패하게 함"
+                is Action.FailWrite -> "저장이 ${action.after}번 된 뒤 한 번 실패하게 함"
                 is Action.Settle -> "정산" + (if (action.rejected) " (저장 거부)" else "") +
                     (if (action.homeDuring) ", 도는 동안 1초 뒤 Home" else "")
             }
@@ -237,7 +237,7 @@ class UsageRecordRandomOrderTest {
                     else listed + APPS.filter { shown(it) != null }
                 }
                 Action.ScreenOff -> emptySet()
-                Action.Refresh, Action.Replace, Action.FailNextWrite, is Action.Settle -> return
+                Action.Refresh, Action.Replace, is Action.FailWrite, is Action.Settle -> return
             }
             APPS.forEach { app ->
                 val open = shown(app)
@@ -323,7 +323,7 @@ class UsageRecordRandomOrderTest {
                 }
                 nowMs += QUIET_MS
                 brokenPromise(steps.size)?.let { return it }
-                repository.failNextWrite = false
+                repository.failWriteAfter = null
                 // 화면을 꺼서 보인 구간을 모두 닫은 뒤에 길이를 견준다.
                 apply(Action.ScreenOff)
                 return brokenPromise(steps.size)
@@ -373,7 +373,7 @@ class UsageRecordRandomOrderTest {
                     // 저장할 것이 없던 정산의 거부는 다음 정산으로 넘기지 않는다.
                     rejectSave = false
                 }
-                Action.FailNextWrite -> repository.failNextWrite = true
+                is Action.FailWrite -> repository.failWriteAfter = action.after
             }
         }
 
@@ -525,13 +525,14 @@ class UsageRecordRandomOrderTest {
         private val deleted = LinkedHashMap<Long, ForegroundSession>()
         private var nextId = 1L
 
-        var failNextWrite = false
+        var failWriteAfter: Int? = null
         var failedWrites = 0
             private set
 
         private fun failIfAsked() {
-            if (!failNextWrite) return
-            failNextWrite = false
+            val left = failWriteAfter ?: return
+            failWriteAfter = if (left > 0) left - 1 else null
+            if (left > 0) return
             failedWrites += 1
             error("write failed")
         }
@@ -672,7 +673,7 @@ class UsageRecordRandomOrderTest {
             return steps.none { (_, action) ->
                 val shown = APPS.filter { oracle.shown(it) != null }.toSet()
                 oracle.observe(if (action is Action.Settle && action.homeDuring) HOME else action, 0L)
-                action == Action.Replace || action == Action.FailNextWrite ||
+                action == Action.Replace || action is Action.FailWrite ||
                     action is Action.Look && action.list == ListQuality.UNKNOWN_SLOT &&
                     (action.listed - LAUNCHER).let { it.isNotEmpty() && !it.containsAll(shown) }
             }
