@@ -2631,6 +2631,24 @@ class SerializedDecisionWorkerTest {
     }
 
     @Test
+    fun refreshThatReadNoWindowsKeepsBothSidesOfASplitScreen() = withHomeWorker { repository, outcomes, worker ->
+        val both = setOf(TARGET_PACKAGE, OTHER_PACKAGE)
+        submitAndAwaitIdle(worker, outcomes, launcherRequest(1L, OTHER_PACKAGE, both, 1_000L))
+        // The observation a settings publication carries: the screen was not read at all.
+        val refresh = launcherRequest(2L, OTHER_PACKAGE, both, 11_000L).copy(
+            reason = ObservationKind.REFRESH,
+            observation = ForegroundFacts(
+                capturedAtWallMs = 11_000L,
+                capturedAtElapsedMs = 11_000L,
+                signal = SignalFact(kind = ObservationKind.REFRESH)
+            )
+        )
+        submitAndAwaitIdle(worker, outcomes, refresh)
+
+        assertEquals(null, repository.targetSession().endedAtMs)
+    }
+
+    @Test
     fun settlementWhileAtHomeDoesNotExtendTheAppThatLeft() = withHomeWorker { repository, outcomes, worker ->
         submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
         submitAndAwaitIdle(worker, outcomes, homeRequest(2L, 11_000L))
