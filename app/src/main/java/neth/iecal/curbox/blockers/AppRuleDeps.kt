@@ -207,7 +207,10 @@ object DefaultAppRuleDepsFactory : AppRuleDepsFactory {
                 wallClockMs = context.rolloverWallClockMs,
                 onNonFatalError = context.onNonFatalError
             ),
-            packageScopeReader = AppRulePackageScopeReader.fromContext(service),
+            packageScopeReader = AppRulePackageScopeReader.fromContext(
+                service,
+                failOnLauncherQueryError = true
+            ),
             foregroundObservationSource = AndroidForegroundObservationSource(
                 service = service,
                 wallClockMs = context.wallClockMs,

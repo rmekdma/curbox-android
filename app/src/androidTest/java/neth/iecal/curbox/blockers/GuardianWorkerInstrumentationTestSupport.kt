@@ -482,6 +482,13 @@ internal class RecordingService : BaseBlockingService() {
         onMain { receiver.onReceive(baseContext, Intent(Intent.ACTION_PACKAGE_ADDED)) }
     }
 
+    fun deliverUserPresent() {
+        val receiver = checkNotNull(
+            registeredReceivers.firstOrNull { (_, filter) -> filter.hasAction(Intent.ACTION_USER_PRESENT) }
+        ) { "no receiver for ACTION_USER_PRESENT was registered" }.first
+        onMain { receiver.onReceive(baseContext, Intent(Intent.ACTION_USER_PRESENT)) }
+    }
+
     override fun startActivity(intent: Intent) {
         startedActivities += intent
         startActivityObserver?.invoke(intent)
