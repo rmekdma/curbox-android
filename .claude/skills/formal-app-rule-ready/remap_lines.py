@@ -17,7 +17,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TARGET_FILES = ["SettingsOwner.tla", "GuardianDismissal.tla", "SKILL.md"]
 # SKILL.md sections whose line numbers belong to the commit they name, not to the sync commit.
-PINNED_HEADINGS = ("## 실행", "## sync commit", "## 폐기한", "## `results", "## 위치", "### GuardianDismissal sync")
+PINNED_HEADINGS = ("## 실행", "## sync commit", "## 폐기한", "## `results", "## 위치", "### GuardianDismissal sync",
+                   "## GuardianConfirmation", "### GuardianConfirmation")
 SOURCES = {"ARB": "AppRuleBlocker.kt", "SDW": "SerializedDecisionWorker.kt"}
 # A prefix switches the file a following bare number refers to. Only SOURCES are remapped.
 TOKEN = re.compile(
