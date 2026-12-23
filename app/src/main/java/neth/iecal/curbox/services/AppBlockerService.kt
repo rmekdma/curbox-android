@@ -34,7 +34,7 @@ import neth.iecal.curbox.trackers.WebsiteUsageTracker
 import neth.iecal.curbox.ui.overlay.ReelsOverlayManager
 
 @Suppress("DEPRECATION")
-class AppBlockerService : BaseBlockingService() {
+open class AppBlockerService : BaseBlockingService() {
 
     private val focusModeBlocker = FocusModeBlocker()
     private val autoDnd = AutoDnd()
@@ -77,7 +77,7 @@ class AppBlockerService : BaseBlockingService() {
 
     private lateinit var crashLogger: CrashLogger
 
-    fun syncDndState() {
+    open fun syncDndState() {
         val autoDndActive = autoDnd.isDndRequested()
         val manualFocusDndActive = focusModeBlocker.isDndRequested()
         neth.iecal.curbox.utils.DndHelper.applyDndState(this, autoDndActive || manualFocusDndActive)

@@ -180,10 +180,11 @@ class WebsiteUsageTracker {
         }
     }
 
-    private data class SiteInfo(val domain: String, val urlIdentifier: String)
+    internal data class SiteInfo(val domain: String, val urlIdentifier: String)
     private data class HourSlice(val date: String, val hour: Int, val durationMs: Long)
 
-    private fun observeWebsite(packageName: String, siteInfo: SiteInfo) {
+    /** A browser of [packageName] shows [siteInfo]. Main thread only. */
+    internal fun observeWebsite(packageName: String, siteInfo: SiteInfo) {
         if (siteInfo.urlIdentifier == currentUrlIdentifier && packageName == currentPackage) return
 
         AppLog.d("saving session", siteInfo.urlIdentifier)
