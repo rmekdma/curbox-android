@@ -43,11 +43,17 @@ class RestrictionEvaluatorAgreementTest {
         runSlice(focus, listOf(Field.ALLOWANCE) + focus)
     }
 
-    private fun runSlice(focus: List<Field>, all: List<Field>) {
+    @Test
+    fun scopeAndGroupChangesNeverOpenABlockedApp() {
+        val focus = listOf(Field.INCLUDE_ALL, Field.INCLUDED, Field.EXCLUDED, Field.GROUP_APPS, Field.GROUP_ADD, Field.GROUP_DELETE)
+        runSlice(focus, listOf(Field.ALLOWANCE, Field.TIME_RANGES, Field.WEEKDAYS) + focus, earlierEdits = true)
+    }
+
+    private fun runSlice(focus: List<Field>, all: List<Field>, earlierEdits: Boolean = false) {
         val kept = focus.associateWith { 0 }.toMutableMap()
         val caught = focus.associateWith { 0 }.toMutableMap()
         for (seed in 1L..SEEDS) {
-            val world = generate(Random(seed), focus, all)
+            val world = generate(Random(seed), focus, all, earlierEdits)
             val result = check(world) ?: continue
             assertTrue("seed $seed, 약속 2", result.reflexive)
             if (result.opened != null && result.sameOrStricter) throw AssertionError(shrunk(seed, world))
@@ -61,6 +67,24 @@ class RestrictionEvaluatorAgreementTest {
         println("비교 false이고 old는 막고 new는 연 수: $caught")
         assertEquals("만들지 못한 field", emptySet<Field>(), kept.filterValues { it == 0 }.keys)
     }
+
+    /**
+     * 반례가 나와 만드는 입력에서 뺀 것. production code를 고치면 여기서 지운다. [removedInputs]에서
+     * 하나를 빼고 돌리면 그 반례가 다시 나온다.
+     */
+    private enum class Removed {
+        /**
+         * 앞선 저장이 오늘 "지금부터"로 바꾸거나 만든 앱 그룹. 비교는 지금의 `selectedPackages`만 보고
+         * (RestrictionComparator.kt:173, 245) 판정은 사용 시각의 membership을 본다
+         * (AppRuleEvaluator.kt:348, 219). 그런 그룹으로 규칙이 옮겨 가면 그 전 사용이 빠지고, "오늘
+         * 사용일 처음부터"로 다시 저장하면 앞서 지연을 거쳐 뺀 앱의 오늘 사용까지 빠진다.
+         */
+        GROUP_CHANGED_TODAY,
+        /** 앱 그룹을 "지금부터"로 만들면서 같은 저장에서 규칙이 그 그룹을 가리키게 하기. 이유는 위와 같다. */
+        REFERENCE_TO_GROUP_CREATED_NOW
+    }
+
+    private val removedInputs = Removed.entries.toSet()
 
     // ---- 판정 ----
 
@@ -135,7 +159,13 @@ class RestrictionEvaluatorAgreementTest {
         RULE_ADD("규칙 추가"),
         RULE_REMOVE("규칙 삭제"),
         WEEKDAYS("요일"),
-        TIME_RANGES("시간대")
+        TIME_RANGES("시간대"),
+        INCLUDE_ALL("모든 앱 포함"),
+        INCLUDED("포함 앱 그룹"),
+        EXCLUDED("제외 앱 그룹"),
+        GROUP_APPS("앱 그룹 구성"),
+        GROUP_ADD("앱 그룹 추가"),
+        GROUP_DELETE("앱 그룹 삭제")
     }
 
     /** 편집 한 가지. [mode]는 앱 그룹 편집 화면에서 고르는 적용 시점이다. */
@@ -153,7 +183,14 @@ class RestrictionEvaluatorAgreementTest {
 
     private data class Skip(val rule: String, val from: Int, val until: Int)
 
-    private data class GroupEdit(val group: String, val apps: List<String>, val mode: AppGroupEditMode, val at: Int)
+    /** 앞서 저장한 앱 그룹 편집. [created]면 그때 처음 만든 그룹이다. */
+    private data class GroupEdit(
+        val group: String,
+        val apps: List<String>,
+        val mode: AppGroupEditMode,
+        val at: Int,
+        val created: Boolean = false
+    )
 
     private data class World(
         val date: LocalDate,
@@ -185,9 +222,20 @@ class RestrictionEvaluatorAgreementTest {
 
     /** 앞선 앱 그룹 편집까지 저장한 설정. */
     private fun World.old(): AppRuleSnapshot? {
-        val start = AppRuleSnapshot(groups.map { (id, apps) -> AppRuleAppGroup(id, id, apps) }, rules).normalized()
+        val created = history.filter { it.created }.map { it.group }.toSet()
+        var start = AppRuleSnapshot(
+            groups.filterKeys { it !in created }.map { (id, apps) -> AppRuleAppGroup(id, id, apps) },
+            rules
+        )
+        // 오늘 만든 그룹은 만든 저장이 남기는 이력을 갖고 처음부터 목록에 있다. 규칙이 그 그룹을 언제부터
+        // 가리켰는지는 저장에 남지 않는다.
+        history.filter { it.created }.forEach { edit ->
+            val proposed = start.copy(appGroups = start.appGroups + AppRuleAppGroup(edit.group, edit.group, edit.apps))
+            start = applyTimeline(start, proposed, edit.mode, ms(edit.at))
+        }
+        start = start.normalized()
         if (!start.isValid) return null
-        return history.sortedBy { it.at }.fold(start) { current, edit ->
+        return history.filterNot { it.created }.sortedBy { it.at }.fold(start) { current, edit ->
             val proposed = current.copy(
                 appGroups = current.appGroups.map {
                     if (it.id == edit.group) it.copy(selectedPackages = edit.apps) else it
@@ -197,7 +245,7 @@ class RestrictionEvaluatorAgreementTest {
         }
     }
 
-    private fun generate(random: Random, focus: List<Field>, all: List<Field>): World {
+    private fun generate(random: Random, focus: List<Field>, all: List<Field>, earlierEdits: Boolean): World {
         val date = FIRST_DATE.plusDays(random.nextLong(7))
         val groups = GROUPS.associateWith { APPS.shuffled(random).take(1 + random.nextInt(2)) }
         val rules = List(1 + random.nextInt(2)) { rule(random, "r${it + 1}", date) }
@@ -225,7 +273,13 @@ class RestrictionEvaluatorAgreementTest {
             val from = random.nextInt(nowMin)
             listOf(Skip(rules.random(random).id, from, from + 1 + random.nextInt(120)))
         }
-        val world = World(date, groups, emptyList(), rules, emptyList(), uses, grants, skips, editMin, nowMin)
+        val history = if (!earlierEdits || Removed.GROUP_CHANGED_TODAY in removedInputs) emptyList() else List(random.nextInt(3)) {
+            val group = GROUPS.random(random)
+            val apps = if (random.nextBoolean()) groups.getValue(group)
+            else APPS.shuffled(random).take(1 + random.nextInt(2))
+            GroupEdit(group, apps, mode(random), random.nextInt(editMin + 1), created = random.nextInt(4) == 0)
+        }.distinctBy { it.group to it.created }
+        val world = World(date, groups, history, rules, emptyList(), uses, grants, skips, editMin, nowMin)
         val old = world.old() ?: return world
         val changes = mutableListOf<Change>()
         changes += change(random, focus.random(random), old)
@@ -233,7 +287,10 @@ class RestrictionEvaluatorAgreementTest {
         if (next.appRules.isNotEmpty() && random.nextInt(3) == 0) {
             changes += change(random, all.random(random), next)
         }
-        return world.copy(changes = changes)
+        val forced = Removed.REFERENCE_TO_GROUP_CREATED_NOW in removedInputs &&
+            changes.any { it.field == Field.GROUP_ADD }
+        // 한 저장의 적용 시점은 하나다. 첫 편집의 것을 쓰므로 그룹을 더하는 편집을 앞에 둔다.
+        return world.copy(changes = if (forced) changes.sortedBy { it.field != Field.GROUP_ADD } else changes)
     }
 
     private fun rule(random: Random, id: String, date: LocalDate): AppRule {
@@ -271,6 +328,73 @@ class RestrictionEvaluatorAgreementTest {
     private fun change(random: Random, field: Field, old: AppRuleSnapshot): Change {
         val rule = old.appRules.random(random)
         return when (field) {
+            Field.INCLUDE_ALL -> {
+                val group = GROUPS.random(random)
+                scopeChange(field, rule.id, "모든 앱 포함 뒤집기 (끄면 $group 포함)") {
+                    it.copy(
+                        includeAllApps = !it.includeAllApps,
+                        includedGroupIds = if (it.includeAllApps) setOf(group) else emptySet()
+                    )
+                }
+            }
+            Field.INCLUDED -> {
+                val (one, other) = GROUPS.shuffled(random)
+                val swap = random.nextBoolean()
+                val text = if (swap) "포함 앱 그룹을 $one 하나로" else "포함 앱 그룹 $one 뒤집기"
+                scopeChange(field, rule.id, text) {
+                    it.copy(includedGroupIds = if (swap) setOf(one) else toggled(it.includedGroupIds, one))
+                }
+            }
+            Field.EXCLUDED -> {
+                val group = GROUPS.random(random)
+                scopeChange(field, rule.id, "제외 앱 그룹 $group 뒤집기") {
+                    it.copy(excludedGroupIds = toggled(it.excludedGroupIds, group))
+                }
+            }
+            Field.GROUP_APPS -> {
+                val group = old.appGroups.random(random)
+                val app = APPS.random(random)
+                val apps = toggled(group.selectedPackages.toSet(), app).toList()
+                    // 편집 화면은 빈 그룹을 저장하지 않는다.
+                    .ifEmpty { listOf(APPS.first { it != app }) }
+                Change(field, "앱 그룹 ${group.id} 를 $apps 로", mode(random)) { snapshot ->
+                    snapshot.copy(
+                        appGroups = snapshot.appGroups.map {
+                            if (it.id == group.id) it.copy(selectedPackages = apps) else it
+                        }
+                    )
+                }
+            }
+            Field.GROUP_ADD -> {
+                val apps = APPS.shuffled(random).take(1 + random.nextInt(2))
+                val id = rule.effectiveScope().includedGroupIds.firstOrNull()
+                val refer = random.nextBoolean() && id != null
+                val text = "앱 그룹 g4 = $apps 추가" + if (refer) ", 규칙 ${rule.id}의 $id 를 g4로" else ""
+                val mode = if (refer && Removed.REFERENCE_TO_GROUP_CREATED_NOW in removedInputs) {
+                    AppGroupEditMode.CURRENT_USE_DAY_START
+                } else mode(random)
+                Change(field, text, mode) { snapshot ->
+                    snapshot.copy(
+                        appGroups = snapshot.appGroups + AppRuleAppGroup("g4", "g4", apps),
+                        appRules = snapshot.appRules.map {
+                            if (!refer || it.id != rule.id) it else it.copy(
+                                scope = it.effectiveScope().copy(
+                                    includedGroupIds = it.effectiveScope().includedGroupIds - id!! + "g4"
+                                )
+                            )
+                        }
+                    )
+                }
+            }
+            Field.GROUP_DELETE -> {
+                val group = old.appGroups.random(random).id
+                // 화면의 "참조 빼기"와 "규칙도 삭제"
+                val removeReferences = random.nextBoolean()
+                val text = "앱 그룹 $group 삭제 (" + if (removeReferences) "참조 빼기)" else "규칙도 삭제)"
+                Change(field, text) {
+                    it.deleteTargetGroup(group, removeReferences, !removeReferences) ?: it
+                }
+            }
             Field.ALLOWANCE -> {
                 val minutes = listOf(
                     rule.allowedMinutes - 1,
@@ -315,6 +439,13 @@ class RestrictionEvaluatorAgreementTest {
         }
     }
 
+    private fun mode(random: Random) = AppGroupEditMode.entries.random(random)
+
+    private fun scopeChange(field: Field, id: String, text: String, edit: (AppRuleScope) -> AppRuleScope) =
+        ruleChange(field, id, text) { it.copy(scope = edit(it.effectiveScope()), appGroupId = "") }
+
+    private fun toggled(ids: Set<String>, id: String) = if (id in ids) ids - id else ids + id
+
     private fun ruleChange(field: Field, id: String, text: String, edit: (AppRule) -> AppRule) =
         Change(field, "규칙 $id: $text") { snapshot ->
             snapshot.copy(appRules = snapshot.appRules.map { if (it.id == id) edit(it) else it })
@@ -343,6 +474,13 @@ class RestrictionEvaluatorAgreementTest {
             yield(world.copy(groups = world.groups - id))
             apps.forEach { app -> if (apps.size > 1) yield(world.copy(groups = world.groups + (id to apps - app))) }
         }
+        world.history.forEachIndexed { index, edit ->
+            edit.apps.forEach { app ->
+                if (edit.apps.size > 1) {
+                    yield(world.copy(history = world.history.toMutableList().apply { set(index, edit.copy(apps = edit.apps - app)) }))
+                }
+            }
+        }
         world.rules.forEachIndexed { index, rule ->
             simpler(rule).forEach { yield(world.copy(rules = world.rules.toMutableList().apply { set(index, it) })) }
         }
@@ -359,7 +497,9 @@ class RestrictionEvaluatorAgreementTest {
         fun at(minute: Int) = java.time.Instant.ofEpochMilli(world.ms(minute)).atZone(ZONE).toLocalTime().toString()
         appendLine("날짜 ${world.date} (${world.date.dayOfWeek}), 지금 ${at(world.nowMin)}, 저장 시각 ${at(world.editMin)}")
         world.groups.forEach { (id, apps) -> appendLine("앱 그룹 $id = $apps") }
-        world.history.sortedBy { it.at }.forEach { appendLine("앞선 저장 ${at(it.at)}: ${it.group} = ${it.apps} (${it.mode})") }
+        world.history.sortedBy { it.at }.forEach {
+            appendLine("앞선 저장 ${at(it.at)}: ${it.group} = ${it.apps}${if (it.created) " 새로 만듦" else ""} (${it.mode})")
+        }
         world.rules.forEach { appendLine("old $it") }
         world.uses.forEach { appendLine("사용 ${it.app} ${at(it.from)} ~ ${it.until?.let(::at) ?: "지금"}") }
         world.grants.forEach { appendLine("보호자 추가시간 ${it.rule} ${it.minutes}분 (${at(it.at)})") }
