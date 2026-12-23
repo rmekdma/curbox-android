@@ -1,5 +1,6 @@
 package neth.iecal.curbox.domain.apprules
 
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
@@ -105,8 +106,15 @@ class UsageRecordRandomOrderTest {
     /** step 목록에 담긴 종류. 앞 step에서 보이던 app을 알아야 하는 것은 목록을 따라가며 센다. */
     private fun kinds(steps: List<Step>): List<Kind> {
         var shown = emptySet<String>()
+        var atMs = START_MS
         return steps.flatMap { step ->
-            when (val action = step.action) {
+            val before = useDayOf(atMs)
+            atMs += step.afterMs
+            val dayKinds = if (useDayOf(atMs) == before) emptyList() else listOfNotNull(
+                Kind.NEW_USE_DAY,
+                Kind.NEW_USE_DAY_WHILE_SHOWN.takeIf { shown.isNotEmpty() }
+            )
+            dayKinds + when (val action = step.action) {
                 is Action.Look -> {
                     val apps = action.listed - LAUNCHER
                     val kind = when {
@@ -185,7 +193,7 @@ class UsageRecordRandomOrderTest {
 
     private enum class Kind {
         FRONT, SPLIT, SAME_APP, SPLIT_SIDE_CLOSED, SCREEN_OFF, HOME, HOME_LISTING_APP,
-        STALE_LIST, PARTIAL_LIST, REFRESH, SETTLE,
+        STALE_LIST, PARTIAL_LIST, REFRESH, SETTLE, NEW_USE_DAY, NEW_USE_DAY_WHILE_SHOWN,
         // 아래는 step이 아니라 실행 중에 실제로 일어난 일이다.
         REJECTED_SAVE, HOME_DURING_SETTLE, DELETED_ROW
     }
@@ -248,7 +256,7 @@ class UsageRecordRandomOrderTest {
                     AppRule(id = RULE, appGroupId = "group", allowedMinutes = 30L, rolloverEnabled = true)
                 )
             ),
-            useDayResetHour = 4,
+            useDayResetHour = RESET_HOUR,
             useDayResetMinute = 0
         )
         private val coordinator: AppRuleRolloverCoordinator = AppRuleRolloverCoordinator(
@@ -583,6 +591,13 @@ class UsageRecordRandomOrderTest {
     }
 
     private companion object {
+        const val RESET_HOUR = 4
+
+        /** worker의 사용일 계산을 쓰지 않고 구한 사용일. 하루는 [RESET_HOUR]시에 시작한다. */
+        fun useDayOf(atMs: Long): LocalDate = java.time.Instant.ofEpochMilli(atMs)
+            .atZone(ZoneId.systemDefault()).toLocalDateTime().minusHours(RESET_HOUR.toLong())
+            .toLocalDate()
+
         /**
          * 약속 4를 볼 수 있는 step 목록인지. 일부만 읽은 목록에서 빠진 app의 기록을 지금 code는 끝낼 수
          * 있다. 어떻게 셀지 아직 정하지 않았다(ticket 35).
