@@ -387,6 +387,12 @@ class AppUsageTracker {
                     lastCommittedElapsedMs = SystemClock.elapsedRealtime()
                 )
             }
+            // The handoff left this session open for the reset. The worker counts from the
+            // handoff on, so keeping it here would store unused time at shutdown.
+            if (foregroundSessionOwnership.isWorkerOwner()) {
+                endSession(restart.packageName, restart.startedAtMs, SystemClock.elapsedRealtime())
+                activeSessions.remove(restart.packageName)
+            }
         }
         activeUsageResetCommands = (activeUsageResetCommands - 1).coerceAtLeast(0)
         if (activeUsageResetCommands == 0) {
@@ -641,11 +647,13 @@ class AppUsageTracker {
         if (activeSessions.isEmpty()) stopHeartbeat()
     }
 
+    /** Leaves sessions of packages in a pending reset open, for [completeUsageReset]. */
     private fun endAllSessions() {
-        if (activeUsageResetCommands > 0 || activeSessions.isEmpty()) return
+        val ending = activeSessions.keys.filterNot { it in pendingUsageResetPackages }
+        if (ending.isEmpty()) return
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
-        activeSessions.keys.toList().forEach { endSession(it, nowWall, nowElapsed) }
+        ending.forEach { endSession(it, nowWall, nowElapsed) }
     }
 
     /** Close active rows before a reset or policy change, then optionally begin fresh rows. */
