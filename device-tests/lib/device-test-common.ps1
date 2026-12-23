@@ -399,7 +399,6 @@ function Restore-DeviceSettings([string]$BackupPath, [string]$PackageName = "net
     Invoke-TestDeviceShell -Command "run-as $PackageName chmod 660 files/datastore/settings.json"
     Invoke-TestDeviceShell -Command "rm -f /data/local/tmp/settings_backup.json"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     if ($patchError) {
         throw "Live settings restore through the patch seam failed (backup file was still restored): $patchError"
     }
@@ -410,7 +409,6 @@ function Set-DeviceAppRuleSnapshot($AppRuleSnapshot, [string]$PackageName = "net
     # Raw replace on purpose: updateAppRuleSnapshot would apply the change delay gate and guardian revocations.
     Set-DeviceSettingsFields -Fields @{ appRuleSnapshot = $AppRuleSnapshot } -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $true
 }
@@ -421,7 +419,6 @@ function Set-DeviceUsageGeneration([long]$GenerationStartedAtMs = 0, [string]$Pa
     }
     Set-DeviceSettingsFields -Fields @{ useDayGenerationStartedAtMs = $GenerationStartedAtMs } -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $GenerationStartedAtMs
 }
@@ -462,14 +459,12 @@ function Inject-TestAppRules(
     Invoke-TestDeviceShell -Command "chmod 755 /data/local/tmp/inject.sh; /data/local/tmp/inject.sh"
     Invoke-TestDeviceShell -Command "rm -f /data/local/tmp/app_rules_inject.json /data/local/tmp/inject.sh"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
 }
 
 function Clear-TestAppRules([string]$PackageName = "neth.iecal.curbox.debug") {
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.action.CLEAR_TEST_APP_RULE_OVERRIDES -p $PackageName"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
 }
 
 function Dump-UI([int]$MaxRetries = 3) {
@@ -1253,7 +1248,6 @@ function Test-GuardianAuthConfig($SettingsOrAuth) {
 function Set-DeviceGuardianAuthConfig($GuardianAuthConfig, [string]$PackageName = "neth.iecal.curbox.debug") {
     Set-DeviceSettingsFields -Fields @{ guardianAuthConfig = $GuardianAuthConfig } -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $true
 }
@@ -1324,7 +1318,6 @@ function Reset-DeviceTestBaseline([string]$PackageName = "neth.iecal.curbox.debu
     $fields = Get-DeviceTestBaselineFields (Get-DeviceSettings -PackageName $PackageName -AsObject)
     Set-DeviceSettingsFields -Fields $fields -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     $violations = @(Get-DeviceTestBaselineViolations (Get-DeviceSettings -PackageName $PackageName -AsObject))
     if ($violations.Count -gt 0) {
@@ -1749,7 +1742,6 @@ function Get-RuleRolloverPool(
 function Set-DeviceRolloverState($RolloverState, [string]$PackageName = "neth.iecal.curbox.debug") {
     Set-DeviceSettingsFields -Fields @{ appRuleRolloverState = $RolloverState } -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $true
 }
@@ -1762,7 +1754,6 @@ function Set-DeviceUseDayResetTime([int]$Hour, [int]$Minute, [string]$PackageNam
 
     Set-DeviceSettingsFields -Fields @{ useDayResetHour = $Hour; useDayResetMinute = $Minute } -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $true
 }

@@ -4,7 +4,7 @@
 .DESCRIPTION
     The change is written in the main process through the debug settings patch seam
     (Set-DeviceSettingsFields), which updates DataStore. This script never sends
-    neth.iecal.curbox.refresh.app_rules or refresh.appblocker. A refresh only republishes the
+    neth.iecal.curbox.refresh.app_rules. A refresh only republishes the
     last settings the service applied and carries no value, so the new rule can reach the
     service only through its settings collector.
     The outcome is observed from the target app:

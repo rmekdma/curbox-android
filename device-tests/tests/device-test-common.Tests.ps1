@@ -756,7 +756,6 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
             ($script:restoredCommands -contains "run-as neth.iecal.curbox.debug cp /data/local/tmp/settings_backup.json files/datastore/settings.json") | Should Be $true
             ($script:restoredCommands -contains "run-as neth.iecal.curbox.debug chmod 660 files/datastore/settings.json") | Should Be $true
             ($script:restoredCommands -contains "am broadcast -a neth.iecal.curbox.refresh.app_rules -p neth.iecal.curbox.debug") | Should Be $true
-            ($script:restoredCommands -contains "am broadcast -a neth.iecal.curbox.refresh.appblocker -p neth.iecal.curbox.debug") | Should Be $true
             ($script:restoredCommands -match "CLEAR_TEST_APP_RULE_OVERRIDES").Count | Should Be 0
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
@@ -884,7 +883,6 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
             ($script:injectedRuleCommands -join "`n") | Should Not Match "CLEAR_TEST_APP_RULE_OVERRIDES"
             ($script:injectedRuleCommands -join "`n") | Should Match "APPLY_TEST_APP_RULES"
             ($script:injectedRuleCommands -join "`n") | Should Match "refresh.app_rules"
-            ($script:injectedRuleCommands -join "`n") | Should Match "refresh.appblocker"
         }
     }
 
@@ -1622,7 +1620,6 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
             $written.useDayResetMinute | Should Be 15
             (@($written.PSObject.Properties.Name) | Sort-Object) -join "," | Should Be "useDayResetHour,useDayResetMinute"
             ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.app_rules -p neth.iecal.curbox.debug") | Should Be $true
-            ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.appblocker -p neth.iecal.curbox.debug") | Should Be $true
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
     }
@@ -1646,7 +1643,6 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
             @($written.PSObject.Properties.Name) -join "," | Should Be "appRuleSnapshot"
             $written.appRuleSnapshot.appRules[0].id | Should Be "new-rule"
             ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.app_rules -p neth.iecal.curbox.debug") | Should Be $true
-            ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.appblocker -p neth.iecal.curbox.debug") | Should Be $true
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
 
