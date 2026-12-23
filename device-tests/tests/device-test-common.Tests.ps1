@@ -756,7 +756,6 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
             ($script:restoredCommands -contains "run-as neth.iecal.curbox.debug cp /data/local/tmp/settings_backup.json files/datastore/settings.json") | Should Be $true
             ($script:restoredCommands -contains "run-as neth.iecal.curbox.debug chmod 660 files/datastore/settings.json") | Should Be $true
             ($script:restoredCommands -contains "am broadcast -a neth.iecal.curbox.refresh.app_rules -p neth.iecal.curbox.debug") | Should Be $true
-            ($script:restoredCommands -contains "am broadcast -a neth.iecal.curbox.refresh.appblocker -p neth.iecal.curbox.debug") | Should Be $true
             ($script:restoredCommands -match "CLEAR_TEST_APP_RULE_OVERRIDES").Count | Should Be 0
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
@@ -878,13 +877,13 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
                 $script:injectedRuleCommands += $Content
             }
             $snapshot = [PSCustomObject]@{ appGroups = @(); appRules = @() }
+            $script:DeviceTestSettingsReader = { '{"appRuleSnapshot":{"appGroups":[],"appRules":[]}}' | ConvertFrom-Json }
 
             Inject-TestAppRules -AppRuleSnapshot $snapshot -PreserveOverrides
 
             ($script:injectedRuleCommands -join "`n") | Should Not Match "CLEAR_TEST_APP_RULE_OVERRIDES"
             ($script:injectedRuleCommands -join "`n") | Should Match "APPLY_TEST_APP_RULES"
             ($script:injectedRuleCommands -join "`n") | Should Match "refresh.app_rules"
-            ($script:injectedRuleCommands -join "`n") | Should Match "refresh.appblocker"
         }
     }
 
@@ -902,6 +901,7 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
             $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=-1" }
             $rollover = [PSCustomObject]@{ pools = [PSCustomObject]@{} }
 
+            $script:DeviceTestSettingsReader = { '{"appRuleSnapshot":{"appGroups":[],"appRules":[]}}' | ConvertFrom-Json }
             Inject-TestAppRules -AppRuleSnapshot ([PSCustomObject]@{ appGroups = @(); appRules = @() }) `
                 -UsageGenerationStartedAtMs 1234567890123 -AppRuleRolloverState $rollover -PreserveOverrides
 
@@ -1622,7 +1622,6 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
             $written.useDayResetMinute | Should Be 15
             (@($written.PSObject.Properties.Name) | Sort-Object) -join "," | Should Be "useDayResetHour,useDayResetMinute"
             ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.app_rules -p neth.iecal.curbox.debug") | Should Be $true
-            ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.appblocker -p neth.iecal.curbox.debug") | Should Be $true
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
     }
@@ -1646,7 +1645,6 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
             @($written.PSObject.Properties.Name) -join "," | Should Be "appRuleSnapshot"
             $written.appRuleSnapshot.appRules[0].id | Should Be "new-rule"
             ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.app_rules -p neth.iecal.curbox.debug") | Should Be $true
-            ($script:settingsCommands -contains "am broadcast -a neth.iecal.curbox.refresh.appblocker -p neth.iecal.curbox.debug") | Should Be $true
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
         }
 
@@ -1655,6 +1653,125 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
             $script:DeviceTestShellHandler = { param($Command) }
             $script:DeviceTestShellOutputHandler = { param($Command) "Broadcast completed: result=1" }
             { Set-DeviceAppRuleSnapshot -AppRuleSnapshot ([PSCustomObject]@{ appGroups = @(); appRules = @() }) } | Should Throw
+        }
+    }
+
+    Context "Inject-TestAppRules read back" {
+        BeforeEach {
+            $script:DeviceTestShellHandler = { param($Command) }
+            $script:DeviceTestTempStringPushHandler = { param($Content, $RemotePath) }
+            $script:wanted = New-DailyLimitAppRuleConfig -TargetPackage "com.test.app" -AllowedMinutes 0 -RuleId "r1"
+            # What the app stores: the same values, with sets serialized in any order.
+            $script:stored = ($script:wanted | ConvertTo-Json -Depth 20 -Compress) | ConvertFrom-Json
+            $script:stored.appRules[0].weekdays = @(6, 5, 4, 3, 2, 1, 0)
+            $script:DeviceTestSettingsReader = { [PSCustomObject]@{ appRuleSnapshot = $script:stored } }
+        }
+
+        It "accepts the stored form of the injected rules" {
+            { Inject-TestAppRules -AppRuleSnapshot $script:wanted -PreserveOverrides -ApplyTimeoutSeconds 0 } | Should Not Throw
+        }
+
+        It "throws when the rules were not stored" {
+            $script:stored = '{"appGroups":[],"appRules":[]}' | ConvertFrom-Json
+            { Inject-TestAppRules -AppRuleSnapshot $script:wanted -PreserveOverrides -ApplyTimeoutSeconds 0 } | Should Throw "were not applied"
+        }
+
+        It "throws when an older rule with the same id is still stored" {
+            $script:stored.appRules[0].allowedMinutes = 30
+            { Inject-TestAppRules -AppRuleSnapshot $script:wanted -PreserveOverrides -ApplyTimeoutSeconds 0 } | Should Throw "allowedMinutes"
+        }
+
+        It "throws when the stored group still holds another app" {
+            $script:stored.appGroups[0].selectedPackages = @("com.other.app")
+            { Inject-TestAppRules -AppRuleSnapshot $script:wanted -PreserveOverrides -ApplyTimeoutSeconds 0 } | Should Throw "selectedPackages"
+        }
+
+        It "ignores an injected property that the app model does not have" {
+            $script:wanted.appRules[0] | Add-Member -NotePropertyName "autoAppRuleSchedule" -NotePropertyValue $false
+            { Inject-TestAppRules -AppRuleSnapshot $script:wanted -PreserveOverrides -ApplyTimeoutSeconds 0 } | Should Not Throw
+        }
+
+        It "ignores membership history that the app rewrites on a group edit" {
+            $script:stored.appGroups[0].membershipHistory = @()
+            { Inject-TestAppRules -AppRuleSnapshot $script:wanted -PreserveOverrides -ApplyTimeoutSeconds 0 } | Should Not Throw
+        }
+    }
+
+    Context "Block overlay window query" {
+        It "keeps the grep alternation inside single quotes" {
+            # PowerShell 5.1 drops embedded double quotes, and the device shell then reads | as a pipe.
+            $script:command = ""
+            $script:DeviceTestShellOutputHandler = { param($Command) $script:command = $Command }
+
+            Get-TestDeviceBlockOverlayCount | Out-Null
+
+            $script:command | Should Not Match '"'
+            $script:command | Should Match "'ty=ACCESSIBILITY_OVERLAY\|ty=2032'"
+        }
+
+        It "counts the overlay that the launch sample returned and keeps the command quote free" {
+            $script:command = ""
+            $script:DeviceTestShellOutputHandler = {
+                param($Command)
+                $script:command = $Command
+                "  mAttrs={(0,0)(fillxfill) ty=ACCESSIBILITY_OVERLAY fmt=TRANSLUCENT}"
+            }
+
+            (Start-TestAppSamplingBlockOverlay -PackageName "com.test.app" -ActivityName ".Main") | Should Be 1
+
+            $script:command | Should Match '^am start -n com\.test\.app/com\.test\.app\.Main'
+            $script:command | Should Not Match '"'
+        }
+
+        It "returns zero when no sample saw the overlay" {
+            $script:DeviceTestShellOutputHandler = { param($Command) "" }
+            (Start-TestAppSamplingBlockOverlay -PackageName "com.test.app") | Should Be 0
+        }
+    }
+
+    Context "Judgements that device scripts make on device text" {
+        It "requires the target app itself in the focused window" {
+            $target = "mCurrentFocus=Window{1 u0 com.test.app/com.test.app.Main}`n mFocusedApp=ActivityRecord{2 u0 com.test.app/.Main t1}"
+            $launcher = "mCurrentFocus=Window{3 u0 com.zui.launcher/.Launcher}`n mFocusedApp=ActivityRecord{2 u0 com.test.app/.Main t1}"
+            $other = "mCurrentFocus=Window{4 u0 com.test.app.other/.Main}"
+            (Test-TargetAppFocused -RawFocus $target -PackageName "com.test.app") | Should Be $true
+            (Test-TargetAppFocused -RawFocus $launcher -PackageName "com.test.app") | Should Be $false
+            (Test-TargetAppFocused -RawFocus $other -PackageName "com.test.app") | Should Be $false
+        }
+
+        It "counts guardian screens that started before the planned minute" {
+            $early = '         1796131139.900  1130  1157 I ActivityTaskManager: START u0 {cmp=neth.iecal.curbox.debug/neth.iecal.curbox.ui.activity.GuardianApprovalActivity}'
+            $onTime = '         1796131140.200  1130  1157 I ActivityTaskManager: START u0 {cmp=neth.iecal.curbox.debug/neth.iecal.curbox.ui.activity.GuardianApprovalActivity}'
+            (Get-EarlyGuardianStartCount -LogcatText "$early`n$onTime" -SinceMs 1796131100000 -BoundaryMs 1796131140000) | Should Be 1
+            (Get-EarlyGuardianStartCount -LogcatText $onTime -SinceMs 1796131100000 -BoundaryMs 1796131140000) | Should Be 0
+        }
+
+        It "reads the current total only from its own field" {
+            $zero = '<hierarchy><node resource-id="neth.iecal.curbox.debug:id/current_total" text="Current total extra time: 0 minutes"/></hierarchy>'
+            $korean = '<hierarchy><node resource-id="neth.iecal.curbox.debug:id/current_total" text="현재 총 추가 시간 30분"/></hierarchy>'
+            $zeroElsewhere = '<hierarchy><node text="0"/><node resource-id="neth.iecal.curbox.debug:id/current_total" text="Current total extra time: 15 minutes"/></hierarchy>'
+            (Get-GuardianCurrentTotalMinutes -Xml $zero) | Should Be 0
+            (Get-GuardianCurrentTotalMinutes -Xml $korean) | Should Be 30
+            (Get-GuardianCurrentTotalMinutes -Xml $zeroElsewhere) | Should Be 15
+            (Get-GuardianCurrentTotalMinutes -Xml '<hierarchy><node text="0"/></hierarchy>') | Should BeNullOrEmpty
+        }
+
+        It "needs one toast record that holds both the package and the message" {
+            $ours = '    TextToastRecord{1a2b 4321:neth.iecal.curbox.debug/u0a266 isSystemToast=false token=android.os.BinderProxy@1 text=That password is wrong. duration=1}'
+            $separate = "    TextToastRecord{1a2b 99:com.other.app/u0a1 isSystemToast=false token=x text=That password is wrong. duration=1}`n  NotificationRecord(pkg=neth.iecal.curbox.debug)"
+            $otherMessage = '    TextToastRecord{1a2b 4321:neth.iecal.curbox.debug/u0a266 isSystemToast=false token=x text=Saved. duration=0}'
+            (Test-ToastFromPackage -Text $ours -PackageName "neth.iecal.curbox.debug" -Message "That password is wrong.") | Should Be $true
+            (Test-ToastFromPackage -Text $separate -PackageName "neth.iecal.curbox.debug" -Message "That password is wrong.") | Should Be $false
+            (Test-ToastFromPackage -Text $otherMessage -PackageName "neth.iecal.curbox.debug" -Message "That password is wrong.") | Should Be $false
+        }
+
+        It "lists the rules that the newest guardian screen line named" {
+            $old = '         1796131100.000  1  1 I GuardianApprovalE2E: activity_created instance=1 screen=a restored_state=false package=p denials=NightRule denial_ids=n selected_rule=n'
+            $created = '         1796131200.000  1  1 I GuardianApprovalE2E: activity_created instance=2 screen=b restored_state=false package=p denials=E2E direct grant|NightRule denial_ids=d|n selected_rule=d'
+            $reused = '         1796131201.000  1  1 I GuardianApprovalE2E: screen_reused previous=b current=c package=p denials=NightRule'
+            (@(Get-GuardianDenialRuleNames -LogText "$old`n$created" -SinceMs 1796131150000) -join ',') | Should Be 'E2E direct grant,NightRule'
+            (@(Get-GuardianDenialRuleNames -LogText "$created`n$reused" -SinceMs 1796131150000) -join ',') | Should Be 'NightRule'
+            @(Get-GuardianDenialRuleNames -LogText $old -SinceMs 1796131150000).Count | Should Be 0
         }
     }
 
@@ -1776,6 +1893,21 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
             $result.Success | Should Be $true
             $result.Summary.Flows | Should Be 1
             $global:DeviceTestUnexpectedAdbCalls | Should Be 0
+        }
+
+        It "does not pass when a guardian screen opened without Home" {
+            # The second guardian START has no Home of its own.
+            $script:waitLog = @($script:launchLine, $script:serviceHomeLine, $script:guardianLine, $script:guardian2Line) -join "`n"
+            $script:DeviceTestShellOutputHandler = {
+                param($Command)
+                if ($Command -match 'logcat') { return $script:waitLog }
+                return $script:guardianFocus
+            }
+
+            $result = Wait-ForDenialFlow -TargetPackage $script:coco -SinceMs 1796131104000 -TimeoutSeconds 1 -PollIntervalMilliseconds 1
+
+            $result.Summary.Violations | Should Be 1
+            $result.Success | Should Be $false
         }
 
         It "does not pass on a guardian screen left over from before the launch" {

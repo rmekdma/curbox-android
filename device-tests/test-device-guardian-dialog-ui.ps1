@@ -114,7 +114,7 @@ try {
     }
 
     $ui = Get-GrantFormReadyUi
-    $hasInitialTotal = ($ui -match "현재 총 추가 시간 0분" -or $ui -match "Current total extra time: 0 minutes" -or ($ui -match "0" -and $ui -match "current_total"))
+    $hasInitialTotal = (Get-GuardianCurrentTotalMinutes -Xml $ui) -eq 0
     if ($hasInitialTotal) {
         Write-Success "Extra Time Dialog displayed initial total 0 minutes!"
     } else {
@@ -275,6 +275,9 @@ try {
             Write-Fail "Validation error not shown for input <= current total (0 min)."
             $passedAll = $false
         }
+    } else {
+        Write-Fail "Could not find total_minutes_input for the non-increasing total check."
+        $passedAll = $false
     }
 
     Write-Step "9. Testing Linked Input: Forward & Reverse Bidirectional Sync..."
