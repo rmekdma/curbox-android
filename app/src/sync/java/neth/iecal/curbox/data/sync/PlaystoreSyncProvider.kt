@@ -32,6 +32,9 @@ import neth.iecal.curbox.data.db.AppUsageEntity
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.data.models.withRemoteFocusGroups
+import neth.iecal.curbox.data.models.withRemoteFocusStarted
+import neth.iecal.curbox.data.models.withRemoteFocusStopped
 import neth.iecal.curbox.utils.DataStoreManager
 import org.json.JSONObject
 
@@ -933,25 +936,20 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
         }
 
         if (active) {
+            val remote = neth.iecal.curbox.data.models.ManualFocusGroup(
+                groupId = groupId,
+                groupName = name,
+                packages = HashSet(packages),
+                keywords = HashSet(domains),
+                blockMode = if (mode == "all-except") FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED else FocusBlockMode.BLOCK_SELECTED,
+                exitable = exitable,
+            )
             dataStore.updateData { local ->
-                val existing = local.manualFocusGroups.find { it.groupId == groupId }
-                val groups = if (existing != null) {
-                    local.manualFocusGroups
-                } else {
-                    injectedGroupIds.add(groupId)
-                    local.manualFocusGroups + neth.iecal.curbox.data.models.ManualFocusGroup(
-                        groupId = groupId,
-                        groupName = name,
-                        packages = HashSet(packages),
-                        keywords = HashSet(domains),
-                        blockMode = if (mode == "all-except") FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED else FocusBlockMode.BLOCK_SELECTED,
-                        exitable = exitable,
-                    )
-                }
-                local.copy(manualFocusGroups = groups, activeManualFocusGroupId = Pair(groupId, endsAt))
+                if (local.manualFocusGroups.none { it.groupId == groupId }) injectedGroupIds.add(groupId)
+                local.withRemoteFocusStarted(remote, endsAt, System.currentTimeMillis())
             }
         } else {
-            dataStore.updateData { it.copy(activeManualFocusGroupId = Pair(null, 0L)) }
+            dataStore.updateData { it.withRemoteFocusStopped(System.currentTimeMillis()) }
         }
         context.sendBroadcast(
             android.content.Intent(neth.iecal.curbox.blockers.FocusModeBlocker.INTENT_ACTION_REFRESH_FOCUS_MODE)
@@ -1050,12 +1048,8 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
             knownFocusGroupIds.add(row.recordKey)
         }
         dataStore.updateData { local ->
-            val byId = LinkedHashMap<String, neth.iecal.curbox.data.models.ManualFocusGroup>()
-            for (g in local.manualFocusGroups) byId[g.groupId] = g
-            for (id in removed) byId.remove(id)
-            for ((id, g) in upserts) byId[id] = g
             injectedGroupIds.removeAll(upserts.keys)
-            local.copy(manualFocusGroups = byId.values.toList())
+            local.withRemoteFocusGroups(removed, upserts, System.currentTimeMillis())
         }
         keys.knownFocusGroupIds = knownFocusGroupIds
     }
