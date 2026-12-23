@@ -196,6 +196,26 @@ private object GuardianApprovalEvaluationTestGates {
     }
 }
 
+/**
+ * Stops [worker] when it can no longer take work, so that the caller can replace it. A worker that
+ * nobody stopped is reported once: it is the only trace that it ended on its own.
+ * False when [worker] is still usable, and then nothing happens to it.
+ */
+internal fun retireIfNotReady(
+    worker: SerializedDecisionWorker,
+    stopRequest: () -> RecoveryOnlyStop,
+    report: (Throwable) -> Unit
+): Boolean {
+    if (worker.isReadyForSubmission()) return false
+    // Read before stopping: stop() itself marks the worker as asked to stop.
+    val endedOnItsOwn = !worker.stopRequested
+    worker.stop(stopRequest())
+    if (endedOnItsOwn) {
+        report(IllegalStateException("app-rule decision worker stopped without stop(); replacing it"))
+    }
+    return true
+}
+
 /** Enforces the atomic app rule snapshot. */
 class AppRuleBlocker(
     wakeScheduler: AppRuleWakeScheduler? = null,
@@ -1046,14 +1066,18 @@ class AppRuleBlocker(
         checkOwner("ensureDecisionWorker")
         if (!isReadyForChecks(connectionGeneration)) return null
         decisionWorker?.let { worker ->
-            if (worker.isReadyForSubmission()) return worker
-            worker.stop(
-                RecoveryOnlyStop(
-                    requestedAtElapsedMs = observationElapsedRealtimeMs(),
-                    reason = StopReason.REPLACEMENT,
-                    lifecycleGeneration = LifecycleGeneration(connectionGeneration)
-                )
+            val retired = retireIfNotReady(
+                worker = worker,
+                stopRequest = {
+                    RecoveryOnlyStop(
+                        requestedAtElapsedMs = observationElapsedRealtimeMs(),
+                        reason = StopReason.REPLACEMENT,
+                        lifecycleGeneration = LifecycleGeneration(connectionGeneration)
+                    )
+                },
+                report = ::logNonFatal
             )
+            if (!retired) return worker
             decisionWorker = null
         }
         check(::sessionRepository.isInitialized) { "app-rule session repository is not ready" }
