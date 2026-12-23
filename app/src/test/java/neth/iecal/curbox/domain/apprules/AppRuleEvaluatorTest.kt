@@ -141,6 +141,65 @@ class AppRuleEvaluatorTest {
     }
 
     @Test
+    fun allAppsLimitKeepsTimeFromAnAppMissingInTheLauncherListing() {
+        // An app installed or removed today is missing from the listing while another is in front.
+        val result = evaluateAllAppsLimit(sessionPackage = "com.example.removed")
+
+        assertFalse(result.isAllowed)
+        assertEquals(30 * 60_000L, result.evaluations.single().usedMillis)
+    }
+
+    @Test
+    fun allAppsLimitNeverChargesEssentialPackages() {
+        val result = evaluateAllAppsLimit(
+            sessionPackage = "com.example.launcher",
+            essentialPackages = setOf("com.example.launcher")
+        )
+
+        assertTrue(result.isAllowed)
+        assertEquals(0L, result.evaluations.single().usedMillis)
+    }
+
+    @Test
+    fun allAppsLimitNeverChargesAnExcludedGroup() {
+        val excluded = AppRuleAppGroup.create("Excluded", listOf("com.example.notes"))
+        val result = evaluateAllAppsLimit(
+            sessionPackage = "com.example.notes",
+            excludedGroups = listOf(excluded)
+        )
+
+        assertTrue(result.isAllowed)
+        assertEquals(0L, result.evaluations.single().usedMillis)
+    }
+
+    /** A 20 minute limit over all apps, 30 minutes used in [sessionPackage], reader in front. */
+    private fun evaluateAllAppsLimit(
+        sessionPackage: String,
+        essentialPackages: Set<String> = emptySet(),
+        excludedGroups: List<AppRuleAppGroup> = emptyList()
+    ): AppRulesEvaluation = AppRuleEvaluator.evaluate(
+        snapshot = AppRuleSnapshot(
+            appGroups = excludedGroups,
+            appRules = listOf(
+                rule(allowedMinutes = 20).copy(
+                    appGroupId = "",
+                    scope = AppRuleScope(
+                        includeAllApps = true,
+                        excludedGroupIds = excludedGroups.map { it.id }.toSet()
+                    )
+                )
+            )
+        ),
+        packageName = "com.example.reader",
+        useDayId = "2026-08-17",
+        sessions = listOf(session(sessionPackage, 30 * 60_000L)),
+        nowMs = now,
+        zone = zone,
+        availablePackages = setOf("com.example.reader"),
+        essentialExcludedPackages = essentialPackages
+    )
+
+    @Test
     fun allAppsDenialStillWinsWhenAnotherRuleHasGuardianAllowance() {
         val targetRule = AppRule(
             id = "target",
