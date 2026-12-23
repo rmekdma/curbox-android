@@ -1,7 +1,10 @@
 package neth.iecal.curbox.data.db
 
 import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -16,6 +19,20 @@ interface ReelStatsDao {
 
     @Upsert
     suspend fun upsert(entity: ReelStatsEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(entity: ReelStatsEntity)
+
+    @Query("UPDATE reel_stats SET count = count + :amount WHERE date = :date")
+    suspend fun addCountInternal(date: String, amount: Int)
+
+    /** Adds [amount] to the stored count of [date] and returns the new count. */
+    @Transaction
+    suspend fun addCount(date: String, amount: Int): Int {
+        insertIfAbsent(ReelStatsEntity(date))
+        addCountInternal(date, amount)
+        return getCount(date) ?: 0
+    }
 
     @Query("SELECT * FROM reel_stats ORDER BY date DESC")
     suspend fun getAll(): List<ReelStatsEntity>
