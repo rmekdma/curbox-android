@@ -679,9 +679,8 @@ class DataStoreManager(private val context: Context) {
 
                 val nextOverrides = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.grant(
                     neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.compact(
-                        current.appRuleOverrideState,
-                        useDayId,
-                        current.useDayGenerationStartedAtMs
+                        current,
+                        useDayId
                     ),
                     ruleId = ruleId,
                     useDayId = useDayId,
@@ -735,31 +734,17 @@ class DataStoreManager(private val context: Context) {
         )
         val updated = try {
             settingsDataStore.updateData { current ->
-                val transactionNowMs = System.currentTimeMillis()
-                if (current.useDayGenerationStartedAtMs != expectedUseDayGenerationStartedAtMs ||
-                    ConfigurableUseDayCalculator(resetTime = current.useDayResetTime)
-                        .idAt(transactionNowMs) != useDayId
-                ) return@updateData current
-                if (current.guardianAuthConfig.isConfigured &&
-                    !GuardianPassword.verify(password, current.guardianAuthConfig)
-                ) return@updateData current
-                if (current.appRuleSnapshot.appRules.none { it.id == ruleId && it.isActive }) {
-                    return@updateData current
-                }
-                val next = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.skipUntil(
-                    neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.compact(
-                        current.appRuleOverrideState,
-                        useDayId,
-                        current.useDayGenerationStartedAtMs
-                    ),
-                    ruleId,
-                    useDayId,
-                    selectedUntilMs,
-                    nextResetAtMs,
-                    nowMs,
-                    current.useDayGenerationStartedAtMs
+                GuardianRuleSkipWrite.nextSettings(
+                    current = current,
+                    password = password,
+                    ruleId = ruleId,
+                    useDayId = useDayId,
+                    selectedUntilMs = selectedUntilMs,
+                    nextResetAtMs = nextResetAtMs,
+                    expectedUseDayGenerationStartedAtMs = expectedUseDayGenerationStartedAtMs,
+                    nowMs = nowMs,
+                    transactionNowMs = System.currentTimeMillis()
                 )
-                current.copy(appRuleOverrideState = next)
             }.also { guardianApprovalWriteCommitObserverForTest?.invoke(it) }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
@@ -857,22 +842,6 @@ class DataStoreManager(private val context: Context) {
                 settled.accumulatedMinutes == pool.accumulatedMinutes &&
                 settled.lastSettledUseDayId >= pool.lastSettledUseDayId
         }
-    }
-
-    /** Compacts the current local approval ledger without uploading or changing credentials. */
-    suspend fun compactAppRuleOverrides(nowMs: Long = System.currentTimeMillis()): Boolean {
-        val before = settingsDataStore.data.first()
-        val updated = settingsDataStore.updateData { current ->
-            val calculator = ConfigurableUseDayCalculator(resetTime = current.useDayResetTime)
-            val useDayId = calculator.idAt(nowMs)
-            val compacted = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.compact(
-                current.appRuleOverrideState,
-                useDayId,
-                current.useDayGenerationStartedAtMs
-            )
-            current.copy(appRuleOverrideState = compacted)
-        }
-        return updated.appRuleOverrideState != before.appRuleOverrideState
     }
 
     suspend fun updateManualFocusGroups(newGroup: List<ManualFocusGroup>){
@@ -1807,9 +1776,8 @@ internal object GuardianExtraTimeGrantWrite {
         if (latestBasis != basis) return current
 
         val currentDayState = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.compact(
-            current.appRuleOverrideState,
-            basis.useDayId,
-            current.useDayGenerationStartedAtMs
+            current,
+            basis.useDayId
         )
         val nextState = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.grant(
             state = currentDayState,
@@ -1873,6 +1841,43 @@ internal object GuardianExtraTimeGrantWrite {
         )
     } else {
         result
+    }
+}
+
+/** The transaction transform for a rule skip. */
+internal object GuardianRuleSkipWrite {
+    /** Returns [current] unchanged when the request no longer applies to it. */
+    fun nextSettings(
+        current: Settings,
+        password: String,
+        ruleId: String,
+        useDayId: String,
+        selectedUntilMs: Long,
+        nextResetAtMs: Long,
+        expectedUseDayGenerationStartedAtMs: Long,
+        nowMs: Long,
+        transactionNowMs: Long = nowMs
+    ): Settings {
+        if (current.useDayGenerationStartedAtMs != expectedUseDayGenerationStartedAtMs ||
+            ConfigurableUseDayCalculator(resetTime = current.useDayResetTime)
+                .idAt(transactionNowMs) != useDayId
+        ) return current
+        if (current.guardianAuthConfig.isConfigured &&
+            !GuardianPassword.verify(password, current.guardianAuthConfig)
+        ) return current
+        if (current.appRuleSnapshot.appRules.none { it.id == ruleId && it.isActive }) {
+            return current
+        }
+        val next = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.skipUntil(
+            neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.compact(current, useDayId),
+            ruleId,
+            useDayId,
+            selectedUntilMs,
+            nextResetAtMs,
+            nowMs,
+            current.useDayGenerationStartedAtMs
+        )
+        return current.copy(appRuleOverrideState = next)
     }
 }
 

@@ -3,13 +3,15 @@ package neth.iecal.curbox.domain.apprules
 import neth.iecal.curbox.data.models.AppRuleGuardianGrant
 import neth.iecal.curbox.data.models.AppRuleGuardianSkip
 import neth.iecal.curbox.data.models.AppRuleOverrideState
+import neth.iecal.curbox.data.models.Settings
 
 /** Pure operations for rule-scoped guardian approvals. */
 object AppRuleGuardianOverrides {
     /**
-     * Returns only structurally valid records for the requested use-day generation. Expired skip
-     * intervals intentionally stay in the state: they are the durable ledger that subtracts
-     * foreground time that happened while the rule was skipped.
+     * Returns only structurally valid records of the requested use day, or none if the state
+     * belongs to another reset generation. Expired skip intervals intentionally stay in the
+     * state: they are the durable ledger that subtracts foreground time that happened while the
+     * rule was skipped.
      */
     @Suppress("UNUSED_PARAMETER")
     fun normalize(
@@ -17,45 +19,30 @@ object AppRuleGuardianOverrides {
         useDayId: String,
         nowMs: Long,
         useDayGenerationStartedAtMs: Long = 0L
-    ): AppRuleOverrideState {
-        if (state.useDayId != useDayId ||
-            state.useDayGenerationStartedAtMs != useDayGenerationStartedAtMs
-        ) {
-            return AppRuleOverrideState(
-                useDayId = useDayId,
-                useDayGenerationStartedAtMs = useDayGenerationStartedAtMs
-            )
-        }
-        return state.copy(
-            grants = state.grants.filter {
-                it.ruleId.isNotBlank() &&
-                    it.useDayId == useDayId &&
-                    it.grantedMillis > 0L &&
-                    it.grantedAtMs >= 0L
-            },
-            skips = state.skips.filter {
-                it.ruleId.isNotBlank() &&
-                    it.useDayId == useDayId &&
-                    it.skipFromMs >= 0L &&
-                    it.skipUntilMs > it.skipFromMs
-            }
-        )
-    }
+    ): AppRuleOverrideState =
+        state.validRecords(useDayId, useDayGenerationStartedAtMs) { _, day -> day == useDayId }
 
-    /** Merges overlapping and adjacent skip intervals without losing their exclusion history. */
-    fun compact(
-        state: AppRuleOverrideState,
-        useDayId: String,
-        useDayGenerationStartedAtMs: Long = 0L
-    ): AppRuleOverrideState {
-        val normalized = normalize(
-            state,
+    /**
+     * The stored state to write an approval into [useDayId] on top of. Besides that day's records
+     * it keeps those of a rollover rule's last settled day, which settlement has yet to read.
+     * Overlapping and adjacent skip intervals of one rule and day merge without losing their
+     * exclusion history.
+     */
+    fun compact(settings: Settings, useDayId: String): AppRuleOverrideState {
+        val unsettled = settings.appRuleSnapshot.appRules
+            // The same rules AppRuleRolloverCoordinator reads records for, paused ones included.
+            .filter { it.guardianExtraTimeAllowed && it.rolloverEnabled }
+            .mapNotNull { rule ->
+                settings.appRuleRolloverState.pools[rule.id]
+                    ?.let { rule.id to it.lastSettledUseDayId }
+            }
+            .toSet()
+        val kept = settings.appRuleOverrideState.validRecords(
             useDayId,
-            nowMs = Long.MAX_VALUE,
-            useDayGenerationStartedAtMs = useDayGenerationStartedAtMs
-        )
-        val merged = normalized.skips
-            .groupBy { it.ruleId }
+            settings.useDayGenerationStartedAtMs
+        ) { ruleId, day -> day == useDayId || (ruleId to day) in unsettled }
+        val merged = kept.skips
+            .groupBy { it.ruleId to it.useDayId }
             .values
             .flatMap { intervals ->
                 intervals.sortedWith(compareBy<AppRuleGuardianSkip> { it.skipFromMs }
@@ -73,7 +60,35 @@ object AppRuleGuardianOverrides {
                     }
             }
             .sortedWith(compareBy<AppRuleGuardianSkip> { it.ruleId }.thenBy { it.skipFromMs })
-        return normalized.copy(skips = merged)
+        return kept.copy(skips = merged)
+    }
+
+    private fun AppRuleOverrideState.validRecords(
+        useDayId: String,
+        generationStartedAtMs: Long,
+        keep: (ruleId: String, useDayId: String) -> Boolean
+    ): AppRuleOverrideState {
+        if (useDayGenerationStartedAtMs != generationStartedAtMs) {
+            return AppRuleOverrideState(
+                useDayId = useDayId,
+                useDayGenerationStartedAtMs = generationStartedAtMs
+            )
+        }
+        return copy(
+            useDayId = useDayId,
+            grants = grants.filter {
+                it.ruleId.isNotBlank() &&
+                    keep(it.ruleId, it.useDayId) &&
+                    it.grantedMillis > 0L &&
+                    it.grantedAtMs >= 0L
+            },
+            skips = skips.filter {
+                it.ruleId.isNotBlank() &&
+                    keep(it.ruleId, it.useDayId) &&
+                    it.skipFromMs >= 0L &&
+                    it.skipUntilMs > it.skipFromMs
+            }
+        )
     }
 
     /** Repeated grants accumulate without replacing an earlier grant. */

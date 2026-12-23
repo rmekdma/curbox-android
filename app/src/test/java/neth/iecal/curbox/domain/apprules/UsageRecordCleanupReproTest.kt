@@ -19,6 +19,7 @@ import neth.iecal.curbox.data.models.RuleRolloverPool
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.GuardianExtraTimeGrantWrite
+import neth.iecal.curbox.utils.GuardianRuleSkipWrite
 import neth.iecal.curbox.utils.UseDayResetTime
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -207,17 +208,15 @@ class UsageRecordCleanupReproTest {
     @Test
     fun firstSkipOfTheNewDayBeforeSettlementKeepsYesterdaysUnusedTime() {
         val before = unsettledSettings()
-        // 저장 변환은 DataStoreManager.skipAppRuleUntilWithReceipt의 updateData 안에만 있고
-        // DataStoreManager는 Context가 필요하다. 그래서 그 안의 두 호출을 같은 순서로 부른다.
-        val skipped = before.copy(
-            appRuleOverrideState = AppRuleGuardianOverrides.skipUntil(
-                AppRuleGuardianOverrides.compact(before.appRuleOverrideState, today),
-                ruleId = rolloverRule.id,
-                useDayId = today,
-                selectedUntilMs = newDayMs + 5 * MINUTE_MS,
-                nextResetAtMs = at(19, 4),
-                nowMs = newDayMs
-            )
+        val skipped = GuardianRuleSkipWrite.nextSettings(
+            current = before,
+            password = "",
+            ruleId = rolloverRule.id,
+            useDayId = today,
+            selectedUntilMs = newDayMs + 5 * MINUTE_MS,
+            nextResetAtMs = at(19, 4),
+            expectedUseDayGenerationStartedAtMs = 0L,
+            nowMs = newDayMs
         )
         check(skipped.appRuleOverrideState.skips.size == 1) { "setup: today's skip was not stored" }
 
