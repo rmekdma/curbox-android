@@ -186,8 +186,8 @@ try {
     Reset-ToHome
     $initialPid = Get-DeviceProcessPid -ProcessName $serviceProcess
     if (-not $initialPid) { throw "Could not find the PID of $serviceProcess." }
-    # No am crash fallback: only the service recovery test, which runs last, may use it.
-    Stop-ServiceProcess -TargetPid $initialPid -ProcessName $serviceProcess | Out-Null
+    # On some devices run-as kill leaves the process alive, so this step needs the crash fallback.
+    Stop-ServiceProcess -TargetPid $initialPid -ProcessName $serviceProcess -AllowCrashFallback | Out-Null
     $recoveryWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $newPid = $null
     while ($recoveryWatch.Elapsed.TotalSeconds -lt $MaxRecoveryWaitSeconds) {
