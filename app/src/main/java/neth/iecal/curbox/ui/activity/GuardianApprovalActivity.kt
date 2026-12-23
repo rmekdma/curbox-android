@@ -62,6 +62,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -103,6 +105,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
     private var confirmationReceipt: GuardianApprovalWorkReceipt? = null
     private var confirmationChecking = false
     private var confirmationFailed = false
+    private var confirmationAnswerWait: Job? = null
     private var grantInProgressRequestId: String? = null
     private var requestedServiceConnectionId: String? = null
     private var registeredServiceConnectionId: String? = null
@@ -376,9 +379,9 @@ class GuardianApprovalActivity : AppCompatActivity() {
                 if (confirmationChecking && confirmationOperationId != null &&
                     confirmationReceipt != null
                 ) {
-                    confirmationCheckId = UUID.randomUUID().toString()
+                    val checkId = startConfirmationCheck()
                     pendingApprovalCheckAction = INTENT_ACTION_APPROVAL_RECOVER
-                    pendingApprovalCheckId = confirmationCheckId
+                    pendingApprovalCheckId = checkId
                     renderConfirmationState()
                     testLogConfirmationRequest(
                         INTENT_ACTION_APPROVAL_RECOVER,
@@ -638,9 +641,13 @@ class GuardianApprovalActivity : AppCompatActivity() {
 
         confirmationOperationId = operationId
         confirmationReceipt = receipt
-        confirmationChecking = checking
-        confirmationFailed = failed
-        confirmationCheckId = if (checking) UUID.randomUUID().toString() else checkId
+        if (checking) {
+            startConfirmationCheck()
+        } else {
+            confirmationCheckId = checkId
+            confirmationChecking = false
+            confirmationFailed = failed
+        }
         requestedServiceConnectionId = state.getString(STATE_REQUESTED_CONNECTION_ID)
         confirmationServiceConnectionId = state.getString(STATE_CONFIRMATION_CONNECTION_ID)
         if (checking) {
@@ -1414,10 +1421,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
         if (!isCurrentScreenRequest(requestId)) return
         confirmationOperationId = operationId
         confirmationReceipt = receipt
-        val checkId = UUID.randomUUID().toString()
-        confirmationCheckId = checkId
-        confirmationChecking = true
-        confirmationFailed = false
+        val checkId = startConfirmationCheck()
         renderConfirmationState()
         testLogConfirmationRequest(INTENT_ACTION_APPROVAL_STORED, operationId, checkId, receipt)
         queueOrSendApprovalCheck(INTENT_ACTION_APPROVAL_STORED, operationId, checkId, receipt)
@@ -1431,10 +1435,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
         if (!canHandleCallbacks() || confirmationChecking) return
         val operationId = confirmationOperationId ?: return
         val receipt = confirmationReceipt ?: return
-        val checkId = UUID.randomUUID().toString()
-        confirmationCheckId = checkId
-        confirmationChecking = true
-        confirmationFailed = false
+        val checkId = startConfirmationCheck()
         renderConfirmationState()
         val action = if (confirmationServiceConnectionId != registeredServiceConnectionId) {
             INTENT_ACTION_APPROVAL_RECOVER
@@ -1443,6 +1444,34 @@ class GuardianApprovalActivity : AppCompatActivity() {
         }
         testLogConfirmationRequest(action, operationId, checkId, receipt)
         queueOrSendApprovalCheck(action, operationId, checkId, receipt)
+    }
+
+    /** Starts checking under a new check id and returns that id. */
+    private fun startConfirmationCheck(): String {
+        val checkId = UUID.randomUUID().toString()
+        confirmationCheckId = checkId
+        confirmationChecking = true
+        confirmationFailed = false
+        awaitConfirmationAnswer(checkId)
+        return checkId
+    }
+
+    /**
+     * Offers to check again if [checkId] is still being checked after the answer limit. The
+     * service counts its own limit, but a service that is off or dead never says so.
+     */
+    private fun awaitConfirmationAnswer(checkId: String) {
+        confirmationAnswerWait?.cancel()
+        confirmationAnswerWait = lifecycleScope.launch {
+            delay(CONFIRMATION_ANSWER_LIMIT_MS)
+            if (!canHandleCallbacks() || !confirmationChecking || confirmationCheckId != checkId) {
+                return@launch
+            }
+            confirmationChecking = false
+            confirmationFailed = true
+            renderConfirmationState()
+            logConfirmationUiState("no_answer")
+        }
     }
 
     private fun queueOrSendApprovalCheck(
@@ -1477,6 +1506,9 @@ class GuardianApprovalActivity : AppCompatActivity() {
         receipt: GuardianApprovalWorkReceipt,
         connectionId: String
     ) {
+        // The service counts its limit from when it gets the request, which can be long after
+        // the check started if this screen had to register first.
+        awaitConfirmationAnswer(checkId)
         val request = Intent(action)
             .setPackage(packageName)
             .putExtra(EXTRA_GUARDIAN_PACKAGE, targetPackageName)
