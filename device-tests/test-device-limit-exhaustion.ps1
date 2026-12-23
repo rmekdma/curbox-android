@@ -6,7 +6,8 @@
     2. Ensures device is awake (Set-DeviceAwake $true).
     3. Injects test AppRule configuration with a 1-minute daily allowance limit and resets tracking epoch.
     4. Launches target app in advance and verifies it is running unblocked in the foreground.
-    5. Accumulates usage for 65~75 seconds while maintaining the app in foreground.
+    5. Uses the app for about 20 seconds, turns the screen off for 45 seconds, turns it on, and requires the
+       app in front again. The block must not come earlier than the allowance plus the measured screen off time.
     6. Verifies that upon exhausting the 1-minute allowance, the accessibility service recheck and wake scheduler
        automatically trigger GuardianApprovalActivity in real time without delay.
     7. Verifies that the lock screen UI correctly displays the '허용 시간 초과' (Available time exhausted / 사용 가능 시간 소진) reason.
@@ -17,7 +18,9 @@ param(
     [string]$TargetPackage = "com.woodenpharm.choseonggacha",
     [string]$TargetActivity = "",
     [int]$AllowedMinutes = 1,
-    [int]$MaxWaitSeconds = 95
+    [int]$MaxWaitSeconds = 95,
+    [int]$UseSecondsBeforeScreenOff = 20,
+    [int]$ScreenOffSeconds = 45
 )
 
 $ErrorActionPreference = "Stop"
@@ -74,6 +77,8 @@ try {
     Write-Step "3. Launching Target App ($TargetPackage) - Expecting Unblocked initially..."
     adb shell "am force-stop $TargetPackage" | Out-Null
     Start-Sleep -Milliseconds 500
+    # Read before the launch: no usage and no denial of this run can be older than this.
+    $limitSinceMs = Get-TestDeviceEpochTimeMs
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
 
     $launchSw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -94,19 +99,63 @@ try {
         $passedAll = $false
     }
 
-    Write-Step "4. Accumulating usage and monitoring for real-time Limit Exhaustion interception (up to ${MaxWaitSeconds}s)..."
-    Write-Host "Allowed time: ${AllowedMinutes} minute(s). Expecting GuardianApprovalActivity around 60~75 seconds." -ForegroundColor Cyan
-
     $pollSw = [System.Diagnostics.Stopwatch]::StartNew()
-    $limitSinceMs = Get-TestDeviceEpochTimeMs
+
+    Write-Step "3a. Using the app for ${UseSecondsBeforeScreenOff}s, then turning the screen off for ${ScreenOffSeconds}s..."
+    Start-Sleep -Seconds $UseSecondsBeforeScreenOff
+    $beforeOff = Assert-WindowFocus -ExpectedActivity $TargetPackage -PassThru
+    if (-not (Test-TargetAppFocused -RawFocus $beforeOff.RawFocus -PackageName $TargetPackage)) {
+        Write-Fail "Target app was not in front just before the screen went off. Focus: $($beforeOff.RawFocus)"
+        $passedAll = $false
+    }
+
+    Invoke-TestDeviceShell -Command "input keyevent 223" # SLEEP
+    $offWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $wakefulness = Get-DeviceWakefulness
+    while (-not (Test-DeviceScreenOff $wakefulness) -and $offWatch.Elapsed.TotalSeconds -lt 5) {
+        Start-Sleep -Milliseconds 500
+        $wakefulness = Get-DeviceWakefulness
+    }
+    if (-not (Test-DeviceScreenOff $wakefulness)) { throw "The screen did not turn off (mWakefulness=$wakefulness)." }
+    # The measured interval starts after the screen is seen off and ends before wake, so it is never too long.
+    $screenOffMs = Get-TestDeviceEpochTimeMs
+
+    for ($slept = 0; $slept -lt $ScreenOffSeconds; $slept += 5) {
+        Start-Sleep -Seconds ([math]::Min(5, $ScreenOffSeconds - $slept))
+        $wakefulness = Get-DeviceWakefulness
+        if (-not (Test-DeviceScreenOff $wakefulness)) { throw "The screen did not stay off (mWakefulness=$wakefulness)." }
+    }
+    $screenOnMs = Get-TestDeviceEpochTimeMs
+
+    Invoke-TestDeviceShell -Command "input keyevent 224" # WAKEUP
+    Invoke-TestDeviceShell -Command "wm dismiss-keyguard"
+    # mFocusedApp still names the app while the screen is off, so require the focused window.
+    $wakeWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 500
+        $afterWake = Assert-WindowFocus -ExpectedActivity $TargetPackage -PassThru
+        $targetBack = Test-TargetAppFocused -RawFocus $afterWake.RawFocus -PackageName $TargetPackage
+    } while (-not $targetBack -and $wakeWatch.Elapsed.TotalSeconds -lt 5)
+    if ($targetBack) {
+        Write-Success "Target app is in front again after the screen turned on."
+    } else {
+        Write-Fail "Target app is not in front after the screen turned on. Focus: $($afterWake.RawFocus)"
+        $passedAll = $false
+    }
+
+    $waitLimitSeconds = $MaxWaitSeconds + $ScreenOffSeconds
+    Write-Step "4. Accumulating usage and monitoring for real-time Limit Exhaustion interception (up to ${waitLimitSeconds}s)..."
+    Write-Host "Allowed time: ${AllowedMinutes} minute(s). Expecting GuardianApprovalActivity around $($AllowedMinutes * 60 + $ScreenOffSeconds) seconds after launch." -ForegroundColor Cyan
+
     $intercepted = $false
     $lastFocus = ""
 
-    while ($pollSw.Elapsed.TotalSeconds -lt $MaxWaitSeconds) {
+    while ($pollSw.Elapsed.TotalSeconds -lt $waitLimitSeconds) {
         $focusCheck = Assert-WindowFocus -ExpectedActivity "GuardianApprovalActivity" -PassThru
         $lastFocus = $focusCheck.RawFocus
         if ($focusCheck.Success) {
             $intercepted = $true
+            $blockedMs = Get-TestDeviceEpochTimeMs
             $elapsed = [math]::Round($pollSw.Elapsed.TotalSeconds, 1)
             Write-Success "GuardianApprovalActivity successfully intercepted screen after ${elapsed}s! Focus: $lastFocus"
 
@@ -119,12 +168,14 @@ try {
                 $passedAll = $false
             }
 
-            # Verify that usage accumulation was sustained for at least 55 seconds (lower bound)
-            if ($elapsed -lt 55) {
-                Write-Fail "Interception occurred prematurely after only ${elapsed}s (< 55s lower bound). Stale usage may have leaked."
-                $passedAll = $false
+            # Lower bound: the allowance of use plus the time the screen was off.
+            $timeCheck = Get-LimitBlockTimeCheck -LaunchMs $limitSinceMs -ScreenOffMs $screenOffMs -ScreenOnMs $screenOnMs `
+                -BlockedMs $blockedMs -AllowedMinutes $AllowedMinutes -RequiredOffSeconds $ScreenOffSeconds
+            if ($timeCheck.Success) {
+                Write-Success "Usage time verified: blocked $($timeCheck.ElapsedSeconds)s after launch, at least $($timeCheck.MinSeconds)s with $($timeCheck.ScreenOffSeconds)s screen off."
             } else {
-                Write-Success "Usage accumulation time verified: ${elapsed}s satisfies >= 55s threshold for 1-minute allowance."
+                Write-Fail $timeCheck.Reason
+                $passedAll = $false
             }
             break
         }
@@ -137,7 +188,7 @@ try {
 
         $currentElapsed = [int]$pollSw.Elapsed.TotalSeconds
         if ($currentElapsed % 10 -eq 0 -and $currentElapsed -gt 0) {
-            Write-Host "Accumulating usage: ${currentElapsed}s / ${MaxWaitSeconds}s (current focus: $lastFocus)"
+            Write-Host "Accumulating usage: ${currentElapsed}s / ${waitLimitSeconds}s (current focus: $lastFocus)"
             $serviceBoundNow = Test-AccessibilityServiceBound
             $enabledAccessibilityNow = Get-DeviceSecureSetting -Name "enabled_accessibility_services"
             Write-Host "[DIAGNOSTIC] Accessibility service at ${currentElapsed}s: bound=$serviceBoundNow; enabled=$($enabledAccessibilityNow -match 'AppBlockerService')"
@@ -167,7 +218,7 @@ try {
             & $pythonPath $diagnosticScript --serial $env:ANDROID_SERIAL --package $TargetPackage
         }
     } else {
-        Write-Fail "GuardianApprovalActivity did NOT intercept within ${MaxWaitSeconds}s. Last focus: $lastFocus"
+        Write-Fail "GuardianApprovalActivity did NOT intercept within ${waitLimitSeconds}s. Last focus: $lastFocus"
         $passedAll = $false
 
         $diagnosticScript = Join-Path (Split-Path -Parent $PSScriptRoot) ".scratch\diagnose-limit-ledger.py"
@@ -199,6 +250,13 @@ try {
     }
 
 } finally {
+    # A failure during the screen off phase must not leave the screen off.
+    try {
+        Invoke-TestDeviceShell -Command "input keyevent 224"
+        Invoke-TestDeviceShell -Command "wm dismiss-keyguard"
+    } catch {
+        Write-Host "[WARN] Could not turn the screen on: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
     Write-Step "Cleanup: Restoring original settings, stopping app, and resetting awake state..."
     Complete-DeviceTest -BackupPath $backupFile -TargetPackages @($TargetPackage) -AccessibilitySettings $accessibilityBackup
     Write-Success "Cleanup completed: original settings restored, target app stopped, returned to home."

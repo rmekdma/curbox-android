@@ -56,6 +56,9 @@
     - Get-GuardianCurrentTotalMinutes: Read the current total from the grant form UI dump
     - Test-ToastFromPackage: Find one toast record with the package and message
     - Get-GuardianDenialRuleNames: List the rules on the newest guardian screen log line
+    - Get-DeviceWakefulness: Read mWakefulness from the power service
+    - Test-DeviceScreenOff: Require a known wakefulness other than Awake
+    - Get-LimitBlockTimeCheck: Require a limit block no earlier than the allowance plus the screen off time
 #>
 
 # Optional script-scoped command seams keep helper tests offline. Production runs
@@ -315,6 +318,55 @@ function Set-DeviceAwake([bool]$Awake = $true) {
         Invoke-TestDeviceShell -Command "input keyevent 82" # UNLOCK / MENU
         Start-Sleep -Milliseconds 500
     }
+}
+
+# mWakefulness from `dumpsys power` (Awake, Dozing, Asleep, ...), or $null when the line is missing.
+function Get-DeviceWakefulness {
+    $dump = Get-TestDeviceShellOutput -Command "dumpsys power | grep 'mWakefulness='"
+    if ($dump -notmatch '\bmWakefulness=(\w+)') { return $null }
+    return $Matches[1]
+}
+
+# Every state but Awake counts as off. An unreadable state is not proof that the screen is off.
+function Test-DeviceScreenOff([string]$Wakefulness) {
+    return (-not [string]::IsNullOrEmpty($Wakefulness)) -and ($Wakefulness -ne "Awake")
+}
+
+<#
+.SYNOPSIS
+    Checks that a daily limit did not count the time the screen was off.
+.DESCRIPTION
+    All times are device epoch milliseconds. ScreenOffMs and ScreenOnMs must bound an
+    interval in which the screen was off the whole time. The block must come at least
+    the allowance (with 5 seconds of margin) plus that interval after the launch.
+    Fails when a time is missing or out of order, or the screen was off for less than
+    RequiredOffSeconds (1 second of clock slack), so a lost measurement cannot lower
+    the bound. Returns Success, Reason, ElapsedSeconds, ScreenOffSeconds, MinSeconds.
+#>
+function Get-LimitBlockTimeCheck(
+    [long]$LaunchMs,
+    [long]$ScreenOffMs,
+    [long]$ScreenOnMs,
+    [long]$BlockedMs,
+    [int]$AllowedMinutes,
+    [int]$RequiredOffSeconds
+) {
+    $result = [pscustomobject]@{ Success = $false; Reason = ""; ElapsedSeconds = 0.0; ScreenOffSeconds = 0.0; MinSeconds = 0.0 }
+    if ($LaunchMs -le 0 -or $ScreenOffMs -le $LaunchMs -or $ScreenOnMs -le $ScreenOffMs -or $BlockedMs -le $LaunchMs) {
+        $result.Reason = "A device time is missing or out of order (launch=$LaunchMs, off=$ScreenOffMs, on=$ScreenOnMs, blocked=$BlockedMs)."
+        return $result
+    }
+    $result.ElapsedSeconds = ($BlockedMs - $LaunchMs) / 1000.0
+    $result.ScreenOffSeconds = ($ScreenOnMs - $ScreenOffMs) / 1000.0
+    $result.MinSeconds = [math]::Max(5, ($AllowedMinutes * 60) - 5) + $result.ScreenOffSeconds
+    if ($RequiredOffSeconds -le 0 -or $result.ScreenOffSeconds -lt ($RequiredOffSeconds - 1)) {
+        $result.Reason = "The screen was off for $($result.ScreenOffSeconds)s, less than the required ${RequiredOffSeconds}s."
+    } elseif ($result.ElapsedSeconds -lt $result.MinSeconds) {
+        $result.Reason = "Blocked $($result.ElapsedSeconds)s after launch, before the $($result.MinSeconds)s lower bound. Screen off time or stale usage was counted."
+    } else {
+        $result.Success = $true
+    }
+    return $result
 }
 
 function Push-TempStringToDevice([string]$Content, [string]$RemotePath) {
