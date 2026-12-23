@@ -46,6 +46,9 @@ import neth.iecal.curbox.data.models.SettingsChangeDelayPrefs
 import neth.iecal.curbox.data.models.upgradeLegacyAppGroupConfigs
 import neth.iecal.curbox.data.models.upgradeLegacyKeywordGroupConfigs
 import neth.iecal.curbox.data.models.upgradeLegacyConfig
+import neth.iecal.curbox.data.models.lockedFocusGroup
+import neth.iecal.curbox.data.models.withFocusSession
+import neth.iecal.curbox.data.models.withManualFocusGroups
 import neth.iecal.curbox.domain.apprules.AppGroupMembershipTimeline
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
 import neth.iecal.curbox.hardcoded.normalized
@@ -844,8 +847,9 @@ class DataStoreManager(private val context: Context) {
         }
     }
 
+    /** Saves the focus groups. The group of a locked focus session stays as stored. */
     suspend fun updateManualFocusGroups(newGroup: List<ManualFocusGroup>){
-        settingsDataStore.updateData { it.copy(manualFocusGroups = newGroup) }
+        settingsDataStore.updateData { it.withManualFocusGroups(newGroup, System.currentTimeMillis()) }
     }
 
     /**
@@ -989,11 +993,22 @@ class DataStoreManager(private val context: Context) {
         updateGated(GatedSettingsField.AUTO_DND_GROUPS) { newGroups }
     }
     
-    suspend fun setManualFocusStateToActive(focusGroupId:String, durationInMs: Long){
-        settingsDataStore.updateData { it.copy(activeManualFocusGroupId = Pair(focusGroupId, System.currentTimeMillis() + durationInMs)) }
-    }
-    suspend fun setManualFocusStateToInactive(){
-        settingsDataStore.updateData { it.copy(activeManualFocusGroupId = Pair(null, 0)) }
+    /** Starts a focus session. Returns false and changes nothing while a locked one runs. */
+    suspend fun setManualFocusStateToActive(focusGroupId:String, durationInMs: Long): Boolean =
+        updateFocusSession { now -> Pair(focusGroupId, now + durationInMs) }
+
+    /** Ends the focus session. Returns false and changes nothing while it is locked. */
+    suspend fun setManualFocusStateToInactive(): Boolean =
+        updateFocusSession { Pair(null, 0L) }
+
+    private suspend fun updateFocusSession(session: (nowMs: Long) -> Pair<String?, Long>): Boolean {
+        var accepted = false
+        settingsDataStore.updateData { current ->
+            val now = System.currentTimeMillis()
+            accepted = current.lockedFocusGroup(now) == null
+            current.withFocusSession(session(now), now)
+        }
+        return accepted
     }
 
     suspend fun updateReelBlockerConfig(config: neth.iecal.curbox.data.models.ReelBlocker) {

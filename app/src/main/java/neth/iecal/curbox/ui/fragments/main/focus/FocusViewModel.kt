@@ -88,6 +88,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
 
     fun forceStopFocus(wasMidwayExit: Boolean = false){
         viewModelScope.launch {
+            if (!dataStoreManager.setManualFocusStateToInactive()) return@launch
             val runningSessions = statsDao.getRunningSessions()
             val now = System.currentTimeMillis()
             for (session in runningSessions) {
@@ -98,7 +99,6 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
                     statsDao.update(session.copy(status = 1, actualEndTimeInMillis = actEnd))
                 }
             }
-            dataStoreManager.setManualFocusStateToInactive()
             requestFocusBlockerRefresh()
         }
     }
@@ -113,16 +113,16 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
         val startTime = System.currentTimeMillis()
         val endTime = startTime + durationMs
         viewModelScope.launch {
+            val groupId = selectedGroup!!.groupId
+            if (!dataStoreManager.setManualFocusStateToActive(groupId, durationMs)) return@launch
             val session = neth.iecal.curbox.data.db.FocusStatsEntity(
-                groupId = selectedGroup!!.groupId,
+                groupId = groupId,
                 startTimeInMillis = startTime,
                 estimatedEndTimeInMillis = endTime,
                 actualEndTimeInMillis = 0L,
                 status = 0
             )
             statsDao.insert(session)
-            
-            dataStoreManager.setManualFocusStateToActive(selectedGroup!!.groupId, durationMs)
             requestFocusBlockerRefresh()
         }
     }
