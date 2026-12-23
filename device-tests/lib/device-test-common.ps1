@@ -423,12 +423,66 @@ function Set-DeviceUsageGeneration([long]$GenerationStartedAtMs = 0, [string]$Pa
     return $GenerationStartedAtMs
 }
 
+<#
+.SYNOPSIS
+    Lists how the stored app rule snapshot differs from the injected one.
+.DESCRIPTION
+    Every injected property of every group and rule must be stored with the same value,
+    and no other group or rule may remain. Array order is ignored. membershipHistory is
+    not compared because the app rewrites it when a group's apps change.
+#>
+function Get-AppRuleSnapshotMismatch($Expected, $Actual) {
+    foreach ($kind in 'appGroups', 'appRules') {
+        $wanted = @($Expected.$kind | Where-Object { $null -ne $_ })
+        $stored = @($Actual.$kind | Where-Object { $null -ne $_ })
+        $wantedIds = @($wanted | ForEach-Object { $_.id } | Sort-Object) -join ','
+        $storedIds = @($stored | ForEach-Object { $_.id } | Sort-Object) -join ','
+        if ($wantedIds -cne $storedIds) {
+            "$kind ids: injected [$wantedIds], stored [$storedIds]"
+            continue
+        }
+        foreach ($item in $wanted) {
+            $match = $stored | Where-Object { $_.id -ceq $item.id }
+            foreach ($property in $item.PSObject.Properties) {
+                if ($property.Name -eq 'membershipHistory') { continue }
+                $want = ConvertTo-CanonicalJsonText $property.Value
+                $got = ConvertTo-CanonicalJsonText $match.($property.Name)
+                if ($want -cne $got) { "$kind $($item.id).$($property.Name): injected $want, stored $got" }
+            }
+        }
+    }
+}
+
+# Text form of a parsed JSON value that ignores property order, array order, and null properties.
+function ConvertTo-CanonicalJsonText($Value) {
+    if ($null -eq $Value) { return 'null' }
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
+        $fields = @($Value.PSObject.Properties | Where-Object { $null -ne $_.Value } | Sort-Object Name |
+            ForEach-Object { "$($_.Name):$(ConvertTo-CanonicalJsonText $_.Value)" })
+        return "{$($fields -join ',')}"
+    }
+    if ($Value -is [System.Array]) {
+        $items = @($Value | ForEach-Object { ConvertTo-CanonicalJsonText $_ } | Sort-Object)
+        return "[$($items -join ',')]"
+    }
+    return "$Value"
+}
+
+<#
+.SYNOPSIS
+    Applies an app rule snapshot through the debug BootReceiver and checks that it was stored.
+.DESCRIPTION
+    Throws when settings.json does not hold the injected rules within ApplyTimeoutSeconds,
+    for example when the app rejects the snapshot or delays it behind the change gate.
+    It does not check that the accessibility service already uses them.
+#>
 function Inject-TestAppRules(
     $AppRuleSnapshot,
     [string]$PackageName = "neth.iecal.curbox.debug",
     [long]$UsageGenerationStartedAtMs = 0,
     $AppRuleRolloverState = $null,
-    [switch]$PreserveOverrides
+    [switch]$PreserveOverrides,
+    [int]$ApplyTimeoutSeconds = 5
 ) {
     if (-not $PreserveOverrides) {
         Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.action.CLEAR_TEST_APP_RULE_OVERRIDES -p $PackageName"
@@ -460,6 +514,17 @@ function Inject-TestAppRules(
     Invoke-TestDeviceShell -Command "rm -f /data/local/tmp/app_rules_inject.json /data/local/tmp/inject.sh"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
     Start-Sleep -Seconds 1
+
+    # The broadcast has no result, so read the settings back.
+    $expected = $rulesSnapshotJson | ConvertFrom-Json
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        $settings = Get-DeviceSettings -PackageName $PackageName -AsObject
+        $mismatch = @(Get-AppRuleSnapshotMismatch -Expected $expected -Actual $settings.appRuleSnapshot)
+        if ($mismatch.Count -eq 0) { return }
+        Start-Sleep -Milliseconds 250
+    } while ($watch.Elapsed.TotalSeconds -lt $ApplyTimeoutSeconds)
+    throw "Test app rules were not applied: $($mismatch -join '; ')"
 }
 
 function Clear-TestAppRules([string]$PackageName = "neth.iecal.curbox.debug") {
@@ -835,8 +900,29 @@ function Get-BlockOverlayWindowCount([string]$WindowDump) {
     return [regex]::Matches($WindowDump, '\bty=(?:ACCESSIBILITY_OVERLAY|2032)\b').Count
 }
 
+# Keep the pattern in single quotes: PowerShell 5.1 drops double quotes from adb arguments.
+$script:BlockOverlayWindowQuery = "dumpsys window | grep -E 'ty=ACCESSIBILITY_OVERLAY|ty=2032'"
+
 function Get-TestDeviceBlockOverlayCount {
-    $dump = Get-TestDeviceShellOutput -Command 'dumpsys window | grep -E "ty=ACCESSIBILITY_OVERLAY|ty=2032"'
+    $dump = Get-TestDeviceShellOutput -Command $script:BlockOverlayWindowQuery
+    return Get-BlockOverlayWindowCount -WindowDump $dump
+}
+
+<#
+.SYNOPSIS
+    Launches an app and returns the overlay count of the first device sample that saw one.
+.DESCRIPTION
+    A denial keeps the overlay up for well under a second, so the sampling loop runs on
+    the device in the same shell as the launch. Returns 0 when no sample saw it.
+#>
+function Start-TestAppSamplingBlockOverlay(
+    [string]$PackageName,
+    [string]$ActivityName = "",
+    [int]$MaxSamples = 100
+) {
+    $launch = Get-TestAppLaunchCommand -PackageName $PackageName -ActivityName $ActivityName
+    $loop = "i=0; while [ `$i -lt $MaxSamples ]; do $script:BlockOverlayWindowQuery && break; i=`$((i+1)); done"
+    $dump = Get-TestDeviceShellOutput -Command "$launch >/dev/null 2>&1; $loop"
     return Get-BlockOverlayWindowCount -WindowDump $dump
 }
 
@@ -850,7 +936,8 @@ function Get-TestDeviceDenialFlowSummary([string]$TargetPackage, [long]$SinceMs 
     Waits until a denial flow after SinceMs finished and the guardian screen has focus.
 .DESCRIPTION
     Focus alone can pass on a guardian screen left over from an earlier step, so the
-    wait also needs the START order from logcat. Take SinceMs with
+    wait also needs the START order from logcat. A guardian screen that opened without
+    Home after SinceMs (Summary.Violations) fails the wait. Take SinceMs with
     Get-TestDeviceEpochTimeMs before launching the denied app.
     Returns Success, Summary, Focus, and ElapsedSeconds.
 #>
@@ -865,7 +952,7 @@ function Wait-ForDenialFlow(
     do {
         $summary = Get-TestDeviceDenialFlowSummary -TargetPackage $TargetPackage -SinceMs $SinceMs
         $focus = Assert-WindowFocus -ExpectedActivity "GuardianApprovalActivity" -PassThru
-        $success = ($summary.Flows -ge $ExpectedFlows) -and $focus.Success
+        $success = ($summary.Flows -ge $ExpectedFlows) -and ($summary.Violations -eq 0) -and $focus.Success
         if (-not $success) { Start-Sleep -Milliseconds $PollIntervalMilliseconds }
     } while (-not $success -and $watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     return [pscustomobject]@{
