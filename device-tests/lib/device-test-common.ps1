@@ -50,6 +50,12 @@
     - Wait-ForDenialFlow: Wait for a finished denial flow after a start time and guardian focus
     - Get-BlockOverlayWindowCount: Count block overlay windows (ty=ACCESSIBILITY_OVERLAY or 2032) in a window dump
     - Get-TestDeviceBlockOverlayCount: Read the window dump from the device and count block overlay windows
+    - Start-TestAppSamplingBlockOverlay: Launch an app and count block overlay windows while the denial shows them
+    - Test-TargetAppFocused: Require the app itself in the focused window
+    - Get-EarlyGuardianStartCount: Count guardian screen starts before a planned time
+    - Get-GuardianCurrentTotalMinutes: Read the current total from the grant form UI dump
+    - Test-ToastFromPackage: Find one toast record with the package and message
+    - Get-GuardianDenialRuleNames: List the rules on the newest guardian screen log line
 #>
 
 # Optional script-scoped command seams keep helper tests offline. Production runs
