@@ -121,8 +121,18 @@ fun requestPermission(curboxPackage: String) {
 ```
 
 The user sees a dialog naming your app and finishes with Allow or Deny. You can check the current
-state any time with `api.isGranted` (false when the user has not allowed you, has removed you, or
-has turned the whole API off).
+state any time with `api.isGranted` (false when the user has not allowed you, has removed you, has
+turned the whole API off, or needs to allow you again with the guardian password).
+
+### Guardian password
+
+When the user has set a guardian password, Allow also asks for that password. A wrong password or
+Cancel counts as Deny and saves nothing.
+
+Your app may need to be allowed again. While a guardian password exists, Curbox only counts an
+approval that was confirmed with a guardian password. Approvals given before the password was set,
+or by an older Curbox version, stop working: `isGranted` returns false and `execute` returns
+`DENIED`. Launch the permission request again to fix this.
 
 > Binder calls run on a pool thread and may block briefly while Curbox writes its settings. Call
 > `execute`, `query` and `list` off your main thread.
