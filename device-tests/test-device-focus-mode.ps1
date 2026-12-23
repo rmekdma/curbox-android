@@ -187,6 +187,7 @@ try {
     $initialPid = Get-DeviceProcessPid -ProcessName $serviceProcess
     if (-not $initialPid) { throw "Could not find the PID of $serviceProcess." }
     # On some devices run-as kill leaves the process alive, so this step needs the crash fallback.
+    $serviceKilled = $true
     Stop-ServiceProcess -TargetPid $initialPid -ProcessName $serviceProcess -AllowCrashFallback | Out-Null
     $recoveryWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $newPid = $null
@@ -216,6 +217,10 @@ try {
 } finally {
     Write-Step "5. Restoring settings, accessibility state, and the test apps..."
     try {
+        if ($serviceKilled) {
+            # A failure here must not skip the restore below.
+            try { Close-CrashLogScreen } catch { Write-Host "[WARN] Could not close the crash screen: $($_.Exception.Message)" -ForegroundColor Yellow }
+        }
         Complete-DeviceTest -BackupPath $backupFile -TargetPackages @($TargetPackage, $OtherPackage) -AccessibilitySettings $accessibilityBackup
     } finally {
         if ([string]::IsNullOrWhiteSpace($previousAndroidSerial)) {

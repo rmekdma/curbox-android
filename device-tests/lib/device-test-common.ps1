@@ -33,7 +33,8 @@
     - Set-DeviceGuardianAuthConfig: Inject GuardianAuthConfig into device settings.json with proper 660 permissions and broadcast refresh
     - Set-DeviceUseDayResetTime: Update the test device use-day reset clock and refresh the blocker
     - Get-DeviceProcessPid: Query running process PID from ps/ps -ef
-    - Test-AccessibilityServiceBound: Verify whether accessibility service is bound
+    - Test-AccessibilityServiceBound: Verify that the accessibility service is bound and not marked as crashed
+    - Close-CrashLogScreen: Close the crash screen that a killed service leaves in the Curbox task
     - Stop-ServiceProcess: Terminate or induce crash on target process PID
     - Restart-DeviceAccessibilityServiceIfEnabled: Rebind the service only when it was enabled in the saved baseline
     - Enable-AccessibilityService: Ensure accessibility service is enabled in secure settings
@@ -1564,6 +1565,11 @@ function Test-AccessibilityServiceBound(
     [string]$ActivityServicesOutput = ""
 ) {
     $component = "$PackageName/$ServiceName"
+    if (-not $PSBoundParameters.ContainsKey('DumpsysOutput') -and -not $PSBoundParameters.ContainsKey('ActivityServicesOutput')) {
+        $DumpsysOutput = (adb shell "dumpsys accessibility" | Out-String)
+    }
+    # Android can list a service as bound and crashed at once. It then sends the service no events, so nothing is blocked.
+    if ($DumpsysOutput -match "(?m)^\s*Crashed services:.*\{$([regex]::Escape($component))\}") { return $false }
     if (-not $PSBoundParameters.ContainsKey('ActivityServicesOutput')) {
         $ActivityServicesOutput = (adb shell "dumpsys activity services $component" | Out-String)
     }
@@ -1600,6 +1606,17 @@ function Stop-ServiceProcess([int]$TargetPid, [string]$ProcessName = "neth.iecal
         adb shell "am crash $TargetPid" | Out-Null
     }
     return $true
+}
+
+# The crash screen stays in the Curbox task and covers the app the next time a script opens it.
+function Close-CrashLogScreen([string]$PackageName = "neth.iecal.curbox.debug") {
+    Invoke-TestDeviceShell -Command "am start -n $PackageName/neth.iecal.curbox.ui.activity.FragmentActivity"
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        Start-Sleep -Seconds 2
+        if ((Get-TestDeviceShellOutput -Command "dumpsys window | grep mCurrentFocus") -notmatch 'CrashLogActivity') { return }
+        Invoke-TestDeviceShell -Command "input keyevent 4" # BACK
+    }
+    Write-Host "[WARN] The Curbox crash screen may still be open." -ForegroundColor Yellow
 }
 
 function Restart-TestCurboxCold(
