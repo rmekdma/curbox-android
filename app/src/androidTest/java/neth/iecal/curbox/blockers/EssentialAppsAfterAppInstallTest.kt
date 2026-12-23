@@ -1,6 +1,9 @@
 package neth.iecal.curbox.blockers
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -24,8 +27,10 @@ import neth.iecal.curbox.domain.apprules.ForegroundFacts
 import neth.iecal.curbox.domain.apprules.ForegroundReadState
 import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.SignalFact
+import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CopyOnWriteArrayList
@@ -93,6 +98,102 @@ class EssentialAppsAfterAppInstallTest {
         }
     }
 
+    @Test
+    fun aNewLauncherIsLeftAloneWhenAScreenCheckReadItFirst() {
+        Fixture(allowedMinutes = 1L).use { fixture ->
+            fixture.essential = setOf(OLD_LAUNCHER, NEW_LAUNCHER)
+            fixture.runScreenCheck()
+
+            fixture.installNewLauncher()
+
+            fixture.assertNewLauncherIsLeftAlone()
+        }
+    }
+
+    @Test
+    fun anAppThatStopsBeingALauncherIsCoveredAgain() {
+        Fixture(allowedMinutes = 1L, essentialAtStart = setOf(OLD_LAUNCHER, NEW_LAUNCHER)).use { fixture ->
+            fixture.essential = setOf(OLD_LAUNCHER)
+            fixture.reportPackageChange()
+
+            fixture.bringToFront(NEW_LAUNCHER)
+
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+            assertEquals(listOf(NEW_LAUNCHER), fixture.windows.shown.toList())
+        }
+    }
+
+    @Test
+    fun anInstallThatLeavesTheEssentialAppsAloneDoesNotApplyTheRulesAgain() {
+        Fixture(allowedMinutes = 1L).use { fixture ->
+            val applied = AtomicInteger()
+            fixture.blocker.runtimePublicationBeforeWorkerHandoff = { applied.incrementAndGet() }
+            fixture.launchable = setOf(OTHER_APP, "com.example.newapp")
+
+            fixture.reportPackageChange()
+
+            assertEquals(0, applied.get())
+        }
+    }
+
+    /** A failed read has no Home app in its fallback, so the rules must keep the last good set. */
+    @Test
+    fun theOldLauncherIsNotCoveredWhenTheAppsCannotBeReadAfterAnInstall() {
+        Fixture(allowedMinutes = 1L).use { fixture ->
+            fixture.essentialReadFails = true
+            fixture.reportPackageChange()
+
+            fixture.bringToFront(OLD_LAUNCHER)
+            awaitQuiescent(fixture.blocker)
+            assertEquals("covered apps", emptyList<String>(), fixture.windows.shown.toList())
+            assertEquals("Home presses", 0, fixture.homePresses())
+
+            fixture.bringToFront(OTHER_APP)
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+            assertEquals(listOf(OTHER_APP), fixture.windows.shown.toList())
+        }
+    }
+
+    /** An empty answer would look like a device with no Home app. */
+    @Test
+    fun theServiceReportsAFailedLauncherQueryAsAFailedRead() {
+        val context = FailingPackageManagerContext(
+            InstrumentationRegistry.getInstrumentation().targetContext
+        )
+        val service = WrappedService().also { it.attach(context) }
+        val reader = DefaultAppRuleDepsFactory.create(
+            service,
+            AppRuleDepsContext(
+                wallClockMs = System::currentTimeMillis,
+                elapsedRealtimeMs = SystemClock::elapsedRealtime,
+                rolloverWallClockMs = System::currentTimeMillis,
+                onNonFatalError = {}
+            )
+        ).packageScopeReader
+        context.fails = true
+
+        assertThrows(IllegalStateException::class.java) { reader.readEssentialPackages() }
+    }
+
+    private class FailingPackageManagerContext(base: Context) : ContextWrapper(base) {
+        @Volatile var fails = false
+
+        override fun getApplicationContext(): Context = this
+
+        override fun getPackageManager(): PackageManager {
+            check(!fails) { "package manager is unavailable" }
+            return super.getPackageManager()
+        }
+    }
+
+    private class WrappedService : BaseBlockingService() {
+        fun attach(context: Context) {
+            attachBaseContext(context)
+        }
+    }
+
     private class ChangingSettings(initial: Settings) : AppRuleSettingsInput {
         private val current = MutableStateFlow(initial)
 
@@ -141,7 +242,10 @@ class EssentialAppsAfterAppInstallTest {
         override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) = Unit
     }
 
-    private class Fixture(allowedMinutes: Long) : AutoCloseable {
+    private class Fixture(
+        allowedMinutes: Long,
+        essentialAtStart: Set<String> = setOf(OLD_LAUNCHER)
+    ) : AutoCloseable {
         private val instrumentation = InstrumentationRegistry.getInstrumentation()
         private val service = RecordingService().also {
             it.attach(instrumentation.targetContext)
@@ -166,7 +270,9 @@ class EssentialAppsAfterAppInstallTest {
         )
 
         @Volatile private var front: String? = null
-        @Volatile private var essential = setOf(OLD_LAUNCHER)
+        @Volatile var essential = essentialAtStart
+        @Volatile var essentialReadFails = false
+        @Volatile var launchable = setOf(OTHER_APP)
         private val essentialReads = AtomicInteger()
         val windows = RecordingBlockOverlayWindows()
         private val effects = RecordingEffects()
@@ -185,9 +291,10 @@ class EssentialAppsAfterAppInstallTest {
                         settingsInput = settings,
                         sessionRepository = sessions,
                         packageScopeReader = AppRulePackageScopeReader(
-                            launchableReader = { setOf(OTHER_APP) },
+                            launchableReader = { launchable },
                             essentialReader = {
                                 essentialReads.incrementAndGet()
+                                check(!essentialReadFails) { "essential apps are unavailable" }
                                 essential
                             }
                         ),
@@ -209,6 +316,11 @@ class EssentialAppsAfterAppInstallTest {
         /** The new launcher joins the essential apps and the system reports the install. */
         fun installNewLauncher() {
             essential = setOf(OLD_LAUNCHER, NEW_LAUNCHER)
+            reportPackageChange()
+        }
+
+        /** The system reports an installed, removed or updated app. */
+        fun reportPackageChange() {
             val readsBefore = essentialReads.get()
             service.deliverPackageAdded()
             // The first read belongs to the package change. A second one follows only after
@@ -220,6 +332,23 @@ class EssentialAppsAfterAppInstallTest {
             }
             awaitQuiescent(blocker)
         }
+
+        /**
+         * A screen check reads and stores the essential apps. The one minute job runs the same
+         * check, so it can see a new app before the install is handled.
+         */
+        fun runScreenCheck() {
+            val readsBefore = essentialReads.get()
+            service.deliverUserPresent()
+            val deadline = SystemClock.elapsedRealtime() + 10_000L
+            while (essentialReads.get() == readsBefore) {
+                check(SystemClock.elapsedRealtime() < deadline) { "the screen was not checked" }
+                SystemClock.sleep(10L)
+            }
+            awaitQuiescent(blocker)
+        }
+
+        fun homePresses(): Int = effects.homeCount.get()
 
         fun saveAnotherSetting() {
             settings.change {
