@@ -71,8 +71,6 @@ class UsageRecordRandomOrderTest {
     private fun generate(seed: Long): List<Step> {
         val random = Random(seed)
         var shown = emptyList<String>()
-        // 짝수 seed는 믿을 수 없는 window 목록을 만들지 않아 약속 4까지 본다.
-        val reliableOnly = seed % 2 == 0L
         return List(STEPS) {
             val action = when (random.nextInt(100)) {
                 in 0..27 -> front(APPS.random(random))
@@ -95,8 +93,6 @@ class UsageRecordRandomOrderTest {
                     rejected = random.nextInt(4) == 0,
                     homeDuring = random.nextInt(3) == 0
                 )
-            }.let {
-                if (reliableOnly && it is Action.Look) it.copy(list = ListQuality.RELIABLE) else it
             }
             if (action is Action.Look && action.list == ListQuality.RELIABLE) {
                 shown = (action.listed - LAUNCHER).toList()
@@ -603,11 +599,18 @@ class UsageRecordRandomOrderTest {
             .toLocalDate()
 
         /**
-         * 약속 4를 볼 수 있는 step 목록인지. 일부만 읽은 목록에서 빠진 app의 기록을 지금 code는 끝낼 수
-         * 있다. 어떻게 셀지 아직 정하지 않았다(ticket 35).
+         * 약속 4를 볼 수 있는 step 목록인지. 일부만 읽은 목록이 다른 app의 이름을 담고 있으면 지금 code는
+         * 목록에서 빠진, 보이던 app의 기록을 끝낸다. 어떻게 셀지 아직 정하지 않아(ticket 35) 이 모양만 뺀다.
          */
-        private fun promisesTime(steps: List<Step>): Boolean =
-            steps.none { it.action is Action.Look && it.action.list != ListQuality.RELIABLE }
+        private fun promisesTime(steps: List<Step>): Boolean {
+            val oracle = Oracle()
+            return steps.none { (_, action) ->
+                val shown = APPS.filter { oracle.shown(it) != null }.toSet()
+                oracle.observe(if (action is Action.Settle && action.homeDuring) HOME else action, 0L)
+                action is Action.Look && action.list == ListQuality.UNKNOWN_SLOT &&
+                    (action.listed - LAUNCHER).let { it.isNotEmpty() && !it.containsAll(shown) }
+            }
+        }
 
         const val SEEDS = 300L
         const val STEPS = 50
