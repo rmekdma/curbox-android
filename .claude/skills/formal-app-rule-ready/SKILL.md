@@ -1,11 +1,11 @@
 ---
 name: formal-app-rule-ready
-description: 설정 collector의 첫 값이 연결을 ready로 만드는 흐름, owner가 collector 값을 낡은 값으로 덮어쓰지 않는지, 보호자 화면 auto-dismiss가 저장소보다 낡은 설정의 평가로 나가지 않는지 TLA+로 model check한다. AppRuleBlocker setup, 설정 collector(collectSettingsWithRetry), applyFirstSettings, publishGuardianDismissal, refresh trigger, guardian gate를 바꾸거나 R1, E1a 작업을 할 때 쓴다. 재연결 때 옛 연결의 refreshLane 점유자를 기다리는 문제(SC2, C1b)는 setup이 single-use가 되어(c57d3325) 코드에서 일어날 수 없으므로 model을 폐기했다. 초기 읽기와 그 NoRegress 발견도 SC2가 지웠다(retired/).
+description: 설정 collector의 첫 값이 연결을 ready로 만드는 흐름, owner가 collector 값을 낡은 값으로 덮어쓰지 않는지, 보호자 화면 auto-dismiss가 저장소보다 낡은 설정의 평가로 나가지 않는지 TLA+로 model check한다. AppRuleBlocker setup, 설정 collector(collectSettingsWithRetry), applyFirstSettings, publishGuardianDismissal, refresh trigger, guardian gate를 바꾸거나 R1, E1a 작업을 할 때 쓴다. 보호자 승인 뒤 보호자 화면과 서비스가 주고받는 확인(GuardianApprovalActivity의 확인, 재시도, 재등록, timer, GuardianApprovalCoordinator, service connection id, check id)을 바꿀 때도 쓴다. 재연결 때 옛 연결의 refreshLane 점유자를 기다리는 문제(SC2, C1b)는 setup이 single-use가 되어(c57d3325) 코드에서 일어날 수 없으므로 model을 폐기했다. 초기 읽기와 그 NoRegress 발견도 SC2가 지웠다(retired/).
 ---
 
 # formal-app-rule-ready
 
-app rule의 설정 적용과 보호자 auto-dismiss를 TLA+로 확인한다. 실제 Kotlin 코드를 돌리지 않는 model check다. spec은 둘이다: `SettingsOwner.tla`(collector의 첫 값이 연결을 ready로 만들고, main owner가 이후 값을 적용하고, 보호자 gate가 ALLOWED를 내는 흐름)와 `GuardianDismissal.tla`(auto-dismiss의 낡은 평가). 둘 다 연결 1개를 모델링하고, 그 가정은 이제 코드가 지킨다: `AppRuleBlocker.setup`은 instance당 한 번, destroy 뒤에는 받지 않는다(ARB:667-670, `c57d3325`). 별도의 초기 읽기는 SC2가 지웠다. collector 앞에서 한 번 돌던 `prepare`(compaction)는 `30f93946`이 지웠다.
+app rule의 설정 적용, 보호자 auto-dismiss, 보호자 승인 뒤의 확인을 TLA+로 확인한다. 실제 Kotlin 코드를 돌리지 않는 model check다. spec은 셋이다: `GuardianConfirmation.tla`(아래 마지막 section)와 `SettingsOwner.tla`(collector의 첫 값이 연결을 ready로 만들고, main owner가 이후 값을 적용하고, 보호자 gate가 ALLOWED를 내는 흐름)와 `GuardianDismissal.tla`(auto-dismiss의 낡은 평가). 뒤의 둘은 연결 1개를 모델링하고, 그 가정은 이제 코드가 지킨다: `AppRuleBlocker.setup`은 instance당 한 번, destroy 뒤에는 받지 않는다(ARB:667-670, `c57d3325`). 별도의 초기 읽기는 SC2가 지웠다. collector 앞에서 한 번 돌던 `prepare`(compaction)는 `30f93946`이 지웠다.
 `verify-app-rules`도 TLC model check다(규칙 집계와 보호자 승인 offer). commit하지 않은 local skill이라 다른 checkout에는 없다. 둘 다 형식 검증이고 범위가 다르다. 기기 test(`AppRuleReadyOnFirstSettingsTest`, `AppRuleBlockerDestroyFaultRedTest`)를 대체하지 않는다.
 
 ## 실행
@@ -16,19 +16,20 @@ repo root에서 한 명령(Git Bash 기준, 확인함):
 /c/Users/DELL/.pixi/bin/python.exe .claude/skills/formal-app-rule-ready/run_checks.py
 ```
 
-- 인자 없이 돌리면 모든 row를 돈다(55 row, 동시 작업 4개로 131초(2026-12-24)). 고치는 동안은 filter로 관련 row만 돌리고, 끝낼 때 전체를 한 번 돌려라.
+- 인자 없이 돌리면 모든 row를 돈다(87 row. 앞의 55 row는 동시 작업 4개로 131초, `GuardianConfirmation`의 32 row는 약 80초였다(2026-12-24)). 고치는 동안은 filter로 관련 row만 돌리고, 끝낼 때 전체를 한 번 돌려라.
 - row 4개를 동시에, 하나에 TLC worker 1개로 돌린다. worker가 1개라 state 수와 depth가 매번 같다. `TLC_JOBS`, `TLC_WORKERS`, `TLC_HEAP_MB`로 바꾼다. heap을 너무 줄이면 바로 실패하지 않고 GC만 돌며 오래 멈춰 있을 수 있다.
 - filter: `run_checks.py GuardianDismissal`처럼 spec 이름이나 label의 일부를 준다(label에도 걸린다). 맞는 row가 없으면 exit code 2다.
 - 마지막 줄 `ALL ROWS MATCH`와 exit code 0이면 모든 row가 기대와 같다. `violated`가 기대인 row는 TLC가 trace를 찾아야 통과다. 실패할 수 없는 check는 아무것도 증명하지 않는다.
 - results 정책: filter로 돌려도 `results/<spec>.tsv`에서 돌린 row만 바꾸고 나머지는 둔다(checks-*.tsv 순서, checks에서 사라진 label은 버린다). `results/*.tsv`만 tracked이고, `results/*.txt`(TLC 전체 출력, 시각과 pid가 찍힌다)는 `.gitignore`다. 같은 코드로 연달아 두 번 돌려도 `git status`가 변하지 않는다. `cfg/`도 매번 같은 내용이라 tracked다.
 - Java: `C:\Program Files\Eclipse Adoptium\jre-25.0.3.9-hotspot\bin\java.exe`. Jar: `C:\Users\DELL\.tla\tla2tools.jar`. `TLA_JAVA`, `TLA_JAR`로 바꾼다. TLC 상태 파일은 temp dir(`TLC_META`)에 쓰고 repo에 남기지 않는다.
 - TLC 버전: jar가 `TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)`로 찍는다. tla2tools release 번호로는 v1.7.4다. jar의 SHA-256은 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`이다.
-- 남은 두 spec은 모두 INVARIANT(safety)이고 fairness를 쓰지 않는다. `run_checks.py`는 `PROPERTY`(temporal, fairness 필요) row도 돌릴 수 있지만 지금 쓰는 row는 없다.
+- 세 spec 모두 INVARIANT(safety)이고 fairness를 쓰지 않는다. `run_checks.py`는 `PROPERTY`(temporal, fairness 필요) row도 돌릴 수 있지만 지금 쓰는 row는 없다.
 
 ## sync commit
 
 | spec | sync commit | 근거 |
 | --- | --- | --- |
+| `GuardianConfirmation.tla` | `e00e44e9` | 처음 만든 spec이다. `remap_lines.py`는 이 `.tla`를 옮기지 않고 아래 `GuardianConfirmation` section도 건너뛴다. line 번호는 손으로 옮긴다. |
 | `SettingsOwner.tla` | `111a90a6` | 이전 `72681d57`(step을 바꾸지 않았다. 맨 아래 memo), `7dbac63e`(step을 바꾸지 않았다. 맨 아래 2026-12-23 memo), `9f150a9a`(receiver 격리만 더했다. 맨 아래 memo), 이전 `c09fccd6`(`c09fccd6..9f150a9a`의 app code 변경은 P1이다. step을 바꾸지 않았다. 맨 아래 2026-12-22 memo), `c04ccaf6`(`c04ccaf6..c09fccd6`의 app code 변경은 lock과 permit과 drain 제거, A2, ticket 10, SC3, SC4다. 모두 이 model의 step을 바꾸지 않았다. 맨 아래 2026-12-17 memo), `e0f48565`(그 사이 변경은 c1b-b 하나다. `refreshMutex`를 `refreshLane`으로 바꿨고 `withLock` 네 자리가 1:1로 옮겨졌다. 맨 아래 c1b-b memo), `d24e307e`, `5cfa52a5`, `87850621`(그때 이름은 `SettingsOwnerInitRead.tla`), 그 전 `55047088`, `f461393e`. `d24e307e..e0f48565`의 app code 변경은 `AppRuleBlocker.kt`의 `publishGuardianDismissal`과 `guardianDismissalIntent`뿐이고(c1b-a) 이 model에는 dismissal이 없어서 step이 그대로다(맨 아래 c1b-a memo). `5cfa52a5..d24e307e`는 `AppRuleBlocker.kt`만 바뀌었고(2b, 2c, 2d, 04d, 14a) 이 model의 step은 그대로다(맨 아래 2026-12-16 memo). `87850621..5cfa52a5`의 ARB 변경은 SC2 하나다. 초기 읽기(`readInitial`과 그 post)를 지우고, setup 도입부 KDoc과 주석을 고쳤다. collector 본문과 `applyFirstSettings`의 guard는 그대로다. model에서는 `InitRead`와 그 step을 지웠다. |
 | `GuardianDismissal.tla` | `111a90a6` | 이전 `72681d57`(step을 바꾸지 않았다. 맨 아래 memo), `7dbac63e`(step을 바꾸지 않았다. 맨 아래 2026-12-23 memo), `9f150a9a`(receiver 격리만 더했다. 맨 아래 memo), 이전 `c09fccd6`(`c09fccd6..9f150a9a`의 app code 변경은 P1이다. step을 바꾸지 않았다. 맨 아래 2026-12-22 memo), `c04ccaf6`(`c04ccaf6..c09fccd6`의 app code 변경은 lock과 permit과 drain 제거, A2, ticket 10, SC3, SC4다. 모두 이 model의 step을 바꾸지 않았다. 맨 아래 2026-12-17 memo), `e0f48565`(c1b-b는 step을 바꾸지 않았다. 맨 아래 c1b-b memo). `d24e307e..e0f48565`는 c1b-a 하나다. 두 번째 확인과 `sendBroadcast`가 main 한 task가 되어 `DDecide`가 확인과 전송을 한 step으로 그리는 것이 지금 코드와 맞는다. 옛 코드 모양은 `SplitSend=TRUE`로 고른다(맨 아래 c1b-a memo). 이전 `d24e307e`, `5cfa52a5`, `87850621`, `55047088`, `22856afe`. `5cfa52a5..d24e307e`는 `DismissFreshAtCause`의 trigger 경로를 바꾸지 않았고 step은 그대로다(2b의 timeout은 main task로 옮겼고, 2c의 outcome 사슬은 `DRead`/`DDecide`의 모양과 같다. 맨 아래 memo). B(`ba355401`)는 22856afe에 이미 들어 있다. SC2는 setup과 collector 근처만 바꿨고 trigger, dismissal, gate 경로는 건드리지 않았다. model step은 그대로이고 line 번호와 `AppRuleDeps.kt`의 `readCurrent` 위치만 옮겼다. |
 
@@ -167,6 +168,55 @@ line은 `c04ccaf6` 표를 `remap_lines.py`로 옮겼고(바뀌지 않은 줄만 
 - `SettingsOwner`가 코드보다 넓게 잡은 곳(안전 property에는 보수적이다): (1) 보호자 outcome을 ALLOWED 상태에서도 만들고 gate도 거친다. 코드는 CHECKING에서만 평가를 대기시킨다(ARB:2958-2966, 그 밖은 CHECK_NOT_CURRENT). 그래서 `NoAllowedThenFailed`는 코드가 못 가는 상태에서도 본다. (2) 보호자 refresh(`GLaunch`)를 ready이고 확인 중이면 언제든 낸다. 코드는 모두 `launchGuardianRuntimeRefresh`(ARB:2801)로 낸다: 확인 시작(ARB:2663), 거절 뒤 재개(2693), WORKER_REPLACED(3126, 3267, 3467), 평가 창 만료(3152, 3196, 3274, 3472) 때만이다. 앞의 확인 시작과 재개를 뺀 호출은 이제 main outcome task 안에서 나간다. (3) 적용한 설정은 항상 새 snapshot이다. 코드는 invalid snapshot이면 revision만 올리고 옛 snapshot을 남긴다(ARB:3792-3800, 3810).
 - `SettingsOwner`가 다루지 않는 것: WORKER_REPLACED(코드에서는 일어난다. 하지만 offer도 실패도 없이 trigger 하나만 내서 outcome drop과 `GLaunch`의 합에 든다. 근거는 아래 2026-12-16 memo), trigger가 받아들여지지 않을 때 `failGuardianCheckIfCurrent`(ARB:2834-2836, 연결이 끝났을 때만 일어나므로 `NoRuntimeRefusalFail`이 이 경로를 보지 못한다), package scope write(`writePackageScope`는 d43857c6 뒤 revision 비교 없이 owner에서 쓴다), `publishGuardianDismissal`(ARB:2868-2956).
 - `publishGuardianDismissal`(ARB:2868-2956)은 `GuardianDismissal.tla`가 다룬다(위 section). `SettingsOwner`에는 여전히 dismissal이 없다.
+
+## GuardianConfirmation.tla (보호자 승인 뒤의 확인)
+
+질문: 승인을 저장한 뒤 보호자 화면과 서비스가 주고받는 신호가 어떤 순서로 섞여도, 앱은 지금 화면의 지금 확인으로만 열리고 어느 쪽도 timer 없이 "확인 중"에 남지 않는가. safety만 본다. line 번호는 `e00e44e9` 기준이다.
+
+### GuardianConfirmation property
+
+| property | 쉬운 문장 | 실패하면 생기는 피해 | 지우면 깨지는 것 |
+| --- | --- | --- | --- |
+| `LaunchOnlyCurrent` | 앱은 지금 화면, 지금 확인, 화면이 마지막으로 들은 연결의 허용으로만 열린다 | 낡은 허용으로 제한 규칙이 거부하는 앱이 열린다 | 한 줄은 없다. 실행 직전의 재확인(WF:225, GAA:1722-1727, `GuardianApprovalLaunchAuthorization.kt:51`, 같은 identity를 세 곳이 본다)을 함께 지우면 위반(`mut-no-launch-recheck`). 화면의 check id 비교를 모두 지우면 위반(`mut-no-identity`) |
+| `StaleSignalsIgnored` | 옛 연결이나 서비스가 이미 놓은 화면의 신호는 서비스의 owner, 확인, timeout을 바꾸지 않고, 옛 연결이나 다른 화면의 결과는 화면을 바꾸지 않는다 | 지금 화면의 확인이 사라지거나 옛 요청이 새 확인을 만든다 | ARB:2544의 연결 검사, ARB:2483-2492의 닫힘 owner 검사. 둘 다 broadcast 순서가 바뀔 때만 위반한다(`mut-svc-no-conn-unord`, `mut-close-no-owner-unord`). 화면 쪽은 GAA:1581의 연결 비교(`mut-scr-no-result-conn-unord`) |
+| `NewestConnectionKept` | 늦게 온 옛 `STATE_REQUEST`나 `SCREEN_REGISTERED`가 화면을 옛 연결로 되돌리지 않는다 | 화면이 죽은 연결로 확인을 보내 실패한다 | 지키는 줄이 없다. 방향마다 순서가 지켜질 때만 성립한다(`unord-old-state-request`) |
+| `ServiceTimeoutArmed` | 서비스가 확인 중이거나 허용을 보냈으면 그 확인의 timeout이 걸려 있거나 울려서 대기 중이다 | 허용이 쓰이지 않으면 확인이 끝나지 않아 다음 확인을 거절한다 | ARB:2644-2645 (`mut-svc-no-timer`) |
+| `ScreenTimerArmed` | 화면이 "확인 중"이면 그 확인의 timer가 걸려 있다 | 화면이 "확인 중"에 갇힌다 | GAA:1455 (`mut-scr-no-start-arm`), 새 확인에서 다시 걸기 (`mut-scr-no-rearm`) |
+| `LiveScreenRegisters` | 살아 있는 화면의 등록이 거절되지 않는다 | 그 화면의 "다시 확인"이 성공하지 못한다 | ARB:2403-2412의 교체 분기 (`mut-no-replace`). **지금 코드는 두 경로에서 위반한다**(아래 발견) |
+
+"승인 offer 하나는 한 번만 쓰인다"는 넣지 않았다. offer는 매번 새 UUID이고 한 번 보내며 화면은 실행에 성공하면 `finish()`한다. 지워서 깨지는 코드 줄을 대지 못했다. WF:93의 중복 검사는 같은 broadcast가 두 번 올 때만 일한다.
+
+### GuardianConfirmation 결과 (model만, 기기 미확인)
+
+- mutant를 뺀 row에서 `LaunchOnlyCurrent`, `StaleSignalsIgnored`, `ServiceTimeoutArmed`, `ScreenTimerArmed`는 성립한다. `NewestConnectionKept`는 순서를 지키는 `all-*`에서 성립하고, 순서를 풀면 위반한다(GAA:373-374가 `!=`만 본다. 죽은 instance의 `STATE_REQUEST`가 새 instance의 것보다 늦게 와야 해서 실제로는 드물 것으로 추측한다). 시간 때문에 모든 선택을 한 번에 켠 row는 없다. 전부 켠 구성(check 3, 연결 2, 1,054,887 state)은 2026-12-24에 앞의 네 property(화면 쪽 ghost를 더하기 전)가 각각 한 번 성립했고, 지금 row(`all-*`)는 크기를 하나씩 줄인다. broadcast 순서를 푼 `unord-*`는 더 작다.
+- 발견 1 (`finding-register-death`): 화면이 열린 뒤 main process만 죽으면 `CLOSED`가 없어 서비스의 owner가 죽은 화면으로 남는다. 서비스가 새 화면을 열면(ARB:1279-1287) 새 화면의 `OPENED`에는 연결 id도 이전 요청 id도 없어 `receiveGuardianScreenOpened`의 `else -> false`(ARB:2413)로 간다. 그 화면의 확인은 owner 검사(ARB:2589-2603)에서 거절된다. 새 서비스 연결이 생기기 전에는 열리지 않는다(`finding-stuck1` 성립, `finding-stuck2` 위반). 죽은 화면을 system이 복원하지 않는다는 것은 추론이다.
+- 발견 2 (`finding-register-recreate`): process 죽음 없이도 난다. 확인 중이 아닌 화면이 configuration change로 다시 만들어지면 `restoreConfirmationState`(GAA:623)가 연결 id를 복원하지 않는다. `SCREEN_REGISTERED`가 오기 전에 `onNewIntent`(GAA:722-755)가 새 요청을 받으면 `OPENED`에 연결 id가 없어 교체 분기(ARB:2403-2412)에 맞지 않는다. 창은 broadcast 한 번의 왕복이다. 화면 하나만 있으면 성립한다(`register-recreate-onescreen`).
+- 기록 (`strict-live-connection`): 허용을 보낸 서비스 연결이 사라진 뒤, 화면이 새 연결의 `STATE_REQUEST`를 듣기 전에 앱이 열릴 수 있다. 화면은 그 사이를 알 방법이 없다. 허용 판정은 옛 연결이 한 것이다.
+- 지워도 위반이 없어 row가 없는 guard: ARB:2544의 연결 검사와 닫힘 owner 검사는 순서를 지키는 구성에서는 다른 검사가 막는다(새 instance에는 owner가 없다). CHECKING 중의 새 확인 거절(GAC:74-127의 guard)은 property에 영향이 없다. 지난 확인의 post와 평가는 check id가 달라 아무것도 하지 않는다. 결과를 받을 때의 check id 비교(GAA:1579)를 지우면 지난 확인의 `fail`이나 `remain`이 지금 확인을 끝낼 수 있다(state가 늘어난다). 앱 실행은 직전의 재확인이 막고, 이 효과를 보는 property는 없다. `matches`의 generation 비교(GAC:224-230)는 destroy가 post를 버리고 check id를 다시 쓰지 않아 지워도 같다.
+
+### GuardianConfirmation step과 code
+
+| spec 요소 | code (`e00e44e9`) |
+| --- | --- |
+| `Approve`, `PressRetry` | GAA `beginApprovalConfirmation` 1416, `retryApprovalConfirmation` 1434, `startConfirmationCheck` 1450, `queueOrSend` 1477, send 1502 |
+| `ScreenTimer` | GAA `awaitConfirmationAnswer` 1463 |
+| `ScreenReceive` | GAA state request 358, registered 402, `handleConfirmationResult` 1572, `handleAllowedOffer` 1627 |
+| `Launch` | WF 117-185, GAA 1661, 1742-1783 |
+| `CloseScreen`, `NewIntent`, `ConfigRecreate` | GAA `onStop` 1865-1871, `onNewIntent` 722, `onSaveInstanceState` 588, `restoreConfirmationState` 623 |
+| `ProcessDeath`, `NewScreen` | main process만 죽는다. ARB `openGuardianScreenFromOverlay` 1279-1287 |
+| `SvcReceive` | ARB `receiveGuardianScreenOpened` 2370, closed 2468, `receiveGuardianApprovalCheck` 2531, offer invalidated 2666, launch failure 2697. GAC 52-208 |
+| `Handle` | ARB 2801-2839, 2998-3031, 3105-3279 (refresh lane과 저장소 읽기 뒤의 post를 한 항목 `work`로 묶었다) |
+| `TimeoutFires`, `TimeoutRuns` | ARB 2645-2656, `timeOutGuardianConfirmationIfCurrent` 3349 |
+| `Destroy`, `Connect` | ARB `onDestroy` 1871, 새 instance의 `STATE_REQUEST` 941-950 |
+
+### GuardianConfirmation 가정과 한계
+
+- 시계가 없다. 걸린 timer는 언제든 울린다. 화면 10초와 서비스 12초의 관계, 평가 만료 시각은 model 밖이다.
+- broadcast는 방향마다 보낸 순서로 온다(`Fifo=TRUE`). Android가 이를 보장한다는 근거를 따로 확인하지 않았다. `unord-*` row는 순서를 풀어 앞의 네 property를 작은 크기로 본다(`LiveScreenRegisters`는 보지 않는다). 중복 배달은 없다. 서비스가 올라와 있지 않을 때 보낸 broadcast는 사라진다.
+- 앱 실행 한 step: `launchConfirmedTargetIfCurrent`(GAA:1661-1694)가 identity를 마지막으로 비교하고 `startActivity`를 부르기까지 suspend 지점이 없다. 그래서 `LaunchOnlyCurrent`의 화면과 check id 부분은 model에서 그 재확인과 같은 식이다. property가 새로 보는 것은 재확인을 빼면 어떻게 되는지와 연결 번호다.
+- 평가 결과, 전면 여부, 잠금, 정책 fingerprint, 대상 앱 조회는 변수가 아니라 선택이다.
+- 크기: 화면 요청 2, operation은 화면마다 1, check id 3, 연결 2. 첫 앱 실행에서 멈춘다. liveness(결국 열린다)는 보지 않는다. 도달 확인은 `thin-witness`와 `witness-*`다.
+- 그리지 않은 것: offer id, `onStart`의 반복 `OPENED`, 늦은 refresh 실패(ARB:2832-2836), 잘못된 receipt(ARB:2562-2576), "남은 시간" 뒤의 두 번째 승인. state를 줄인 근거는 `.tla` 머리 주석에 있고 증명하지 않았다.
 
 ## 위치
 
