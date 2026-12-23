@@ -343,6 +343,10 @@ class SerializedDecisionWorker internal constructor(
     }
 
     private val accepting = AtomicBoolean(true)
+    /** True once the owner has called [stop]. A dead worker without it ended on its own. */
+    @Volatile
+    internal var stopRequested = false
+        private set
     private val requests = Channel<Work>(Channel.UNLIMITED)
     private val queuedWorkCount = AtomicInteger(0)
     private val inFlightWorkCount = AtomicInteger(0)
@@ -591,6 +595,7 @@ class SerializedDecisionWorker internal constructor(
     }
 
     private fun invalidateForStop(request: StopRequest) {
+        stopRequested = true
         accepting.set(false)
         synchronized(stateLock) {
             currentLifecycleGeneration = request.lifecycleGeneration
