@@ -71,8 +71,8 @@ class UsageRecordRandomOrderTest {
     private fun generate(seed: Long): List<Step> {
         val random = Random(seed)
         var shown = emptyList<String>()
-        // 교체된 worker는 저장되지 않은 시간을 버린다. 짝수 seed는 교체 없이 약속 4를 본다.
-        val replaces = seed % 2 == 1L
+        // 교체된 worker와 실패한 저장은 시간을 버릴 수 있다. 짝수 seed는 둘 없이 약속 4를 본다.
+        val trouble = seed % 2 == 1L
         return List(STEPS) {
             val action = when (random.nextInt(100)) {
                 in 0..27 -> front(APPS.random(random))
@@ -96,7 +96,11 @@ class UsageRecordRandomOrderTest {
                     homeDuring = random.nextInt(3) == 0
                 )
             }.let {
-                if (replaces && random.nextInt(100) < 3) Action.Replace else it
+                when (if (trouble) random.nextInt(100) else 100) {
+                    in 0..2 -> Action.Replace
+                    in 3..9 -> Action.FailNextWrite
+                    else -> it
+                }
             }
             if (action is Action.Look && action.list == ListQuality.RELIABLE) {
                 shown = (action.listed - LAUNCHER).toList()
@@ -141,6 +145,7 @@ class UsageRecordRandomOrderTest {
                 }
                 Action.Refresh -> listOf(Kind.REFRESH)
                 Action.Replace -> listOf(Kind.REPLACE)
+                Action.FailNextWrite -> emptyList()
                 is Action.Settle -> {
                     if (action.homeDuring) shown = emptySet()
                     listOf(Kind.SETTLE)
@@ -172,6 +177,9 @@ class UsageRecordRandomOrderTest {
         /** 서비스가 멈춘 worker를 버리고 새 worker를 만든다. */
         object Replace : Action
 
+        /** 다음 저장 한 번이 실패한다. */
+        object FailNextWrite : Action
+
         /**
          * 하루 정산. [rejected]면 저장소가 정산 결과를 받지 않고, [homeDuring]이면 정산이 저장소를
          * 읽는 동안 Home 관찰이 들어온다.
@@ -193,6 +201,7 @@ class UsageRecordRandomOrderTest {
                 Action.ScreenOff -> "화면 끔"
                 Action.Refresh -> "window를 읽지 않은 설정 갱신"
                 Action.Replace -> "worker 교체"
+                Action.FailNextWrite -> "다음 저장 한 번이 실패하게 함"
                 is Action.Settle -> "정산" + (if (action.rejected) " (저장 거부)" else "") +
                     (if (action.homeDuring) ", 도는 동안 1초 뒤 Home" else "")
             }
@@ -204,7 +213,7 @@ class UsageRecordRandomOrderTest {
         FRONT, SPLIT, SAME_APP, SPLIT_SIDE_CLOSED, SCREEN_OFF, HOME, HOME_LISTING_APP,
         STALE_LIST, PARTIAL_LIST, REFRESH, REPLACE, SETTLE, NEW_USE_DAY, NEW_USE_DAY_WHILE_SHOWN,
         // 아래는 step이 아니라 실행 중에 실제로 일어난 일이다.
-        REJECTED_SAVE, HOME_DURING_SETTLE, DELETED_ROW
+        REJECTED_SAVE, HOME_DURING_SETTLE, DELETED_ROW, FAILED_WRITE
     }
 
     private data class Broken(val promise: Int, val detail: String, val stepsRun: Int)
@@ -228,7 +237,7 @@ class UsageRecordRandomOrderTest {
                     else listed + APPS.filter { shown(it) != null }
                 }
                 Action.ScreenOff -> emptySet()
-                Action.Refresh, Action.Replace, is Action.Settle -> return
+                Action.Refresh, Action.Replace, Action.FailNextWrite, is Action.Settle -> return
             }
             APPS.forEach { app ->
                 val open = shown(app)
@@ -257,6 +266,12 @@ class UsageRecordRandomOrderTest {
             settledThrough = { settings.appRuleRolloverState.pools[RULE]?.lastSettledUseDayId }
         )
         private val errors = mutableListOf<String>()
+
+        /**
+         * 저장이 실패한 뒤 화면이 꺼지며 기록을 모두 정리할 때까지. 그동안 떠난 app의 기록이 열려 있을 수
+         * 있다(ticket 28에 남긴 것). 정리된 뒤의 끝 시각은 늘 본다.
+         */
+        private var mayLeaveOpen = false
         private val windowCache = ApplicationWindowProvenanceCache()
         private var settings = Settings(
             appRuleSnapshot = AppRuleSnapshot(
@@ -296,7 +311,8 @@ class UsageRecordRandomOrderTest {
 
         fun happened(): List<Kind> = List(rejectedSaves) { Kind.REJECTED_SAVE } +
             List(homesDuringSettle) { Kind.HOME_DURING_SETTLE } +
-            List(repository.deletedRows) { Kind.DELETED_ROW }
+            List(repository.deletedRows) { Kind.DELETED_ROW } +
+            List(repository.failedWrites) { Kind.FAILED_WRITE }
 
         fun execute(steps: List<Step>): Broken? {
             try {
@@ -307,6 +323,7 @@ class UsageRecordRandomOrderTest {
                 }
                 nowMs += QUIET_MS
                 brokenPromise(steps.size)?.let { return it }
+                repository.failNextWrite = false
                 // 화면을 꺼서 보인 구간을 모두 닫은 뒤에 길이를 견준다.
                 apply(Action.ScreenOff)
                 return brokenPromise(steps.size)
@@ -317,6 +334,17 @@ class UsageRecordRandomOrderTest {
         }
 
         private fun apply(action: Action) {
+            val failedBefore = repository.failedWrites
+            submitStep(action)
+            awaitIdle()
+            if (repository.failedWrites > failedBefore) {
+                mayLeaveOpen = true
+            } else if (action == Action.ScreenOff) {
+                mayLeaveOpen = false
+            }
+        }
+
+        private fun submitStep(action: Action) {
             when (action) {
                 is Action.Look -> observe(action)
                 Action.ScreenOff -> {
@@ -345,8 +373,8 @@ class UsageRecordRandomOrderTest {
                     // 저장할 것이 없던 정산의 거부는 다음 정산으로 넘기지 않는다.
                     rejectSave = false
                 }
+                Action.FailNextWrite -> repository.failNextWrite = true
             }
-            awaitIdle()
         }
 
         private fun observe(look: Action.Look) {
@@ -445,7 +473,8 @@ class UsageRecordRandomOrderTest {
 
             repository.wrongDelete?.let { return broken(3, it) }
             APPS.forEach { app ->
-                val rows = repository.allRows().filter { it.packageName == app }
+                val rows = repository.allRows()
+                    .filter { it.packageName == app && !(mayLeaveOpen && it.endedAtMs == null) }
                     .sortedBy { it.startedAtMs }
                 val shown = oracle.intervals.getValue(app)
                 rows.forEach { row ->
@@ -496,6 +525,17 @@ class UsageRecordRandomOrderTest {
         private val deleted = LinkedHashMap<Long, ForegroundSession>()
         private var nextId = 1L
 
+        var failNextWrite = false
+        var failedWrites = 0
+            private set
+
+        private fun failIfAsked() {
+            if (!failNextWrite) return
+            failNextWrite = false
+            failedWrites += 1
+            error("write failed")
+        }
+
         /** 약속 3을 어긴 첫 일. */
         var wrongDelete: String? = null
             private set
@@ -524,6 +564,7 @@ class UsageRecordRandomOrderTest {
             generationStartedAtMs: Long,
             statisticsTracked: Boolean
         ): Long {
+            failIfAsked()
             val id = nextId++
             rows[id] = ForegroundSession(
                 id, useDayId, packageName, startedAtMs, null, generationStartedAtMs, statisticsTracked
@@ -531,7 +572,15 @@ class UsageRecordRandomOrderTest {
             return id
         }
 
+        override suspend fun recordLaunch(
+            useDayId: String,
+            packageName: String,
+            launchedAtMs: Long,
+            generationStartedAtMs: Long
+        ) = failIfAsked()
+
         override suspend fun finishSession(id: Long, endedAtMs: Long) {
+            failIfAsked()
             noteWrite(id)
             val row = rows[id] ?: return
             if (row.endedAtMs == null) rows[id] = row.copy(endedAtMs = endedAtMs)
@@ -547,6 +596,7 @@ class UsageRecordRandomOrderTest {
             endedAtMs: Long,
             usage: List<ForegroundUsageCheckpoint>
         ): Boolean {
+            failIfAsked()
             noteWrite(id)
             val row = checkNotNull(rows[id]) { "foreground session checkpoint row disappeared: $id" }
             rows[id] = row.copy(endedAtMs = endedAtMs)
@@ -572,6 +622,7 @@ class UsageRecordRandomOrderTest {
         }
 
         override suspend fun recoverOpenSessionsThrough(useDayId: String) {
+            failIfAsked()
             replaceOpen({ it.useDayId <= useDayId }) { it.startedAtMs }
         }
 
@@ -614,14 +665,14 @@ class UsageRecordRandomOrderTest {
         /**
          * 약속 4를 볼 수 있는 step 목록인지. 일부만 읽은 목록이 다른 app의 이름을 담고 있으면 지금 code는
          * 목록에서 빠진, 보이던 app의 기록을 끝낸다. 어떻게 셀지 아직 정하지 않아(ticket 35) 이 모양을 뺀다.
-         * 교체된 worker가 버리는 시간도 여기서는 보지 않는다.
+         * 교체된 worker와 실패한 저장이 버리는 시간도 여기서는 보지 않는다.
          */
         private fun promisesTime(steps: List<Step>): Boolean {
             val oracle = Oracle()
             return steps.none { (_, action) ->
                 val shown = APPS.filter { oracle.shown(it) != null }.toSet()
                 oracle.observe(if (action is Action.Settle && action.homeDuring) HOME else action, 0L)
-                action == Action.Replace ||
+                action == Action.Replace || action == Action.FailNextWrite ||
                     action is Action.Look && action.list == ListQuality.UNKNOWN_SLOT &&
                     (action.listed - LAUNCHER).let { it.isNotEmpty() && !it.containsAll(shown) }
             }
