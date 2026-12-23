@@ -850,8 +850,10 @@ class DataStoreManager(private val context: Context) {
 
     /**
      * Applies a configuration received from sync without letting another device bypass this
-     * device's settings change delay. Runtime focus state stays on its dedicated sync channel,
-     * and pending changes remain local because their deadlines are based on this device's clock.
+     * device's settings change delay. While the delay holds weaker changes back and uninstall
+     * protection is on here, the remote cannot change that protection. Runtime focus state stays
+     * on its dedicated sync channel, and pending changes remain local because their deadlines are
+     * based on this device's clock.
      */
     suspend fun updateFromSync(remote: Settings) {
         settingsDataStore.updateData { current ->
@@ -882,9 +884,17 @@ class DataStoreManager(private val context: Context) {
                         )
                     }
                 ),
-                antiUninstallConfig2 = remote.antiUninstallConfig2.copy(
-                    unlockRequestedAtMs = current.antiUninstallConfig2.unlockRequestedAtMs
-                ),
+                // A swapped password or mode lets the other device turn protection off too, and
+                // protection going off releases every change the tamper gate is holding back.
+                antiUninstallConfig2 = if (
+                    (timeGateActive || tamperGated) && current.antiUninstallConfig2.isEnabled
+                ) {
+                    current.antiUninstallConfig2
+                } else {
+                    remote.antiUninstallConfig2.copy(
+                        unlockRequestedAtMs = current.antiUninstallConfig2.unlockRequestedAtMs
+                    )
+                },
                 serviceProtectionConfig = remote.serviceProtectionConfig.copy(
                     appBlockerLastAliveMs = current.serviceProtectionConfig.appBlockerLastAliveMs
                 ),
