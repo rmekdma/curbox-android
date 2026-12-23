@@ -937,10 +937,10 @@ class DataStoreManager(private val context: Context) {
                 if (existingPending?.newValueJson == newValueJson) continue
 
                 val proposed = withFieldValue(updated, field, newValueJson) ?: continue
+                val now = System.currentTimeMillis()
                 if ((!timeGateActive && !tamperGated) ||
-                    RestrictionComparator.isSameOrStricter(field, current, proposed)
+                    RestrictionComparator.isSameOrStricter(field, current, proposed, now)
                 ) {
-                    val now = System.currentTimeMillis()
                     val effective = proposed.copy(
                         settingsChangeDelayConfig2 = proposed.settingsChangeDelayConfig2.copy(
                             pendingChanges = proposed.settingsChangeDelayConfig2.pendingChanges
@@ -953,7 +953,6 @@ class DataStoreManager(private val context: Context) {
                         effective
                     }
                 } else {
-                    val now = System.currentTimeMillis()
                     val delayMinutes = delayConfig.delayMinutes.coerceIn(
                         0,
                         SettingsChangeDelayConfig.MAX_DELAY_MINUTES,
@@ -1309,17 +1308,19 @@ class DataStoreManager(private val context: Context) {
             val timeGateActive = delayConfig.isEnabled && delayConfig.delayMinutes > 0
             tamperGated = current.uninstallProtectionHoldsChanges
             val transactionNowMs = System.currentTimeMillis()
+            // Compare what would be stored: the effective time of a group edit decides which of
+            // today's usage still counts.
+            val effective = if (field == GatedSettingsField.APP_RULES &&
+                pendingGroupModes.isNotEmpty()
+            ) {
+                applyGroupEditEffectiveAt(proposed, current, pendingGroupModes, transactionNowMs)
+            } else {
+                proposed
+            }
             if ((!timeGateActive && !tamperGated) ||
-                RestrictionComparator.isSameOrStricter(field, current, proposed)
+                RestrictionComparator.isSameOrStricter(field, current, effective, transactionNowMs)
             ) {
                 tamperGated = false
-                val effective = if (field == GatedSettingsField.APP_RULES &&
-                    pendingGroupModes.isNotEmpty()
-                ) {
-                    applyGroupEditEffectiveAt(proposed, current, pendingGroupModes, transactionNowMs)
-                } else {
-                    proposed
-                }
                 val effectiveWithRevocations = if (field == GatedSettingsField.APP_RULES) {
                     applyGuardianExtraTimeRevocations(current, effective, transactionNowMs)
                 } else {

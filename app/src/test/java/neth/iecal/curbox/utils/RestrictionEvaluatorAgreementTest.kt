@@ -34,8 +34,8 @@ import org.junit.Test
  * 2. 유효한 s에서 `appRuleSnapshots(s, s)`는 true다.
  * 3. a→b와 b→c가 true면 a→c에도 약속 1이 성립한다.
  *
- * 저장은 `DataStoreManager.updateGated`처럼 한다. 비교는 편집 화면이 만든 값(이전 membership 이력이
- * 그대로)으로 하고, 판정은 [AppGroupMembershipTimeline]을 적용한 값으로 한다.
+ * 저장은 `DataStoreManager.updateGated`처럼 한다. [AppGroupMembershipTimeline]을 적용한 값, 곧 저장될
+ * 값을 비교하고 판정한다.
  */
 class RestrictionEvaluatorAgreementTest {
 
@@ -109,7 +109,7 @@ class RestrictionEvaluatorAgreementTest {
         private fun snapshot(rule: AppRule) =
             AppRuleSnapshot(listOf(AppRuleAppGroup("g1", "g1", listOf("a"))), listOf(rule))
 
-        fun sameOrStricter() = RestrictionComparator.appRuleSnapshots(snapshot(old), snapshot(new))
+        fun sameOrStricter() = RestrictionComparator.appRuleSnapshots(snapshot(old), snapshot(new), dayStart(firstDay))
 
         fun offered(afterChange: AppRule): Long {
             val byDay = unused.indices.associate { firstDay.plusDays(it.toLong()).toString() to unused[it] }
@@ -205,7 +205,7 @@ class RestrictionEvaluatorAgreementTest {
             if (!case.valid()) continue
             val sameOrStricter = case.sameOrStricter()
             val run = case.run()
-            assertTrue("seed $seed, 약속 2", RestrictionComparator.appRuleSnapshots(case.snapshot(case.old), case.snapshot(case.old)))
+            assertTrue("seed $seed, 약속 2", RestrictionComparator.appRuleSnapshots(case.snapshot(case.old), case.snapshot(case.old), dayStart(FIRST_DATE)))
             if (sameOrStricter && run.opened != null) throw AssertionError("seed $seed: ${shrunk(case)}")
             if (!run.oldBlocked) continue
             case.fields.forEach { field ->
@@ -241,7 +241,8 @@ class RestrictionEvaluatorAgreementTest {
 
         fun valid() = snapshot(old).isValid && snapshot(new).isValid
 
-        fun sameOrStricter() = RestrictionComparator.appRuleSnapshots(snapshot(old), snapshot(new))
+        fun sameOrStricter() =
+            RestrictionComparator.appRuleSnapshots(snapshot(old), snapshot(new), dayStart(FIRST_DATE))
 
         fun run(): RestRun {
             val useDayId = FIRST_DATE.toString()
@@ -385,6 +386,7 @@ class RestrictionEvaluatorAgreementTest {
     ) {
         val kept = focus.associateWith { 0 }.toMutableMap()
         val caught = focus.associateWith { 0 }.toMutableMap()
+        var keptAfterTodaysGroupEdit = 0
         for (seed in 1L..SEEDS) {
             val random = Random(seed)
             var world = generate(random, focus, all, earlierEdits, contributors)
@@ -392,6 +394,9 @@ class RestrictionEvaluatorAgreementTest {
             val result = check(world) ?: continue
             assertTrue("seed $seed, 약속 2", result.reflexive)
             if (result.opened != null && result.sameOrStricter) throw AssertionError(shrunk(seed, world))
+            if (result.sameOrStricter && result.afterTodaysGroupEdit && result.fields.isNotEmpty()) {
+                keptAfterTodaysGroupEdit++
+            }
             if (!result.oldBlocks) continue
             result.fields.filter { it in kept }.forEach { field ->
                 if (result.sameOrStricter) kept[field] = kept.getValue(field) + 1
@@ -400,7 +405,10 @@ class RestrictionEvaluatorAgreementTest {
         }
         println("비교 true이고 old가 막은 수: $kept")
         println("비교 false이고 old는 막고 new는 연 수: $caught")
+        println("오늘 앱 그룹 이력이 있는데 바로 적용된 저장: $keptAfterTodaysGroupEdit")
         assertEquals("만들지 못한 field", emptySet<Field>(), kept.filterValues { it == 0 }.keys)
+        // 오늘 이력이 있으면 무엇이든 지연하는 비교는 약속 1을 공짜로 지킨다.
+        if (earlierEdits || twoSaves) assertTrue(keptAfterTodaysGroupEdit > 0)
     }
 
     /**
@@ -408,15 +416,6 @@ class RestrictionEvaluatorAgreementTest {
      * 하나를 빼고 돌리면 그 반례가 다시 나온다.
      */
     private enum class Removed {
-        /**
-         * 앞선 저장이 오늘 "지금부터"로 바꾸거나 만든 앱 그룹. 비교는 지금의 `selectedPackages`만 보고
-         * (RestrictionComparator.kt) 판정은 사용 시각의 membership을 본다
-         * (AppRuleEvaluator.kt). 그런 그룹으로 규칙이 옮겨 가면 그 전 사용이 빠지고, "오늘
-         * 사용일 처음부터"로 다시 저장하면 앞서 지연을 거쳐 뺀 앱의 오늘 사용까지 빠진다.
-         */
-        GROUP_CHANGED_TODAY,
-        /** 앱 그룹을 "지금부터"로 만들면서 같은 저장에서 규칙이 그 그룹을 가리키게 하기. 이유는 위와 같다. */
-        REFERENCE_TO_GROUP_CREATED_NOW,
         /**
          * 이월 잠금 해제 요일 빼기. 비교는 부분집합이면 true지만(RestrictionComparator.kt) 해제 요일
          * 다음 날에 pool을 비우므로(AppRuleRolloverPolicy.kt settleDayTransition) 요일을 빼면 비우는 날도
@@ -435,6 +434,8 @@ class RestrictionEvaluatorAgreementTest {
         val oldBlocks: Boolean,
         /** old는 막고 new는 여는 앱. */
         val opened: String?,
+        /** 마지막 저장 전의 설정에 이번 사용일에 생긴 membership 이력이 있었는지. */
+        val afterTodaysGroupEdit: Boolean,
         /** 실제로 설정을 바꾼 편집의 field. 뺀 입력은 아무것도 바꾸지 않는 편집이 되어 세지 않는다. */
         val fields: Set<Field>
     )
@@ -443,7 +444,9 @@ class RestrictionEvaluatorAgreementTest {
     private fun check(world: World): Result? {
         val old = world.old() ?: return null
         val first = save(old, world.changes, world.editMin, world) ?: return null
+        var beforeLast = old
         val saved = if (world.later.isEmpty()) first else {
+            beforeLast = first.live
             val second = save(first.live, world.later, world.laterMin, world) ?: return null
             Saved(first.sameOrStricter && second.sameOrStricter, second.live)
         }
@@ -463,10 +466,13 @@ class RestrictionEvaluatorAgreementTest {
         val oldBlocked = APPS.filter { blocked(old, it) }
         return Result(
             sameOrStricter = saved.sameOrStricter,
-            reflexive = RestrictionComparator.appRuleSnapshots(old, old) &&
-                RestrictionComparator.appRuleSnapshots(saved.live, saved.live),
+            reflexive = RestrictionComparator.appRuleSnapshots(old, old, world.ms(0)) &&
+                RestrictionComparator.appRuleSnapshots(saved.live, saved.live, world.ms(0)),
             oldBlocks = oldBlocked.isNotEmpty(),
             opened = oldBlocked.firstOrNull { !blocked(saved.live, it) },
+            afterTodaysGroupEdit = beforeLast.appGroups.any { group ->
+                group.membershipBoundaries().any { it > world.ms(0) }
+            },
             fields = buildSet {
                 var current = old
                 (world.changes + world.later).forEach { change ->
@@ -485,10 +491,8 @@ class RestrictionEvaluatorAgreementTest {
         val edited = changes.fold(current) { snapshot, change -> change.apply(snapshot) }.normalized()
         if (!edited.isValid) return null
         val proposed = GSON.fromJson(GSON.toJson(edited), AppRuleSnapshot::class.java)
-        return Saved(
-            sameOrStricter = RestrictionComparator.appRuleSnapshots(current, proposed),
-            live = applyTimeline(current, proposed, changes.firstNotNullOfOrNull { it.mode }, world.ms(atMin))
-        )
+        val live = applyTimeline(current, proposed, changes.firstNotNullOfOrNull { it.mode }, world.ms(atMin))
+        return Saved(RestrictionComparator.appRuleSnapshots(current, live, world.ms(0)), live)
     }
 
     private fun applyTimeline(
@@ -536,9 +540,7 @@ class RestrictionEvaluatorAgreementTest {
         val text: String,
         val mode: AppGroupEditMode? = null,
         val apply: (AppRuleSnapshot) -> AppRuleSnapshot
-    ) {
-        fun at(mode: AppGroupEditMode) = Change(field, text, this.mode?.let { mode }, apply)
-    }
+    )
 
     /** 사용일 시작에서 [from]분부터 [until]분까지. null이면 아직 열려 있다. */
     private data class Use(val app: String, val from: Int, val until: Int?)
@@ -647,7 +649,7 @@ class RestrictionEvaluatorAgreementTest {
             val from = random.nextInt(nowMin)
             listOf(Skip(rules.random(random).id, from, from + 1 + random.nextInt(120)))
         }
-        val history = if (!earlierEdits || Removed.GROUP_CHANGED_TODAY in removedInputs) emptyList() else List(random.nextInt(3)) {
+        val history = if (!earlierEdits) emptyList() else List(random.nextInt(3)) {
             val group = GROUPS.random(random)
             val apps = if (random.nextBoolean()) groups.getValue(group)
             else APPS.shuffled(random).take(1 + random.nextInt(2))
@@ -661,10 +663,7 @@ class RestrictionEvaluatorAgreementTest {
         if (next.appRules.isNotEmpty() && random.nextInt(3) == 0) {
             changes += change(random, all.random(random), next)
         }
-        val forced = Removed.REFERENCE_TO_GROUP_CREATED_NOW in removedInputs &&
-            changes.any { it.field == Field.GROUP_ADD }
-        // 한 저장의 적용 시점은 하나다. 첫 편집의 것을 쓰므로 그룹을 더하는 편집을 앞에 둔다.
-        return world.copy(changes = if (forced) changes.sortedBy { it.field != Field.GROUP_ADD } else changes)
+        return world.copy(changes = changes)
     }
 
     private fun thenSaveAgain(random: Random, world: World, all: List<Field>): World {
@@ -673,13 +672,10 @@ class RestrictionEvaluatorAgreementTest {
         // 같은 앱의 그룹을 새로 만들고 규칙을 옮기는 두 저장은 field를 아무렇게나 고르면 거의 나오지 않는다.
         val copy = if (random.nextInt(8) == 0) copyThenSwitch(random, old) else null
         val changes = copy?.first?.let(::listOf) ?: world.changes
-        // 첫 저장이 "지금부터"면 둘째 저장이 보는 설정에는 하루 중간 이력이 있다.
-        val first = if (Removed.GROUP_CHANGED_TODAY !in removedInputs) changes
-        else changes.map { it.at(AppGroupEditMode.CURRENT_USE_DAY_START) }
-        val saved = save(old, first, world.editMin, world) ?: return world.copy(changes = first)
-        if (saved.live.appRules.isEmpty()) return world.copy(changes = first)
+        val saved = save(old, changes, world.editMin, world) ?: return world.copy(changes = changes)
+        if (saved.live.appRules.isEmpty()) return world.copy(changes = changes)
         return world.copy(
-            changes = first,
+            changes = changes,
             later = listOf(copy?.second ?: change(random, all.random(random), saved.live)),
             laterMin = world.editMin + random.nextInt(world.nowMin - world.editMin + 1)
         )
@@ -848,10 +844,7 @@ class RestrictionEvaluatorAgreementTest {
                 val id = rule.effectiveScope().includedGroupIds.firstOrNull()
                 val refer = random.nextBoolean() && id != null
                 val text = "앱 그룹 g4 = $apps 추가" + if (refer) ", 규칙 ${rule.id}의 $id 를 g4로" else ""
-                val mode = if (refer && Removed.REFERENCE_TO_GROUP_CREATED_NOW in removedInputs) {
-                    AppGroupEditMode.CURRENT_USE_DAY_START
-                } else mode(random)
-                Change(field, text, mode) { snapshot ->
+                Change(field, text, mode(random)) { snapshot ->
                     snapshot.copy(
                         appGroups = snapshot.appGroups + AppRuleAppGroup("g4", "g4", apps),
                         appRules = snapshot.appRules.map {
@@ -1005,6 +998,8 @@ class RestrictionEvaluatorAgreementTest {
         val CALCULATOR = ConfigurableUseDayCalculator(ZONE, RESET)
         val FIRST_DATE: LocalDate = LocalDate.of(2026, 12, 20)
         val GSON = Gson()
+
+        fun dayStart(date: LocalDate): Long = CALCULATOR.windowFor(date.toString()).first
 
         fun offsetOf(minuteOfDay: Int): Int = Math.floorMod(minuteOfDay - RESET.minutesSinceMidnight, 1440)
     }

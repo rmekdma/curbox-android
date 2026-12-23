@@ -8,6 +8,7 @@ import neth.iecal.curbox.data.models.AppTimeConfig
 import neth.iecal.curbox.data.models.AppUsageConfig
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
+import neth.iecal.curbox.domain.apprules.AppRuleMembershipResolver
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.domain.apprules.AppRuleSchedule
 import neth.iecal.curbox.data.models.AutoDndGroup
@@ -32,7 +33,8 @@ import neth.iecal.curbox.hardcoded.allScripts
  * The comparison is deliberately conservative: whenever a change cannot be proven to be
  * same or stricter (unparseable config, incomparable blocking types, unknown fields), it is
  * treated as a reduction and delayed. A restriction that is currently switched off imposes
- * nothing, so any change to it passes.
+ * nothing, so any change to it passes. App rules also compare the app group memberships of the
+ * current use day, so a change that stops counting time already used today is a reduction.
  */
 object RestrictionComparator {
 
@@ -43,13 +45,26 @@ object RestrictionComparator {
         val hasMissingGroup: Boolean
     )
 
-    fun isSameOrStricter(field: GatedSettingsField, current: Settings, proposed: Settings): Boolean {
+    /**
+     * [proposed] is the value exactly as it would be stored, group edit effective times included.
+     * [nowMs] is the time of the save and picks the use day whose memberships must be kept.
+     */
+    fun isSameOrStricter(
+        field: GatedSettingsField,
+        current: Settings,
+        proposed: Settings,
+        nowMs: Long
+    ): Boolean {
         return try {
             when (field) {
                 GatedSettingsField.APP_GROUPS ->
                     appGroups(current.blockedAppGroups, proposed.blockedAppGroups)
                 GatedSettingsField.APP_RULES ->
-                    appRuleSnapshots(current.appRuleSnapshot, proposed.appRuleSnapshot)
+                    appRuleSnapshots(
+                        current.appRuleSnapshot,
+                        proposed.appRuleSnapshot,
+                        useDayStartMs(current, nowMs)
+                    )
                 GatedSettingsField.AUTO_DND_GROUPS ->
                     autoDndGroups(current.autoDndGroups, proposed.autoDndGroups)
                 GatedSettingsField.REEL_BLOCKER ->
@@ -76,6 +91,11 @@ object RestrictionComparator {
         }
     }
 
+    private fun useDayStartMs(settings: Settings, nowMs: Long): Long {
+        val calculator = ConfigurableUseDayCalculator(resetTime = settings.useDayResetTime)
+        return calculator.windowFor(calculator.idAt(nowMs)).first
+    }
+
     fun changeDelay(old: SettingsChangeDelayConfig, new: SettingsChangeDelayConfig): Boolean {
         // Off or set to no wait means the timer holds nothing, so any change to it passes
         val timeOk = !old.isEnabled || old.delayMinutes <= 0 ||
@@ -96,8 +116,13 @@ object RestrictionComparator {
      * A unified app-rule edit is stricter only when every previously active rule remains at least
      * as restrictive. New rules are allowed because they add protection; weakening an existing
      * rule, removing a previously covered target, or deleting it is delayed.
+     *
+     * Targets and contributors are compared for the current group lists and for every membership
+     * in force from [useDayStartMs] on, because usage is counted with the membership at the time
+     * it happened. Targets must not lose an app at any of those times and contributors must not
+     * gain one. Memberships that ended before [useDayStartMs] count no usage and are ignored.
      */
-    fun appRuleSnapshots(old: AppRuleSnapshot, new: AppRuleSnapshot): Boolean {
+    fun appRuleSnapshots(old: AppRuleSnapshot, new: AppRuleSnapshot, useDayStartMs: Long): Boolean {
         if (!old.isValid || !new.isValid) return false
         val newRules = new.appRules.associateBy { it.id }
         // Guardian time can be granted while a rule is inactive, so restoring this allowance
@@ -107,25 +132,48 @@ object RestrictionComparator {
                     newRules[oldRule.id]?.guardianExtraTimeAllowed == true
             }
         ) return false
+        val memberships = Memberships(old, new, useDayStartMs)
         return old.appRules.filter { it.isActive }.all { oldRule ->
             val newRule = newRules[oldRule.id] ?: return@all false
-            appRule(oldRule, newRule, old.appGroups, new.appGroups)
+            appRule(oldRule, newRule, memberships)
         }
     }
 
-    private fun appRule(
-        old: AppRule,
-        new: AppRule,
-        oldGroups: List<neth.iecal.curbox.data.models.AppRuleAppGroup>,
-        newGroups: List<neth.iecal.curbox.data.models.AppRuleAppGroup>
-    ): Boolean {
+    /** The two sides of an app rule change, as the evaluator would read them during this use day. */
+    private class Memberships(
+        old: AppRuleSnapshot,
+        new: AppRuleSnapshot,
+        useDayStartMs: Long
+    ) {
+        val oldGroups = old.appGroups
+        val newGroups = new.appGroups
+        val oldAt = AppRuleMembershipResolver(old)
+        val newAt = AppRuleMembershipResolver(new)
+
+        /** Memberships only change at a boundary, so these instants cover the whole use day. */
+        val instants: List<Long> = listOf(useDayStartMs) +
+            (oldGroups + newGroups).flatMap { it.membershipBoundaries() }
+                .filter { it > useDayStartMs }
+                .distinct()
+
+        /** Includes apps that are only in the history: an all apps rule may have counted them. */
+        val knownPackages: Set<String> = (oldGroups + newGroups)
+            .flatMap { group ->
+                group.selectedPackages + group.membershipHistory.flatMap { it.selectedPackages }
+            }
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .toSet()
+    }
+
+    private fun appRule(old: AppRule, new: AppRule, memberships: Memberships): Boolean {
         if (!new.isActive) return false
         // Turning guardian extra time off removes usable allowance immediately. Turning it back
         // on weakens the rule and stays behind the existing app-rule delay.
         if (!old.guardianExtraTimeAllowed && new.guardianExtraTimeAllowed) return false
         // A wider target set adds protection and is safe to apply immediately. Removing a
         // previously covered package weakens the rule and must stay behind the delay.
-        if (!appRuleScopeSameOrWider(old, new, oldGroups, newGroups)) return false
+        if (!appRuleScopeSameOrWider(old, new, memberships)) return false
         val oldRest = old.restConfig
         val newRest = new.restConfig
         if ((oldRest == null) != (newRest == null)) return false
@@ -136,7 +184,7 @@ object RestrictionComparator {
             ) return false
         }
         if (new.allowedMinutes > old.allowedMinutes) return false
-        if (!appRuleContributionSameOrStricter(old, new, oldGroups, newGroups)) return false
+        if (!appRuleContributionSameOrStricter(old, new, memberships)) return false
         if (!appRuleRolloverSameOrStricter(old, new)) return false
         val oldCoverage = ruleCoverage(old)
         val newCoverage = ruleCoverage(new)
@@ -158,24 +206,21 @@ object RestrictionComparator {
         return old.unlockDays.containsAll(new.unlockDays)
     }
 
-    /** Public seam used by tests and settings editors to classify scope-only edits. */
-    fun appRuleScopeSameOrWider(
+    private fun appRuleScopeSameOrWider(
         old: AppRule,
         new: AppRule,
-        oldGroups: List<neth.iecal.curbox.data.models.AppRuleAppGroup>,
-        newGroups: List<neth.iecal.curbox.data.models.AppRuleAppGroup>
+        memberships: Memberships
     ): Boolean {
-        val knownPackages = (oldGroups + newGroups)
-            .flatMap { it.selectedPackages }
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .toSet()
-        val oldPackages = old.effectiveScope().resolve(oldGroups, knownPackages)
-        val newPackages = new.effectiveScope().resolve(newGroups, knownPackages)
+        val known = memberships.knownPackages
         // A dynamic all-apps scope includes future launchable packages. A finite replacement can
         // never be proven to retain that future coverage, even when current package sets match.
         if (old.effectiveScope().includeAllApps && !new.effectiveScope().includeAllApps) return false
-        return newPackages.containsAll(oldPackages)
+        val currentKept = new.effectiveScope().resolve(memberships.newGroups, known)
+            .containsAll(old.effectiveScope().resolve(memberships.oldGroups, known))
+        return currentKept && memberships.instants.all { atMs ->
+            memberships.newAt.targetPackagesAt(new, atMs, known)
+                .containsAll(memberships.oldAt.targetPackagesAt(old, atMs, known))
+        }
     }
 
     private fun ruleCoverage(rule: AppRule): BooleanArray {
@@ -194,12 +239,13 @@ object RestrictionComparator {
      * sooner. A change is immediately safe only when it removes contributor capability or makes
      * the condition harder; anything that cannot be proven is held by the settings delay.
      */
-    fun appRuleContributionSameOrStricter(
+    private fun appRuleContributionSameOrStricter(
         old: AppRule,
         new: AppRule,
-        oldGroups: List<AppRuleAppGroup>,
-        newGroups: List<AppRuleAppGroup>
+        memberships: Memberships
     ): Boolean {
+        val oldGroups = memberships.oldGroups
+        val newGroups = memberships.newGroups
         if (old.usageConditionEnabled) {
             if (!new.usageConditionEnabled) return false
             if (new.usageConditionMinutes < old.usageConditionMinutes) return false
@@ -217,6 +263,11 @@ object RestrictionComparator {
                 val oldPackages = contributorPackages(groupId, oldGroups).orEmpty()
                 val newPackages = contributorPackages(groupId, newGroups).orEmpty()
                 if (!oldPackages.containsAll(newPackages)) return false
+                if (memberships.instants.any { atMs ->
+                        !memberships.oldAt.packagesForGroupAt(groupId, atMs)
+                            .containsAll(memberships.newAt.packagesForGroupAt(groupId, atMs))
+                    }
+                ) return false
             }
         } else if (new.usageConditionEnabled) {
             return false
@@ -235,7 +286,11 @@ object RestrictionComparator {
         val oldDependsOnContributors = old.usageConditionEnabled || old.earnedAllowanceEnabled
         val newDependsOnContributors = new.usageConditionEnabled || new.earnedAllowanceEnabled
         if (!oldDependsOnContributors && !newDependsOnContributors) return true
-        return newResolution.packages.all { it in oldResolution.packages }
+        return newResolution.packages.all { it in oldResolution.packages } &&
+            memberships.instants.all { atMs ->
+                memberships.oldAt.contributorPackagesAt(old, atMs)
+                    .containsAll(memberships.newAt.contributorPackagesAt(new, atMs))
+            }
     }
 
     private fun resolveContributorPackages(
