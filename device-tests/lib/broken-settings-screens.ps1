@@ -72,7 +72,6 @@ function Backup-DeviceSettingsOnDevice {
     Invoke-TestDeviceShell -Command "run-as $package cp $script:BrokenSettingsFile $partial"
     if ((Get-DeviceAppFileSha256 $partial) -ne $original) { throw 'The settings backup does not match settings.json.' }
     Invoke-TestDeviceShell -Command "run-as $package mv $partial $script:BrokenSettingsBackup"
-    if ((Get-DeviceAppFileSha256 $script:BrokenSettingsBackup) -ne $original) { throw 'The settings backup does not match settings.json.' }
 }
 
 function Set-DeviceBrokenSettings {
@@ -113,7 +112,9 @@ function Invoke-BrokenSettingsScreens {
             }
         }
     } finally {
-        Restore-DeviceSettingsBackup | Out-Null
+        if (-not (Restore-DeviceSettingsBackup)) {
+            throw "The backup $script:BrokenSettingsBackup is gone, so settings.json was not restored."
+        }
     }
     $total = $script:BrokenSettingsMethods.Count
     Write-Host "Broken settings screens: $($total - $failed.Count) passed, $($failed.Count) failed."

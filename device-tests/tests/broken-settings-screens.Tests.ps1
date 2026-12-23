@@ -16,6 +16,7 @@ Describe 'Broken settings screens' {
         $script:BrokenSettingsStopTimeoutSeconds = 0
         $script:pids = ''
         $script:survivesKill = $false
+        $script:truncateCopy = $false
 
         function Invoke-FakeDevice([string]$Command) {
             $script:commandCount++
@@ -35,6 +36,7 @@ Describe 'Broken settings screens' {
                 $verb = $Matches[1]; $from = $Matches[2]; $to = $Matches[3]
                 if (-not $script:files.ContainsKey($from)) { throw "missing $from" }
                 $script:files[$to] = $script:files[$from]
+                if ($script:truncateCopy -and $to -like '*.partial') { $script:files[$to] = ([string]$script:files[$from]).Substring(0, 5) }
                 if ($verb -eq 'mv') { $script:files.Remove($from) }
                 return ''
             }
@@ -143,6 +145,25 @@ Describe 'Broken settings screens' {
         $script:survivesKill = $false
         Get-RunError | Should Be ''
         $script:files['files/datastore/settings.json'] | Should BeExactly $script:original
+    }
+
+    It 'breaks nothing when the backup copy does not match the file' {
+        $script:truncateCopy = $true
+        Get-RunError | Should Match 'does not match'
+        $script:brokenAtStart.Count | Should Be 0
+        $script:files['files/datastore/settings.json'] | Should BeExactly $script:original
+        $script:files.ContainsKey('files/e2e-settings-backup.json') | Should Be $false
+    }
+
+    It 'breaks nothing when settings.json is empty' {
+        $script:files['files/datastore/settings.json'] = ''
+        Get-RunError | Should Match 'is empty'
+        $script:brokenAtStart.Count | Should Be 0
+    }
+
+    It 'says so when the backup disappears during the run' {
+        $script:methodOutput = { $script:files.Remove('files/e2e-settings-backup.json'); '' }
+        Get-RunError | Should Match 'is gone, so settings.json was not restored'
     }
 
     It 'does not break the file when the app files cannot be listed' {
