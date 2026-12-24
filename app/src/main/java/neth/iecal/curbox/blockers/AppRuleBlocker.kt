@@ -7,11 +7,8 @@ import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
 import neth.iecal.curbox.domain.apprules.ForegroundPresenceEvidence
 import neth.iecal.curbox.domain.apprules.dropDeniedVerdictsForGonePackages
 import neth.iecal.curbox.domain.apprules.overlayVerdicts
-import neth.iecal.curbox.ui.overlay.BlockOverlayWindowManager
 
-import android.app.AlarmManager
 import android.app.KeyguardManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -38,7 +35,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -50,7 +46,6 @@ import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.R
 import neth.iecal.curbox.domain.apprules.UsageResetRepository
 import neth.iecal.curbox.domain.apprules.ForegroundObservationSource
-import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.AppRuleSnapshot
@@ -67,7 +62,6 @@ import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.AppRuleReceiverLifecycle
 import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
-import neth.iecal.curbox.domain.apprules.AppRuleWallClockScheduler
 import neth.iecal.curbox.domain.apprules.AppRuleWakeScheduler
 import neth.iecal.curbox.domain.apprules.ActiveRootFact
 import neth.iecal.curbox.domain.apprules.AppUsageTrackingDecision
@@ -110,7 +104,6 @@ import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.domain.apprules.SubmissionResult
 import neth.iecal.curbox.domain.apprules.StopReason
 import neth.iecal.curbox.domain.apprules.SourceOrderIdentity
-import neth.iecal.curbox.domain.apprules.UsageResetCommandPolicy
 import neth.iecal.curbox.domain.apprules.UsageResetRequest
 import neth.iecal.curbox.domain.apprules.LiveRuleNotificationFormatter
 import neth.iecal.curbox.domain.apprules.LiveRuleNotificationModel
@@ -168,7 +161,6 @@ class AppRuleBlocker(
         private const val MAX_SCHEDULER_POST_ATTEMPTS = 3
         private const val VISIBILITY_RETRY_DELAY_MS = 250L
         private const val UNKNOWN_VISIBILITY_RECOVERY_DELAY_MS = 20_000L
-        private const val OBSERVATION_RECHECK_KEY = "\u0000foreground-observation"
         const val SETTLEMENT_WAKE_KEY = "\u0000app-rule-rollover-settlement"
         private const val REST_WAKE_KEY = "\u0000app-rule-rest"
         private const val GUARDIAN_DISMISSAL_WAKE_KEY = "\u0000app-rule-guardian-dismissal"
