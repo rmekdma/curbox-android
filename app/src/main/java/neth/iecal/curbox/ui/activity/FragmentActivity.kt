@@ -281,7 +281,13 @@ class FragmentActivity : AppCompatActivity() {
             CreateKeywordGroupFragment.FRAGMENT_ID -> {
                 // Hide bottom nav for these standalone fragments
                 bottomNav.visibility = android.view.View.GONE
-                
+
+                // This screen waits for the device admin prompt, so its restored copy must stay to
+                // get the answer. The editors do not save their whole form, so they start over.
+                if (savedInstanceState != null &&
+                    supportFragmentManager.findFragmentById(R.id.fragment_holder) is AntiUninstallFragment
+                ) return
+
                 val fragment = when (selectedFragmentId) {
                     in pluginRoutes -> pluginDestinations.first { it.route == selectedFragmentId }.fragment()
                     OnboardingFragment.FRAGMENT_ID -> OnboardingFragment()

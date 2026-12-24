@@ -44,6 +44,7 @@ class AntiUninstallFragment : Fragment() {
 
     companion object {
         const val FRAGMENT_ID = "anti_uninstall"
+        private const val KEY_SELECTED_MODE = "selected_mode"
         private const val KEY_PENDING_MODE = "pending_mode"
         private const val KEY_PENDING_HASH = "pending_hash"
         private const val KEY_PENDING_DAYS = "pending_days"
@@ -103,6 +104,7 @@ class AntiUninstallFragment : Fragment() {
 
         // The system admin prompt can outlive our process, so the pending choice must survive it.
         savedInstanceState?.let {
+            selectedMode = AntiUninstallMode.valueOf(it.getString(KEY_SELECTED_MODE) ?: selectedMode.name)
             pendingMode = AntiUninstallMode.valueOf(it.getString(KEY_PENDING_MODE) ?: pendingMode.name)
             pendingHash = it.getString(KEY_PENDING_HASH) ?: pendingHash
             pendingDays = it.getInt(KEY_PENDING_DAYS, pendingDays)
@@ -125,7 +127,7 @@ class AntiUninstallFragment : Fragment() {
         view.findViewById<MaterialCardView>(R.id.card_mode_password).setOnClickListener { selectMode(AntiUninstallMode.PASSWORD) }
         view.findViewById<MaterialCardView>(R.id.card_mode_timed).setOnClickListener { selectMode(AntiUninstallMode.TIMED) }
         view.findViewById<MaterialCardView>(R.id.card_mode_cooldown).setOnClickListener { selectMode(AntiUninstallMode.COOLDOWN) }
-        selectMode(AntiUninstallMode.PASSWORD)
+        selectMode(selectedMode)
 
         view.findViewById<MaterialButton>(R.id.btn_enable).setOnClickListener { onEnableClicked() }
         view.findViewById<MaterialButton>(R.id.btn_turn_off).setOnClickListener { onTurnOffClicked() }
@@ -162,6 +164,7 @@ class AntiUninstallFragment : Fragment() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString(KEY_SELECTED_MODE, selectedMode.name)
         outState.putString(KEY_PENDING_MODE, pendingMode.name)
         outState.putString(KEY_PENDING_HASH, pendingHash)
         outState.putInt(KEY_PENDING_DAYS, pendingDays)
