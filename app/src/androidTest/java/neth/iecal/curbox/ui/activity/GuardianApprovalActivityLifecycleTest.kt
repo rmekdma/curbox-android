@@ -307,6 +307,38 @@ class GuardianApprovalActivityLifecycleTest {
         }
     }
 
+    @Test
+    fun replacementAfterARecreateStillNamesTheConnectionAndThePreviousScreen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val request = approvalIntent(reason = "Before recreate")
+        val firstId = requireNotNull(
+            request.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)
+        )
+        val replacement = approvalIntent(reason = "After recreate")
+        val replacementId = requireNotNull(
+            replacement.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)
+        )
+        ActivityScenario.launch<GuardianApprovalActivity>(request).use { scenario ->
+            pollOpenedRequest(openedBroadcasts, firstId)
+            awaitEarlierBroadcastsHandled(context)
+            // The recreated screen gets the new denial before the service answers it again.
+            fakeServiceAnswers.set(false)
+            scenario.recreate()
+            context.startActivity(replacement)
+
+            val opened = pollOpenedRequest(openedBroadcasts, replacementId)
+
+            assertEquals(
+                fakeServiceConnectionId.get(),
+                opened.getStringExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID)
+            )
+            assertEquals(
+                firstId,
+                opened.getStringExtra(GuardianApprovalActivity.EXTRA_PREVIOUS_SCREEN_REQUEST_ID)
+            )
+        }
+    }
+
     private fun pollOpenedRequest(
         openedRequests: LinkedBlockingQueue<Intent>,
         screenRequestId: String
