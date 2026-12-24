@@ -1181,6 +1181,65 @@ class AppRuleBlockerRecheckTest {
     }
 
     @Test
+    fun aNewGuardianScreenIsRegisteredAfterTheScreenProcessDies() = withGuardianScreens { screens ->
+        val process = FakeScreenProcess()
+        screens.reportOpened("dead", process)
+
+        screens.die(process)
+        screens.reportOpened("next", FakeScreenProcess())
+
+        assertEquals(listOf("dead", "next"), registeredScreens(screens.service))
+    }
+
+    @Test
+    fun aLateDeathOfAReplacedOrClosedScreenProcessKeepsTheCurrentScreenOpen() =
+        withGuardianScreens { screens ->
+            val replaced = FakeScreenProcess()
+            val closed = FakeScreenProcess()
+            screens.reportOpened("replaced", replaced)
+            screens.reportOpened("closed", closed, previousRequestId = "replaced")
+
+            screens.die(replaced)
+            screens.reportOpened("probe-after-replaced", null)
+            assertEquals(listOf("replaced", "closed"), registeredScreens(screens.service))
+
+            screens.send(
+                guardianLifecycleIntent(
+                    GuardianApprovalActivity.INTENT_ACTION_CLOSED,
+                    PACKAGE,
+                    "closed",
+                    screens.connectionId
+                )
+            )
+            screens.reportOpened("current", FakeScreenProcess())
+            screens.die(closed)
+            screens.reportOpened("probe-after-closed", null)
+            assertEquals(listOf("replaced", "closed", "current"), registeredScreens(screens.service))
+        }
+
+    @Test
+    fun aScreenWhoseProcessIsAlreadyDeadIsNotRegisteredAndDoesNotBlockTheNextOne() =
+        withGuardianScreens { screens ->
+            screens.reportOpened("gone", FakeScreenProcess(alive = false))
+            screens.reportOpened("next", FakeScreenProcess())
+
+            assertEquals(listOf("next"), registeredScreens(screens.service))
+        }
+
+    @Test
+    fun theOldProcessDeathKeepsAScreenThatReturnedFromANewProcess() =
+        withGuardianScreens { screens ->
+            val old = FakeScreenProcess()
+            screens.reportOpened("same", old)
+            screens.reportOpened("same", FakeScreenProcess())
+
+            screens.die(old)
+            screens.reportOpened("probe", null)
+
+            assertEquals(listOf("same", "same"), registeredScreens(screens.service))
+        }
+
+    @Test
     fun accumulatedApprovalReceiverKeepsTheReceiptAcrossConfirmationRetry() =
         assertApprovalReceiverKeepsReceiptAcrossRetry(
             GuardianApprovalWorkReceipt.Grant(
@@ -3433,6 +3492,33 @@ class AppRuleBlockerRecheckTest {
      * Runs [check] against a blocker that went through the real setup with fake ports: [PACKAGE]
      * is in front and [settings] is what is stored. The blocker is destroyed afterwards.
      */
+    /** A connected blocker whose stored rules deny [PACKAGE], for guardian screen signals. */
+    private fun withGuardianScreens(check: (ConnectedBlocker) -> Unit) = withConnectedBlocker(
+        System.currentTimeMillis(),
+        Settings(appRuleSnapshot = snapshotWithGlobalDeny().normalized()),
+        check
+    )
+
+    private fun ConnectedBlocker.reportOpened(
+        requestId: String,
+        process: FakeScreenProcess?,
+        previousRequestId: String? = null
+    ) = send(
+        guardianLifecycleIntent(
+            GuardianApprovalActivity.INTENT_ACTION_OPENED,
+            PACKAGE,
+            requestId,
+            connectionId,
+            previousRequestId,
+            process
+        )
+    )
+
+    private fun ConnectedBlocker.die(process: FakeScreenProcess) {
+        process.die()
+        awaitQuiescent(blocker)
+    }
+
     private fun withConnectedBlocker(
         nowMs: Long,
         settings: Settings,

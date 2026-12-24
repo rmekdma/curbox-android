@@ -286,6 +286,27 @@ class GuardianApprovalActivityLifecycleTest {
         }
     }
 
+    @Test
+    fun openedCarriesTheSameLivingProcessTokenAfterARecreate() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val request = approvalIntent()
+        val requestId = requireNotNull(
+            request.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)
+        )
+        fun processToken() = pollOpenedRequest(openedBroadcasts, requestId)
+            .extras?.getBinder(GuardianApprovalActivity.EXTRA_SCREEN_PROCESS)
+        ActivityScenario.launch<GuardianApprovalActivity>(request).use { scenario ->
+            val token = processToken()
+            assertTrue("OPENED must carry a living Binder", token?.isBinderAlive == true)
+            awaitEarlierBroadcastsHandled(context)
+            openedBroadcasts.clear()
+
+            scenario.recreate()
+
+            assertSame(token, processToken())
+        }
+    }
+
     private fun pollOpenedRequest(
         openedRequests: LinkedBlockingQueue<Intent>,
         screenRequestId: String

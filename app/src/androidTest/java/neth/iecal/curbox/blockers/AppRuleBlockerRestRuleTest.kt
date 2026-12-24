@@ -3,6 +3,7 @@ package neth.iecal.curbox.blockers
 import neth.iecal.curbox.domain.apprules.sinceGeneration
 import android.content.BroadcastReceiver
 import android.content.Intent
+import android.os.IBinder
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -240,6 +241,38 @@ class AppRuleBlockerRestRuleTest {
             fixture.awaitDismissal(request)
         }
     }
+
+    @Test
+    fun useCountsAgainAfterTheOpenGuardianScreenProcessDies() {
+        RestService().use { fixture ->
+            val process = FakeScreenProcess()
+            fixture.openApproval(guardianScreenFor(READER), process)
+            process.die()
+
+            fixture.observe(READER)
+            fixture.awaitWakeIn(60_000L)
+            fixture.advance(59_999L)
+            assertNull(fixture.approval.get())
+            fixture.advance(1L)
+            fixture.awaitApproval(READER)
+        }
+    }
+
+    @Test
+    fun useDoesNotCountWhileTheGuardianScreenProcessLives() {
+        RestService().use { fixture ->
+            fixture.openApproval(guardianScreenFor(READER), FakeScreenProcess())
+
+            fixture.observe(READER)
+            fixture.advance(2 * MINUTE)
+            fixture.observe(READER)
+            assertNull(fixture.approval.get())
+        }
+    }
+
+    private fun guardianScreenFor(packageName: String): Intent = Intent()
+        .putExtra(GuardianApprovalActivity.EXTRA_PACKAGE, packageName)
+        .putExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID, "open-screen")
 
     @Test
     fun qualifyingRestFragmentsResetBeforeTheLimitIsReached() {
@@ -484,8 +517,8 @@ class AppRuleBlockerRestRuleTest {
             }
         }
 
-        fun openApproval(intent: Intent) {
-            receiveApprovalLifecycle(GuardianApprovalActivity.INTENT_ACTION_OPENED, intent)
+        fun openApproval(intent: Intent, screenProcess: IBinder? = null) {
+            receiveApprovalLifecycle(GuardianApprovalActivity.INTENT_ACTION_OPENED, intent, screenProcess)
         }
 
         fun closeApproval(intent: Intent, visiblePackage: String) {
@@ -494,13 +527,18 @@ class AppRuleBlockerRestRuleTest {
             receiveApprovalLifecycle(GuardianApprovalActivity.INTENT_ACTION_CLOSED, intent)
         }
 
-        private fun receiveApprovalLifecycle(action: String, intent: Intent) {
+        private fun receiveApprovalLifecycle(
+            action: String,
+            intent: Intent,
+            screenProcess: IBinder? = null
+        ) {
             val receiver = getField(blocker, "guardianReceiver") as BroadcastReceiver
             val lifecycle = guardianLifecycleIntent(
                 action = action,
                 packageName = requireNotNull(intent.getStringExtra(GuardianApprovalActivity.EXTRA_PACKAGE)),
                 screenRequestId = requireNotNull(intent.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)),
-                connectionId = CONNECTION
+                connectionId = CONNECTION,
+                screenProcess = screenProcess
             ).putExtra(
                 GuardianApprovalActivity.EXTRA_CLOSE_REASON,
                 GuardianApprovalActivity.REASON_AUTO_DISMISSED

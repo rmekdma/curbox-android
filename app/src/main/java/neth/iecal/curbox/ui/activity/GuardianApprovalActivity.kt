@@ -2019,6 +2019,8 @@ class GuardianApprovalActivity : AppCompatActivity() {
 
         const val EXTRA_DENIALS = "app_rule_denials_json"
         const val EXTRA_PACKAGE = "launch_package"
+        /** A Binder that lives as long as the guardian screen's process. The service watches it die. */
+        const val EXTRA_SCREEN_PROCESS = "guardian_screen_process"
         const val EXTRA_SCREEN_REQUEST_ID = "guardian_screen_request_id"
         const val EXTRA_PREVIOUS_SCREEN_REQUEST_ID = "guardian_previous_screen_request_id"
         const val EXTRA_SERVICE_CONNECTION_ID = "guardian_service_connection_id"
