@@ -3,6 +3,7 @@ package neth.iecal.curbox.utils
 import com.google.gson.Gson
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.TimeZone
 import kotlin.random.Random
 import neth.iecal.curbox.data.models.AppGroupEditMode
 import neth.iecal.curbox.data.models.AppRule
@@ -15,14 +16,18 @@ import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.AppRuleTimeRange
 import neth.iecal.curbox.data.models.ForegroundSession
+import neth.iecal.curbox.data.models.GatedSettingsField
 import neth.iecal.curbox.data.models.RuleRolloverPool
-import neth.iecal.curbox.domain.apprules.AppGroupMembershipTimeline
+import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.data.models.SettingsChangeDelayConfig
 import neth.iecal.curbox.domain.apprules.AppRuleEvaluator
 import neth.iecal.curbox.domain.apprules.AppRuleRolloverPolicy
 import neth.iecal.curbox.domain.apprules.GuardianApprovalSelection
 import neth.iecal.curbox.domain.apprules.RestCycleTracker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -34,10 +39,19 @@ import org.junit.Test
  * 2. 유효한 s에서 `appRuleSnapshots(s, s)`는 true다.
  * 3. a→b와 b→c가 true면 a→c에도 약속 1이 성립한다.
  *
- * 저장은 `DataStoreManager.updateGated`처럼 한다. [AppGroupMembershipTimeline]을 적용한 값, 곧 저장될
- * 값을 비교하고 판정한다.
+ * 저장은 `DataStoreManager.updateGated`가 쓰는 [SettingsChangeGate]로 한다. 저장될 값, 곧 그룹 편집의 적용
+ * 시점까지 넣은 값을 비교하고 판정한다.
  */
 class RestrictionEvaluatorAgreementTest {
+
+    private val machineZone = TimeZone.getDefault()
+
+    /** gate는 사용일을 기기 시간대로 정하므로 만든 사용 기록의 시간대에 맞춘다. */
+    @Before
+    fun useTheGeneratedZone() = TimeZone.setDefault(TimeZone.getTimeZone(ZONE))
+
+    @After
+    fun restoreZone() = TimeZone.setDefault(machineZone)
 
     @Test
     fun allowanceChangesNeverOpenABlockedApp() = runSlice(focus = listOf(Field.ALLOWANCE), all = listOf(Field.ALLOWANCE))
@@ -486,13 +500,23 @@ class RestrictionEvaluatorAgreementTest {
 
     private data class Saved(val sameOrStricter: Boolean, val live: AppRuleSnapshot)
 
-    /** `updateAppRuleSnapshot`과 `updateGated`(utils/DataStore.kt)가 하는 저장 한 번. */
+    /** 변경 지연이 켜진 설정에 `updateAppRuleSnapshot`이 하는 저장 한 번. */
     private fun save(current: AppRuleSnapshot, changes: List<Change>, atMin: Int, world: World): Saved? {
         val edited = changes.fold(current) { snapshot, change -> change.apply(snapshot) }.normalized()
         if (!edited.isValid) return null
         val proposed = GSON.fromJson(GSON.toJson(edited), AppRuleSnapshot::class.java)
-        val live = applyTimeline(current, proposed, changes.firstNotNullOfOrNull { it.mode }, world.ms(atMin))
-        return Saved(RestrictionComparator.appRuleSnapshots(current, live, world.ms(0)), live)
+        val mode = changes.firstNotNullOfOrNull { it.mode }
+        val stored = settingsWith(current)
+        val change = GatedChange(
+            GatedSettingsField.APP_RULES,
+            GSON.toJson(proposed),
+            stored.copy(appRuleSnapshot = proposed),
+            editModes(current, proposed, mode)
+        )
+        val decision = SettingsChangeGate(stored).decide(stored, change, world.ms(atMin))
+        // 보류한 변경도 때가 되면 저장되므로, 판정은 저장될 값으로 한다.
+        val live = applyTimeline(current, proposed, mode, world.ms(atMin))
+        return Saved(decision is GateDecision.Applied, live)
     }
 
     private fun applyTimeline(
@@ -500,15 +524,32 @@ class RestrictionEvaluatorAgreementTest {
         proposed: AppRuleSnapshot,
         mode: AppGroupEditMode?,
         atMs: Long
-    ): AppRuleSnapshot {
-        if (mode == null) return proposed
+    ): AppRuleSnapshot = settingsAsStoredNow(
+        settingsWith(previous),
+        GatedSettingsField.APP_RULES,
+        settingsWith(proposed),
+        editModes(previous, proposed, mode),
+        atMs
+    ).appRuleSnapshot
+
+    /** 앱 그룹 편집 화면에서 고른 [mode]는 앱이 바뀐 그룹에 붙는다. */
+    private fun editModes(
+        previous: AppRuleSnapshot,
+        proposed: AppRuleSnapshot,
+        mode: AppGroupEditMode?
+    ): Map<String, AppGroupEditMode> {
+        if (mode == null) return emptyMap()
         val before = previous.appGroups.associate { it.id to it.selectedPackages.toSet() }
         val after = proposed.appGroups.associate { it.id to it.selectedPackages.toSet() }
-        val changed = (before.keys + after.keys).filter { before[it] != after[it] }
-        if (changed.isEmpty()) return proposed
-        val effectiveAt = AppGroupMembershipTimeline.effectiveAt(mode, atMs, CALCULATOR)
-        return AppGroupMembershipTimeline.apply(previous, proposed, changed.associateWith { effectiveAt })
+        return (before.keys + after.keys).filter { before[it] != after[it] }.associateWith { mode }
     }
+
+    private fun settingsWith(snapshot: AppRuleSnapshot) = Settings(
+        appRuleSnapshot = snapshot,
+        useDayResetHour = RESET.hour,
+        useDayResetMinute = RESET.minute,
+        settingsChangeDelayConfig2 = SettingsChangeDelayConfig(isEnabled = true, delayMinutes = 60)
+    )
 
     // ---- 만든 입력 ----
 
