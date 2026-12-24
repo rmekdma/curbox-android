@@ -78,6 +78,7 @@ Keep optional behavior gated by its `BuildConfig` flag at every entry point (UI,
 - Use ViewBinding and existing Fragment transactions.
 - Use Material defaults and dynamic colors. Keep the visual style calm, minimal, and easy to scan.
 - Coolvetica is for strong onboarding typography. Inter is the normal app font.
+- Put all user-facing text in the module's `strings.xml`. Lint catches a literal only in `:app` layouts and `setText`, not in toasts, dialogs, or `:todo-plugin`.
 - Write for a nontechnical reader at about a sixth grade level. Short, concrete sentences.
 
 ## Build and verification
