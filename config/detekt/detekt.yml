@@ -40,6 +40,26 @@ potential-bugs:
     active: true
 
 style:
+  ForbiddenImport:
+    active: true
+    # Tests build their own stores. The other files are the owners named in the reasons.
+    excludes:
+      - '**/src/test/**'
+      - '**/src/androidTest/**'
+      - '**/data/db/AppDatabase.kt'
+      - '**/utils/DataStore.kt'
+      - '**/plugins/PluginRuntime.kt'
+    imports:
+      - value: 'androidx.compose.*'
+        reason: 'The UI is classic Views with ViewBinding. Build it with a Fragment and an XML layout.'
+      - value: 'androidx.navigation.*'
+        reason: 'Use a Fragment transaction, as the existing screens do.'
+      - value: 'androidx.room.Room'
+        reason: 'The app runs in several processes. Use AppDatabase.getInstance(), which keeps them in step.'
+      - value: 'androidx.datastore.core.*Factory'
+        reason: 'A second DataStore on one file breaks it. Use DataStoreManager from utils/DataStore.kt.'
+      - value: 'androidx.datastore.*.preferencesDataStore'
+        reason: 'A second DataStore on one file breaks it. Use DataStoreManager from utils/DataStore.kt.'
   UnusedImports:
     active: true
   UnusedParameter:

@@ -8,9 +8,6 @@ This file applies to the whole repository. Preserve more specific instructions i
 
 - Modules: `:app`, `:apitester` (sample client for Curbox AIDL API), `:plugin-contract` (host/plugin contract), and `:todo-plugin` (learning UI and monitoring).
 - Language and UI: Kotlin, classic Views, Fragments, and ViewBinding.
-- Do not add Jetpack Compose or the Navigation component.
-- JVM target: 17.
-- Package root: `app/src/main/java/neth/iecal/curbox`.
 - Prefer the smallest change that follows the nearest existing implementation.
 - Readability is more important than cleverness. Follow the style of each file you touch.
 - Ask before making an architectural change or updating Room entities (migrations are destructive).
@@ -56,8 +53,6 @@ The app runs in three processes:
 
 Consequences:
 
-- Access Room only through `AppDatabase.getInstance()` (enables multi-instance invalidation).
-- Access settings only through `DataStoreManager` in `utils/DataStore.kt` (`MultiProcessDataStoreFactory` singleton owner). Never create a second DataStore for the same file.
 - Do not assume initialization guarded by `Curbox.isMainProcess()` ran in the service process.
 - UI to service configuration updates use broadcasts unless that feature already collects the settings flow. Follow the feature's existing pattern.
 
@@ -67,13 +62,7 @@ Consequences:
 
 - Every field must have a default value so older stored JSON still loads. Do not rename fields casually.
 - Add a setting through `Settings`, an `updateX()` method in `DataStoreManager`, the UI, and the feature's refresh path.
-- Restriction settings are gated by the settings change delay (`PendingSettingsChange`). Weakening a restriction is delayed; stricter changes apply immediately. For every new gated field, update all of:
-  1. `GatedSettingsField` in `data/models/SettingsChangeDelayConfig.kt`
-  2. `withFieldValue` in `utils/DataStore.kt`: parses the pending JSON back into `Settings`
-  3. `syncedFieldValueJson` in `utils/DataStore.kt`: serializes the field value for sync
-  4. `RestrictionComparator.isSameOrStricter` in `utils/RestrictionComparator.kt`: decides whether a change weakens the restriction
-  5. `SettingsChangeDelayUtils.fieldLabel` in `utils/SettingsChangeDelayUtils.kt`: the label shown to the user
-- None of these four `when` blocks has an `else`, so the compiler catches a missed branch.
+- Restriction settings are gated by the settings change delay (`PendingSettingsChange`). Weakening a restriction is delayed; stricter changes apply immediately. Add a new gated field to `GatedSettingsField` first. The build then fails at the four places that must handle it, but not all at once, so build again after each fix. In `RestrictionComparator.isSameOrStricter`, decide which changes weaken the restriction.
 - The compiler does not check that the new `updateX()` in `DataStoreManager` goes through the delay gate. Check that by hand.
 
 ### Room data
@@ -82,18 +71,14 @@ Room uses `fallbackToDestructiveMigration()`. Any entity change requires a datab
 
 ### Build variants
 
-The only configured flavor is `full`; it includes sync, UI hider, anti uninstall, and internet access. Keep optional behavior gated at every entry point (UI, service lifecycle, manifests, API responses).
-
-Relevant flags: `SUPPORTS_UI_HIDER`, `SUPPORTS_ANTI_UNINSTALL`, `SUPPORTS_WRITE_SECURE_SETTINGS`, `FDROID_VARIANT`, `SYNC_USE_FCM`.
+Keep optional behavior gated by its `BuildConfig` flag at every entry point (UI, service lifecycle, manifests, API responses).
 
 ## UI and product copy
 
 - Use ViewBinding and existing Fragment transactions.
 - Use Material defaults and dynamic colors. Keep the visual style calm, minimal, and easy to scan.
 - Coolvetica is for strong onboarding typography. Inter is the normal app font.
-- All user-facing text belongs in `app/src/main/res/values/strings.xml`. Follow the existing localization pattern.
 - Write for a nontechnical reader at about a sixth grade level. Short, concrete sentences.
-- Do not use hyphens, en dashes, or em dashes in user-facing copy.
 
 ## Build and verification
 
@@ -111,10 +96,8 @@ Use debug builds for development. Build release APKs only when the user explicit
 - Build full after changing shared source, source sets, manifests, BuildConfig gates, or optional feature wiring.
 - The JVM suite has no Robolectric. Behavior that goes through a main `Handler`, a system service, or the accessibility service needs an instrumented test on a device.
 - `detekt` fails on a new finding. Findings from before it was added are in `config/detekt/baseline.xml`; fix a new one instead of adding it there.
-- `testFullDebugUnitTest` includes `CryptoBoxTest` and UI hider `ScriptLanguageTest`.
 - Use the install task only when an emulator or device is available (installs, grants accessibility through adb, and launches Debug Curbox).
 - `:app:lintFullDebug` takes about 5 minutes. Run it after changing layouts, strings, manifests, or Android API use. New errors fail it; findings from before are in `app/lint-baseline.xml`.
-- Debug builds use the `.debug` application ID suffix and the name `Debug Curbox`.
 - If a relevant check cannot run, say why in the handoff.
 
 ### Windows and PowerShell environment
