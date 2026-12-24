@@ -171,7 +171,7 @@ internal fun applyGuardianExtraTimeRevocations(
 }
 
 /** Applies only requested OFF transitions while unrelated weakening changes remain pending. */
-internal fun applyImmediateGuardianExtraTimeDisables(
+private fun applyImmediateGuardianExtraTimeDisables(
     current: Settings,
     proposed: Settings,
     result: Settings,

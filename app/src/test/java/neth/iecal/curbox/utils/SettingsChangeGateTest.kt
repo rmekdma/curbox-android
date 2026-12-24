@@ -120,6 +120,51 @@ class SettingsChangeGateTest {
     }
 
     @Test
+    fun aBatchKeepsBothChangesAndJudgesLaterFieldsByTheStoredDelay() {
+        val stored = Settings(isReelCounterOn = true, settingsChangeDelayConfig2 = oneHour)
+        val gate = SettingsChangeGate(stored)
+        val longer = stored.copy(settingsChangeDelayConfig2 = oneHour.copy(delayMinutes = 120))
+
+        val first = gate.decide(
+            stored,
+            GatedChange(GatedSettingsField.CHANGE_DELAY, "longer", longer),
+            NOW_MS
+        )
+        val second = gate.decide(first.settings, reelCounter(first.settings, false), NOW_MS)
+
+        assertTrue(first is GateDecision.Applied)
+        assertEquals(NOW_MS + 3_600_000L, (second as GateDecision.Held).appliesAtMs)
+        assertEquals(120, second.settings.settingsChangeDelayConfig2.delayMinutes)
+        assertEquals(true, second.settings.isReelCounterOn)
+    }
+
+    @Test
+    fun aBatchAccumulatesHeldChanges() {
+        val stored = Settings(
+            isReelCounterOn = true,
+            isAppUsageTrackingEnabled = true,
+            settingsChangeDelayConfig2 = oneHour
+        )
+        val gate = SettingsChangeGate(stored)
+
+        val first = gate.decide(stored, reelCounter(stored, false), NOW_MS)
+        val second = gate.decide(
+            first.settings,
+            GatedChange(
+                GatedSettingsField.APP_USAGE_TRACKING,
+                "false",
+                first.settings.copy(isAppUsageTrackingEnabled = false)
+            ),
+            NOW_MS
+        )
+
+        assertEquals(
+            listOf("REEL_COUNTER", "APP_USAGE_TRACKING"),
+            second.settings.pending().map { it.field }
+        )
+    }
+
+    @Test
     fun turningGuardianExtraTimeOffAppliesAtOnceWhileTheRestOfTheChangeIsHeld() {
         val rule = AppRule(
             id = "rule",

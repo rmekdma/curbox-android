@@ -860,9 +860,7 @@ class DataStoreManager(private val context: Context) {
      */
     suspend fun updateFromSync(remote: Settings) {
         settingsDataStore.updateData { current ->
-            val delayConfig = current.settingsChangeDelayConfig2
-            val timeGateActive = delayConfig.isEnabled && delayConfig.delayMinutes > 0
-            val tamperGated = current.uninstallProtectionHoldsChanges
+            val gate = SettingsChangeGate(current)
 
             val remoteWithLocalRuntime = remote.copy(
                 blockedAppGroups = remote.blockedAppGroups.map { group ->
@@ -889,7 +887,7 @@ class DataStoreManager(private val context: Context) {
                 // A swapped password or mode lets the other device turn protection off too, and
                 // protection going off releases every change the tamper gate is holding back.
                 antiUninstallConfig2 = if (
-                    (timeGateActive || tamperGated) && current.antiUninstallConfig2.isEnabled
+                    gate.isActive && current.antiUninstallConfig2.isEnabled
                 ) {
                     current.antiUninstallConfig2
                 } else {
@@ -926,7 +924,7 @@ class DataStoreManager(private val context: Context) {
                 appRuleRolloverState = current.appRuleRolloverState,
                 pluginTimes = current.pluginTimes,
                 nextWebsiteRecheckTime = current.nextWebsiteRecheckTime,
-                settingsChangeDelayConfig2 = delayConfig,
+                settingsChangeDelayConfig2 = current.settingsChangeDelayConfig2,
             )
 
             for (field in GatedSettingsField.values()) {
@@ -936,50 +934,11 @@ class DataStoreManager(private val context: Context) {
                 if (existingPending?.newValueJson == newValueJson) continue
 
                 val proposed = withFieldValue(updated, field, newValueJson) ?: continue
-                val now = System.currentTimeMillis()
-                if ((!timeGateActive && !tamperGated) ||
-                    RestrictionComparator.isSameOrStricter(field, current, proposed, now)
-                ) {
-                    val effective = proposed.copy(
-                        settingsChangeDelayConfig2 = proposed.settingsChangeDelayConfig2.copy(
-                            pendingChanges = proposed.settingsChangeDelayConfig2.pendingChanges
-                                .filterNot { it.field == field.name }
-                        )
-                    )
-                    updated = if (field == GatedSettingsField.APP_RULES) {
-                        applyGuardianExtraTimeRevocations(updated, effective, now)
-                    } else {
-                        effective
-                    }
-                } else {
-                    val delayMinutes = delayConfig.delayMinutes.coerceIn(
-                        0,
-                        SettingsChangeDelayConfig.MAX_DELAY_MINUTES,
-                    )
-                    val appliesAt = if (timeGateActive) now + delayMinutes * 60_000L else now
-                    val pending = PendingSettingsChange(
-                        field = field.name,
-                        newValueJson = newValueJson,
-                        requestedAtMs = now,
-                        appliesAtMs = appliesAt,
-                    )
-                    val withPendingChange = updated.copy(
-                        settingsChangeDelayConfig2 = updated.settingsChangeDelayConfig2.copy(
-                            pendingChanges = updated.settingsChangeDelayConfig2.pendingChanges
-                                .filterNot { it.field == field.name } + pending
-                        )
-                    )
-                    updated = if (field == GatedSettingsField.APP_RULES) {
-                        applyImmediateGuardianExtraTimeDisables(
-                            current = updated,
-                            proposed = proposed,
-                            result = withPendingChange,
-                            nowMs = now
-                        )
-                    } else {
-                        withPendingChange
-                    }
-                }
+                updated = gate.decide(
+                    base = updated,
+                    change = GatedChange(field, newValueJson, proposed),
+                    nowMs = System.currentTimeMillis()
+                ).settings
             }
             updated
         }
