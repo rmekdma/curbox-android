@@ -11,11 +11,13 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.ViewAssertion
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.action.ViewActions.pressBack
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.ViewMatchers.isChecked
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.isNotChecked
+import androidx.test.espresso.matcher.ViewMatchers.isRoot
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -47,7 +49,7 @@ import org.junit.runner.RunWith
 
 /**
  * A rule that still points at a deleted contributor group blocks its apps until the group is
- * taken out in the rule editor.
+ * taken out in the rule editor. The group window changes the rule only when it is saved.
  */
 @RunWith(AndroidJUnit4::class)
 class DeletedContributorGroupEditorTest {
@@ -165,6 +167,36 @@ class DeletedContributorGroupEditorTest {
             setOf(kept.id),
             requested.appRuleSnapshot.appRules.single().contributorGroupIds
         )
+    }
+
+    @Test
+    fun cancellingTheGroupWindowKeepsTheSelection() =
+        leavingTheGroupWindowKeepsTheSelection { tapInDialog(withText(R.string.cancel)) }
+
+    @Test
+    fun goingBackFromTheGroupWindowKeepsTheSelection() =
+        leavingTheGroupWindowKeepsTheSelection { onView(isRoot()).inRoot(isDialog()).perform(pressBack()) }
+
+    private fun leavingTheGroupWindowKeepsTheSelection(leave: () -> Unit) {
+        val rule = rule(contributors = setOf(kept.id))
+        seed(listOf(target, kept), rule)
+
+        openEditor(rule).use { screen ->
+            awaitContributorCount(screen, 1)
+            openContributorDialog(screen)
+            tapInDialog(withText(kept.name))
+            tapInDialog(withText(target.name))
+            leave()
+
+            openContributorDialog(screen)
+            checkInDialog(withText(kept.name), matches(isChecked()))
+            checkInDialog(withText(target.name), matches(isNotChecked()))
+            leave()
+
+            saveRule(screen)
+        }
+
+        assertEquals(rule, storedRule())
     }
 
     private fun rule(

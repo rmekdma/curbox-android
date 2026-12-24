@@ -304,13 +304,18 @@ class CreateAppRuleFragment : Fragment() {
         }
         val names = options.map { (_, name) -> name }.toTypedArray()
         val checkedItems = options.map { (id, _) -> id in selectedIds }.toBooleanArray()
+        val checkedIds = selectedIds.toMutableSet()
         val dialog = MaterialAlertDialogBuilder(requireContext())
             .setTitle(titleRes)
             .setMultiChoiceItems(names, checkedItems) { _, which, isChecked ->
                 val groupId = options[which].first
-                if (isChecked) selectedIds.add(groupId) else selectedIds.remove(groupId)
+                if (isChecked) checkedIds.add(groupId) else checkedIds.remove(groupId)
             }
-            .setPositiveButton(R.string.save) { _, _ -> onSelectionUpdated() }
+            .setPositiveButton(R.string.save) { _, _ ->
+                selectedIds.clear()
+                selectedIds.addAll(checkedIds)
+                onSelectionUpdated()
+            }
             .setNegativeButton(R.string.cancel, null)
             .create()
         GuardianOwnedDialog.show(dialog)
