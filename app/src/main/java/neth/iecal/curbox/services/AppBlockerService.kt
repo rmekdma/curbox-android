@@ -77,6 +77,8 @@ open class AppBlockerService : BaseBlockingService() {
 
     private lateinit var crashLogger: CrashLogger
 
+    // Two features can sync at once. The one that read last must also be the one that applies last.
+    @Synchronized
     open fun syncDndState() {
         val autoDndActive = autoDnd.isDndRequested()
         val manualFocusDndActive = focusModeBlocker.isDndRequested()

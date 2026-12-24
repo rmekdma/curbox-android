@@ -4,8 +4,11 @@ import com.google.gson.Gson
 import com.google.gson.JsonParser
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.data.models.AppGroup
+import neth.iecal.curbox.data.models.AppGroupMembershipVersion
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleRolloverState
@@ -16,6 +19,7 @@ import neth.iecal.curbox.data.models.AppRuleTimeRange
 import neth.iecal.curbox.data.models.GatedSettingsField
 import neth.iecal.curbox.data.models.RuleRolloverPool
 import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.domain.apprules.AppGroupMembershipTimeline
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -42,10 +46,10 @@ class AppRuleRestrictionComparatorTest {
         assertFalse(snapshot(AppRuleRestConfig(60, 0, 5)).isValid)
         assertFalse(snapshot(AppRuleRestConfig(60, 10, 0)).isValid)
         assertFalse(snapshot(AppRuleRestConfig(60, 10, 11)).isValid)
-        assertTrue(RestrictionComparator.appRuleSnapshots(snapshot(AppRuleRestConfig(60, 10, 5)), snapshot(AppRuleRestConfig(50, 10, 6))))
-        assertFalse(RestrictionComparator.appRuleSnapshots(snapshot(AppRuleRestConfig(60, 10, 5)), snapshot(AppRuleRestConfig(61, 10, 5))))
-        assertFalse(RestrictionComparator.appRuleSnapshots(snapshot(AppRuleRestConfig(60, 10, 5)), snapshot(AppRuleRestConfig(60, 11, 5))))
-        assertFalse(RestrictionComparator.appRuleSnapshots(snapshot(AppRuleRestConfig(60, 10, 5)), snapshot(AppRuleRestConfig(60, 10, 4))))
+        assertTrue(RestrictionComparator.appRuleSnapshots(snapshot(AppRuleRestConfig(60, 10, 5)), snapshot(AppRuleRestConfig(50, 10, 6)), DAY_START_MS))
+        assertFalse(RestrictionComparator.appRuleSnapshots(snapshot(AppRuleRestConfig(60, 10, 5)), snapshot(AppRuleRestConfig(61, 10, 5)), DAY_START_MS))
+        assertFalse(RestrictionComparator.appRuleSnapshots(snapshot(AppRuleRestConfig(60, 10, 5)), snapshot(AppRuleRestConfig(60, 11, 5)), DAY_START_MS))
+        assertFalse(RestrictionComparator.appRuleSnapshots(snapshot(AppRuleRestConfig(60, 10, 5)), snapshot(AppRuleRestConfig(60, 10, 4)), DAY_START_MS))
     }
 
     @Test
@@ -58,7 +62,7 @@ class AppRuleRestrictionComparatorTest {
             )
         )
 
-        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -78,14 +82,14 @@ class AppRuleRestrictionComparatorTest {
             RestrictionComparator.isSameOrStricter(
                 GatedSettingsField.APP_RULES,
                 oldAllowed,
-                proposedDisabled
+                proposedDisabled, NOW_MS
             )
         )
         assertFalse(
             RestrictionComparator.isSameOrStricter(
                 GatedSettingsField.APP_RULES,
                 oldDisabled,
-                proposedEnabled
+                proposedEnabled, NOW_MS
             )
         )
     }
@@ -99,7 +103,8 @@ class AppRuleRestrictionComparatorTest {
             RestrictionComparator.isSameOrStricter(
                 GatedSettingsField.APP_RULES,
                 Settings(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(disabled))),
-                Settings(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(enabled)))
+                Settings(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(enabled))),
+                NOW_MS
             )
         )
     }
@@ -171,7 +176,7 @@ class AppRuleRestrictionComparatorTest {
             appRuleSnapshot = AppRuleSnapshot(listOf(proposedGroup), listOf(rule))
         )
 
-        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -182,7 +187,7 @@ class AppRuleRestrictionComparatorTest {
             appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(rule))
         )
 
-        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -225,7 +230,7 @@ class AppRuleRestrictionComparatorTest {
             )
         )
 
-        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -245,7 +250,7 @@ class AppRuleRestrictionComparatorTest {
             )
         )
 
-        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -264,7 +269,7 @@ class AppRuleRestrictionComparatorTest {
             )
         )
 
-        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -283,7 +288,7 @@ class AppRuleRestrictionComparatorTest {
             )
         )
 
-        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -302,7 +307,7 @@ class AppRuleRestrictionComparatorTest {
             )
         )
 
-        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -321,7 +326,7 @@ class AppRuleRestrictionComparatorTest {
             )
         )
 
-        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -339,7 +344,7 @@ class AppRuleRestrictionComparatorTest {
             )
         )
 
-        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -356,7 +361,7 @@ class AppRuleRestrictionComparatorTest {
             appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(configured))
         )
 
-        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -373,7 +378,69 @@ class AppRuleRestrictionComparatorTest {
             appRuleSnapshot = AppRuleSnapshot(listOf(group, contributor), listOf(configured))
         )
 
-        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
+    }
+
+    /** 조건 그룹 A=[x], B=[y]가 각각 10분일 때 B에 x를 넣으면 x만 써도 두 조건이 다 찬다. */
+    @Test
+    fun sharingAContributorAppIntoAnotherConditionGroupIsDelayed() {
+        val a = AppRuleAppGroup("a", "A", listOf("com.x"))
+        val b = AppRuleAppGroup("b", "B", listOf("com.y"))
+        val configured = rule.copy(
+            contributorGroupIds = setOf("a", "b"),
+            usageConditionEnabled = true,
+            contributorGroupConditionMinutes = mapOf("a" to 10L, "b" to 10L)
+        )
+        val old = AppRuleSnapshot(listOf(group, a, b), listOf(configured))
+        val shared = old.copy(appGroups = listOf(group, a, b.copy(selectedPackages = listOf("com.y", "com.x"))))
+
+        assertFalse(RestrictionComparator.appRuleSnapshots(old, shared, DAY_START_MS))
+        assertTrue(RestrictionComparator.appRuleSnapshots(shared, old, DAY_START_MS))
+    }
+
+    /** 없는 그룹을 가리키는 id는 조건과 적립이 꺼져 있어도 앱을 막는다. */
+    @Test
+    fun removingAMissingContributorIsDelayedEvenWithoutAConditionOrEarnedTime() {
+        val broken = AppRuleSnapshot(listOf(group), listOf(rule.copy(contributorGroupIds = setOf("deleted"))))
+        val cleaned = AppRuleSnapshot(listOf(group), listOf(rule))
+
+        assertFalse(RestrictionComparator.appRuleSnapshots(broken, cleaned, DAY_START_MS))
+    }
+
+    @Test
+    fun takingADeletedConditionGroupAndItsMinutesOutIsDelayed() {
+        val a = AppRuleAppGroup("a", "A", listOf("com.x"))
+        val configured = rule.copy(
+            contributorGroupIds = setOf("a", "deleted"),
+            usageConditionEnabled = true,
+            contributorGroupConditionMinutes = mapOf("a" to 10L, "deleted" to 10L)
+        )
+        val old = AppRuleSnapshot(listOf(group, a), listOf(configured))
+        val proposed = old.copy(
+            appRules = listOf(
+                configured.copy(
+                    contributorGroupIds = setOf("a"),
+                    contributorGroupConditionMinutes = mapOf("a" to 10L)
+                )
+            )
+        )
+
+        assertTrue(RestrictionComparator.appRuleSnapshots(old, old, DAY_START_MS))
+        assertFalse(RestrictionComparator.appRuleSnapshots(old, proposed, DAY_START_MS))
+    }
+
+    @Test
+    fun removingAConditionGroupIsDelayedEvenWhenItsMinutesAreLeftBehind() {
+        val a = AppRuleAppGroup("a", "A", listOf("com.x"))
+        val configured = rule.copy(
+            contributorGroupIds = setOf("a"),
+            usageConditionEnabled = true,
+            contributorGroupConditionMinutes = mapOf("a" to 10L)
+        )
+        val old = AppRuleSnapshot(listOf(group, a), listOf(configured))
+        val proposed = old.copy(appRules = listOf(configured.copy(contributorGroupIds = emptySet())))
+
+        assertFalse(RestrictionComparator.appRuleSnapshots(old, proposed, DAY_START_MS))
     }
 
     @Test
@@ -383,7 +450,7 @@ class AppRuleRestrictionComparatorTest {
         val old = Settings(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(oldRule)))
         val proposed = old.copy(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(proposedRule)))
 
-        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -393,7 +460,7 @@ class AppRuleRestrictionComparatorTest {
         val old = Settings(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(oldRule)))
         val proposed = old.copy(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(proposedRule)))
 
-        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -403,7 +470,7 @@ class AppRuleRestrictionComparatorTest {
         val old = Settings(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(oldRule)))
         val proposed = old.copy(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(proposedRule)))
 
-        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertFalse(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -413,7 +480,7 @@ class AppRuleRestrictionComparatorTest {
         val old = Settings(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(oldRule)))
         val proposed = old.copy(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(proposedRule)))
 
-        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -423,7 +490,7 @@ class AppRuleRestrictionComparatorTest {
         val old = Settings(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(oldRule)))
         val proposed = old.copy(appRuleSnapshot = AppRuleSnapshot(listOf(group), listOf(proposedRule)))
 
-        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed))
+        assertTrue(RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, old, proposed, NOW_MS))
     }
 
     @Test
@@ -445,5 +512,176 @@ class AppRuleRestrictionComparatorTest {
         // Same unlock days -> same or stricter
         assertTrue(RestrictionComparator.appRuleRolloverSameOrStricter(onWeekend, onWeekend))
     }
-}
+    private fun version(fromMs: Long, vararg apps: String) = AppGroupMembershipVersion(fromMs, apps.toList())
 
+    private fun history(id: String, vararg versions: AppGroupMembershipVersion) =
+        AppRuleAppGroup(id, id, versions.last().selectedPackages, versions.toList())
+
+    /** A group edit as the store writes it, taking effect at [atMs]. */
+    private fun AppRuleSnapshot.withGroupApps(id: String, atMs: Long, vararg apps: String): AppRuleSnapshot {
+        val proposed = copy(
+            appGroups = appGroups.map { if (it.id == id) it.copy(selectedPackages = apps.toList()) else it }
+        )
+        return AppGroupMembershipTimeline.apply(this, proposed, mapOf(id to atMs))
+    }
+
+    private fun immediately(old: AppRuleSnapshot, new: AppRuleSnapshot) =
+        RestrictionComparator.appRuleSnapshots(old, new, DAY_START_MS)
+
+    private fun ruleFor(groupId: String) = rule.copy(appGroupId = groupId)
+
+    @Test
+    fun movingARuleToAGroupCreatedTodayIsDelayed() {
+        val old = AppRuleSnapshot(
+            listOf(history("old", version(Long.MIN_VALUE, "a")), history("copy", version(EARLIER_TODAY_MS, "a"))),
+            listOf(ruleFor("old"))
+        )
+
+        assertTrue(immediately(old, old))
+        assertFalse(immediately(old, old.copy(appRules = listOf(ruleFor("copy")))))
+    }
+
+    @Test
+    fun movingARuleToAGroupCreatedBeforeTheUseDayIsImmediate() {
+        val old = AppRuleSnapshot(
+            listOf(history("old", version(Long.MIN_VALUE, "a")), history("copy", version(DAY_START_MS - 1, "a"))),
+            listOf(ruleFor("old"))
+        )
+
+        assertTrue(immediately(old, old.copy(appRules = listOf(ruleFor("copy")))))
+    }
+
+    @Test
+    fun addingAnAppFromTheUseDayStartIsDelayedWhenItDropsAnAppRemovedToday() {
+        val old = AppRuleSnapshot(
+            listOf(history("group", version(Long.MIN_VALUE, "a", "b"), version(EARLIER_TODAY_MS, "a"))),
+            listOf(rule)
+        )
+
+        assertTrue(immediately(old, old))
+        assertFalse(immediately(old, old.withGroupApps("group", DAY_START_MS, "a", "c")))
+    }
+
+    @Test
+    fun addingAnAppIsImmediateFromNowAndFromTheUseDayStart() {
+        val old = AppRuleSnapshot(listOf(history("group", version(Long.MIN_VALUE, "a"))), listOf(rule))
+
+        assertTrue(immediately(old, old.withGroupApps("group", NOW_MS, "a", "b")))
+        assertTrue(immediately(old, old.withGroupApps("group", DAY_START_MS, "a", "b")))
+    }
+
+    @Test
+    fun aStricterAllowanceIsImmediateAfterTodaysGroupEdit() {
+        val old = AppRuleSnapshot(
+            listOf(history("group", version(Long.MIN_VALUE, "a", "b"), version(EARLIER_TODAY_MS, "a"))),
+            listOf(rule)
+        )
+
+        assertTrue(immediately(old, old.copy(appRules = listOf(rule.copy(allowedMinutes = 20)))))
+    }
+
+    @Test
+    fun anAllAppsRuleKeepsCountingAnAppThatIsOnlyInTheHistory() {
+        fun excluding(id: String) = rule.copy(
+            appGroupId = "",
+            scope = AppRuleScope(includeAllApps = true, excludedGroupIds = setOf(id))
+        )
+        val old = AppRuleSnapshot(
+            listOf(
+                history("games", version(Long.MIN_VALUE, "w")),
+                history("other", version(Long.MIN_VALUE, "z"), version(EARLIER_TODAY_MS, "w"))
+            ),
+            listOf(excluding("games"))
+        )
+
+        assertTrue(immediately(old, old))
+        assertFalse(immediately(old, old.copy(appRules = listOf(excluding("other")))))
+    }
+
+    /** y was out of the contributor group for part of today, so its time then must stay unearned. */
+    @Test
+    fun countingContributorTimeThatWasNotCountedTodayIsDelayed() {
+        val old = AppRuleSnapshot(
+            listOf(
+                group,
+                history(
+                    "source",
+                    version(Long.MIN_VALUE, "x", "y"),
+                    version(EARLIER_TODAY_MS, "x"),
+                    version(LATER_TODAY_MS, "x", "y")
+                )
+            ),
+            listOf(rule.copy(contributorGroupIds = setOf("source"), earnedAllowanceEnabled = true))
+        )
+
+        assertTrue(immediately(old, old))
+        assertFalse(immediately(old, old.withGroupApps("source", DAY_START_MS, "y")))
+    }
+
+    /** The other group already holds y, so only the group's own condition gets easier. */
+    @Test
+    fun countingTimeForOneConditionGroupThatWasNotCountedTodayIsDelayed() {
+        val old = AppRuleSnapshot(
+            listOf(
+                group,
+                history("a", version(Long.MIN_VALUE, "y")),
+                history(
+                    "b",
+                    version(Long.MIN_VALUE, "x", "y"),
+                    version(EARLIER_TODAY_MS, "x"),
+                    version(LATER_TODAY_MS, "x", "y")
+                )
+            ),
+            listOf(
+                rule.copy(
+                    contributorGroupIds = setOf("a", "b"),
+                    usageConditionEnabled = true,
+                    contributorGroupConditionMinutes = mapOf("a" to 10L, "b" to 10L)
+                )
+            )
+        )
+
+        assertTrue(immediately(old, old))
+        assertFalse(immediately(old, old.withGroupApps("b", DAY_START_MS, "y")))
+    }
+
+    /** Today's block counts only today, so the days before the group was made do not matter. */
+    @Test
+    fun movingARuleToAGroupMadeOnAnEarlierDayIsImmediate() {
+        val old = AppRuleSnapshot(
+            listOf(
+                history("old", version(Long.MIN_VALUE, "a", "b"), version(DAY_START_MS - 48 * HOUR_MS, "a")),
+                history("copy", version(DAY_START_MS - 24 * HOUR_MS, "a"))
+            ),
+            listOf(ruleFor("old"))
+        )
+
+        assertTrue(immediately(old, old.copy(appRules = listOf(ruleFor("copy")))))
+    }
+
+    @Test
+    fun theUseDayOfTheSaveFollowsTheStoredResetTime() {
+        val atFive = NOW_MS - 7 * HOUR_MS
+        val snapshot = AppRuleSnapshot(
+            listOf(history("old", version(Long.MIN_VALUE, "a")), history("copy", version(atFive, "a"))),
+            listOf(ruleFor("old"))
+        )
+        fun immediate(resetHour: Int): Boolean {
+            val current = Settings(appRuleSnapshot = snapshot, useDayResetHour = resetHour, useDayResetMinute = 0)
+            val proposed = current.copy(appRuleSnapshot = snapshot.copy(appRules = listOf(ruleFor("copy"))))
+            return RestrictionComparator.isSameOrStricter(GatedSettingsField.APP_RULES, current, proposed, NOW_MS)
+        }
+
+        assertFalse(immediate(resetHour = 4))
+        assertTrue(immediate(resetHour = 6))
+    }
+
+    private companion object {
+        const val HOUR_MS = 3_600_000L
+        val NOW_MS = LocalDateTime.of(2026, 12, 24, 12, 0)
+            .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val DAY_START_MS = ConfigurableUseDayCalculator().let { it.windowFor(it.idAt(NOW_MS)).first }
+        val EARLIER_TODAY_MS = NOW_MS - 2 * HOUR_MS
+        val LATER_TODAY_MS = NOW_MS - HOUR_MS
+    }
+}

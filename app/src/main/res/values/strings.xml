@@ -1489,7 +1489,7 @@
     <string name="app_rules_group_condition_minutes_hint">%1$s condition minutes</string>
     <string name="app_rules_earned_allowance">Add earned allowance</string>
     <string name="app_rules_missing_contributor">Missing contributor app group. Fix this rule.</string>
-    <string name="app_rules_missing_contributor_item">Missing contributor group: %1$s. Uncheck to remove it.</string>
+    <string name="app_rules_missing_contributor_item">Deleted app group. Uncheck to remove it.</string>
     <string name="app_rules_contributor_summary">Contributors: %1$s</string>
     <string name="app_rules_contributor_none">No contributor app groups</string>
     <string name="app_rules_condition_summary">Condition: %1$d minutes</string>

@@ -11,6 +11,7 @@ import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.services.collectLatestFeatureSettings
 import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.services.featureScope
+import neth.iecal.curbox.utils.DndRequest
 import java.util.Calendar
 
 class AutoDnd {
@@ -20,7 +21,7 @@ class AutoDnd {
     private var tickerJob: Job? = null
     private val scope = featureScope(Dispatchers.IO)
 
-    @Volatile private var isDndRequested = false
+    private val dndRequest = DndRequest { service.syncDndState() }
 
     fun setup(service: BaseBlockingService) {
         if (service !is AppBlockerService) return
@@ -63,13 +64,10 @@ class AutoDnd {
             }
         }
 
-        if (isDndRequested != shouldBeOn) {
-            isDndRequested = shouldBeOn
-            service.syncDndState()
-        }
+        dndRequest.set(shouldBeOn)
     }
 
-    fun isDndRequested(): Boolean = isDndRequested
+    fun isDndRequested(): Boolean = dndRequest.isOn
 
     private fun isWithinInterval(currentMinutes: Int, interval: TimeInterval): Boolean {
         val start = interval.startHour * 60 + interval.startMinute
@@ -85,5 +83,6 @@ class AutoDnd {
     fun stop() {
         settingsJob?.cancel()
         tickerJob?.cancel()
+        dndRequest.end()
     }
 }

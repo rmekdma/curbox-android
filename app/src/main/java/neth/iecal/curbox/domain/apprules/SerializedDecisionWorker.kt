@@ -366,9 +366,10 @@ class SerializedDecisionWorker internal constructor(
     private var currentLifecycleGeneration = lifecycleGeneration
     @Volatile private var currentAcceptedRuntime = acceptedRuntime
     private var evidenceModule = ForegroundEvidenceModule()
+    private var presenceEvidence = ForegroundPresenceEvidence()
     private val sessionPersistence = SerializedForegroundSessionPersistence(
         repository,
-        closeSessionsLeftOpen = !firstWorkerOfConnection
+        mayHaveSessionsLeftOpen = !firstWorkerOfConnection
     )
     private val restCycles = RestCycleTracker()
     private val restStoreSession = restStore.beginSession()
@@ -553,6 +554,7 @@ class SerializedDecisionWorker internal constructor(
             currentLifecycleGeneration = lifecycleGeneration
             currentAcceptedRuntime = acceptedRuntime
             evidenceModule = ForegroundEvidenceModule()
+            presenceEvidence = ForegroundPresenceEvidence()
             sessionPersistence.clear()
             wallClockBoundaries.clear()
             boundarySourceOrderIdentities.clear()
@@ -648,6 +650,7 @@ class SerializedDecisionWorker internal constructor(
             facts = request.observation,
             policy = accepted.runtime.evidencePolicy
         )
+        presenceEvidence = presenceEvidence.after(request.observation)
         if (!isCurrent(request, accepted)) return
         if (request.runtimePublication == null) {
             observeRest(accepted, request.observation, evidence, request.guardianShowing)
@@ -682,11 +685,11 @@ class SerializedDecisionWorker internal constructor(
                 CommitStatus.FAILED
             }
         } else {
-            CommitStatus.NOT_REQUIRED
+            closeSessionsLeftOpen(request.observation.capturedAtWallMs, accepted.runtime)
+            endDepartedSessions(request.observation, accepted.runtime)
         }
-        if (commitStatus != CommitStatus.NOT_REQUIRED && commitStatus != CommitStatus.COMMITTED) {
-            return
-        }
+        // A failed departure save keeps publishing: the block overlay lifts from this outcome.
+        if (shouldReconcile && commitStatus != CommitStatus.COMMITTED) return
         if (!isCurrent(request, accepted)) return
 
         evidence.outcomes
@@ -808,12 +811,52 @@ class SerializedDecisionWorker internal constructor(
         )
     }
 
+    /** A failure is only reported: the row stays open and the next work tries again. */
+    private suspend fun closeSessionsLeftOpen(nowWallMs: Long, runtime: RuleRuntimeSnapshot) {
+        try {
+            sessionPersistence.closeSessionsLeftOpen(nowWallMs, runtime)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            reportNonFatal(error)
+        }
+    }
+
+    /**
+     * Ends the sessions of apps proven gone when nothing else reconciles, for example on Home,
+     * where the launcher gives no verdict. "No verdict" alone never ends a session.
+     */
+    private suspend fun endDepartedSessions(
+        facts: ForegroundFacts,
+        runtime: RuleRuntimeSnapshot
+    ): CommitStatus {
+        // The view reads the lock latched after wake as unlocked, which is only right for covers.
+        if (facts.displayState != DisplayState.UNLOCKED) return CommitStatus.NOT_REQUIRED
+        val departed = sessionPersistence.trackedPackages().filter(presenceEvidence::provesGone)
+        if (departed.isEmpty()) return CommitStatus.NOT_REQUIRED
+        val committed = try {
+            sessionPersistence.reconcile(
+                visiblePackages = sessionPersistence.shownPackages() - departed.toSet(),
+                nowWallMs = facts.capturedAtWallMs,
+                nowElapsedMs = facts.capturedAtElapsedMs,
+                runtime = runtime
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            reportNonFatal(error)
+            false
+        }
+        return if (committed) CommitStatus.COMMITTED else CommitStatus.FAILED
+    }
+
     private suspend fun processGuardianDismissal(request: GuardianDismissalRequest) {
         val accepted = synchronized(stateLock) {
             if (!accepting.get() || request.lifecycleGeneration != currentLifecycleGeneration) return
             currentAcceptedRuntime
         }
         val runtime = accepted.runtime
+        closeSessionsLeftOpen(request.capturedAtWallMs, runtime)
         observeGuardianRest(accepted, request.capturedAtElapsedMs, request.capturedAtWallMs)
         publishRestBoundary(accepted, request.lifecycleGeneration, request.capturedAtWallMs)
         val calculator = ConfigurableUseDayCalculator(resetTime = runtime.resetTime)
@@ -1306,6 +1349,10 @@ class SerializedDecisionWorker internal constructor(
     private suspend fun processUsageReset(work: Work.UsageReset) {
         val restarts = sessionPersistence.usageResetRestarts(work.request)
         try {
+            sessionPersistence.closeSessionsLeftOpen(
+                work.request.resetAtMs,
+                currentAcceptedRuntime.runtime
+            )
             sessionPersistence.endLeftSessionsForReset(work.request)
             val result = usageResetRepository.resetAndStartSessions(
                 request = work.request,
@@ -1488,7 +1535,7 @@ class SerializedDecisionWorker internal constructor(
 /** Private worker-owned session persistence. */
 private class SerializedForegroundSessionPersistence(
     private val repository: CurrentUseDaySessionRepository,
-    private var closeSessionsLeftOpen: Boolean
+    private var mayHaveSessionsLeftOpen: Boolean
 ) {
     private data class ActiveSession(
         val packageName: String,
@@ -1522,12 +1569,8 @@ private class SerializedForegroundSessionPersistence(
                 session.leftAtWallMs = nowWallMs
             }
         }
-        // An open row counts as used until now, and nothing else will end the ones an earlier
-        // worker left. A failure here fails this event, and the next one tries again.
-        if (closeSessionsLeftOpen) {
-            repository.recoverOpenSessionsThrough(currentUseDayId)
-            closeSessionsLeftOpen = false
-        }
+        // A failure here fails this event, and the next one tries again.
+        closeSessionsLeftOpen(currentUseDayId)
         val existingPackages = active.keys.toList()
         val suppressLaunchForRotation = mutableSetOf<String>()
         for (packageName in existingPackages) {
@@ -1582,14 +1625,33 @@ private class SerializedForegroundSessionPersistence(
         return true
     }
 
+    /**
+     * An open row counts as used until now, and nothing else will end the ones an earlier worker
+     * left. Work that does not [reconcile] calls this before it reads or changes the rows.
+     */
+    suspend fun closeSessionsLeftOpen(nowWallMs: Long, runtime: RuleRuntimeSnapshot) =
+        closeSessionsLeftOpen(ConfigurableUseDayCalculator(resetTime = runtime.resetTime).idAt(nowWallMs))
+
+    private suspend fun closeSessionsLeftOpen(currentUseDayId: String) {
+        if (!mayHaveSessionsLeftOpen) return
+        repository.recoverOpenSessionsThrough(currentUseDayId)
+        mayHaveSessionsLeftOpen = false
+    }
+
+    /** Every package with an open session, including one whose ending save has not succeeded. */
+    fun trackedPackages(): Set<String> = active.keys.toSet()
+
+    /** The packages with an open session that have not left. */
+    fun shownPackages(): Set<String> = active.values
+        .filter { it.leftAtWallMs == null }
+        .mapTo(LinkedHashSet()) { it.packageName }
+
     suspend fun reconcileOpenSessions(
         nowWallMs: Long,
         nowElapsedMs: Long,
         runtime: RuleRuntimeSnapshot
     ): Boolean = reconcile(
-        visiblePackages = active.values
-            .filter { it.leftAtWallMs == null }
-            .mapTo(LinkedHashSet()) { it.packageName },
+        visiblePackages = shownPackages(),
         nowWallMs = nowWallMs,
         nowElapsedMs = nowElapsedMs,
         runtime = runtime

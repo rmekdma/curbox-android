@@ -49,7 +49,8 @@ internal fun DecisionOutcome.EnforcementOutcome.overlayVerdicts(): Map<String, B
  * [ForegroundEvidenceModule.classify] that can name a package to evaluate. One value keeps the
  * gate from being called with only some of them.
  *
- * Main thread only. [view] is null and the packages are null before the first observation.
+ * Each caller keeps its own instance on one thread: the overlay on the main thread, the decision
+ * worker on its queue. [view] is null and the packages are null before the first observation.
  */
 internal data class ForegroundPresenceEvidence(
     val view: ForegroundWindowView? = null,
@@ -75,6 +76,21 @@ internal data class ForegroundPresenceEvidence(
                 ?: lastRealEventPackage
         )
     }
+
+    /**
+     * True only when this evidence proves [packageName] left the screen: a reliable read of an
+     * unlocked display does not list it, and it is neither the active root nor the last real
+     * event. The worker evaluates those two as visible even when the window list omits them (some
+     * OEM lists omit the front app), so the list alone is no proof.
+     */
+    fun provesGone(packageName: String): Boolean {
+        val view = view ?: return false
+        return view.windowsReliable &&
+            view.displayState == DisplayState.UNLOCKED &&
+            packageName !in view.applicationPackages &&
+            packageName != activeRootPackage &&
+            packageName != lastRealEventPackage
+    }
 }
 
 /**
@@ -82,28 +98,17 @@ internal data class ForegroundPresenceEvidence(
  * arrives after the user moved on does not cover, send Home, or open a guardian screen over the
  * new app. [latest] is the newest presence evidence the caller has observed.
  *
- * A denied package is dropped only when [latest] has a reliable read of an unlocked display that
- * does not list the package, and the package is neither the active root nor the last real event.
- * The gate must never be weaker than the worker's own presence evidence: the worker evaluates the
- * active root and the last real event as visible even when the window list omits them (some OEM
- * lists omit the front app), so dropping on the list alone would uncover an app the worker still
- * sees. Everything else passes unchanged: allowed verdicts, a missing or unreliable view, a
- * locked display, and a package that is still visible (including one side of a split screen).
- * When the evidence cannot prove absence, the denial applies as before.
+ * A denied package is dropped only when [latest] proves it gone
+ * ([ForegroundPresenceEvidence.provesGone]). Everything else passes unchanged: allowed verdicts, a
+ * missing or unreliable view, a locked display, and a package that is still visible (including one
+ * side of a split screen). When the evidence cannot prove absence, the denial applies as before.
  */
 internal fun dropDeniedVerdictsForGonePackages(
     verdicts: Map<String, Boolean>,
     latest: ForegroundPresenceEvidence
 ): Map<String, Boolean> {
-    val view = latest.view
-    if (view == null || !view.windowsReliable || view.displayState != DisplayState.UNLOCKED) {
-        return verdicts
-    }
     return verdicts.filter { (packageName, isAllowed) ->
-        isAllowed ||
-            packageName in view.applicationPackages ||
-            packageName == latest.activeRootPackage ||
-            packageName == latest.lastRealEventPackage
+        isAllowed || !latest.provesGone(packageName)
     }
 }
 

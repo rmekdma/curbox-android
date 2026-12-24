@@ -186,7 +186,7 @@ class InitialMonitor(
         fun valid(doc: StoredLearning, subject: Subject? = null): Boolean = doc.monitor.ownerEpoch == control.owner &&
             doc.monitor.registeredChildren()[control.child] == control.registration &&
             doc.state.accountId == control.account && doc.monitor.accountId == control.account && doc.sessionRef == control.ref &&
-            (subject == null || (doc.monitor.goalVersions[control.account].orEmpty()[control.child to subject] ?: 0) == (control.goalVersions[control.child to subject] ?: 0)) && permission.value == control.permission && control.permission.granted && freshPermission() &&
+            (subject == null || (doc.monitor.goalVersions[control.account].orEmpty()[control.child to subject] ?: 0L) == (control.goalVersions[control.child to subject] ?: 0L)) && permission.value == control.permission && control.permission.granted && freshPermission() &&
             host.observations.value.connection == Connection.CONNECTED && host.observations.value.accessibilityEnabled &&
             today() == date && dateEpoch.get() == requestDateEpoch && connectionEpoch.get() == requestConnectionEpoch
         var doc = store.read()
@@ -307,7 +307,7 @@ class InitialMonitor(
                     baselinePermissions = if (result.failed) current.monitor.baselinePermissions else current.monitor.baselinePermissions + (key to control.permission.revision))
             }
             if (committed == null) {
-                if (regularSubject == null && (store.read().monitor.goalVersions[control.account].orEmpty()[key] ?: 0) != (control.goalVersions[key] ?: 0)) restartInitial.set(true)
+                if (regularSubject == null && (store.read().monitor.goalVersions[control.account].orEmpty()[key] ?: 0L) != (control.goalVersions[key] ?: 0L)) restartInitial.set(true)
                 return
             }
             doc = committed

@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("com.android.library")
     alias(libs.plugins.kotlin.android)
@@ -15,7 +17,6 @@ android {
         buildConfigField("Boolean", "LEARNING_FAKE_ONLY", (!learningReal).toString())
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-    kotlinOptions { jvmTarget = "17" }
     buildFeatures { viewBinding = true; buildConfig = true }
     sourceSets {
         if (learningReal) {
@@ -27,6 +28,12 @@ android {
                 manifest.srcFile("src/learningFakeDebug/AndroidManifest.xml")
             }
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = JvmTarget.JVM_17
     }
 }
 dependencies {
