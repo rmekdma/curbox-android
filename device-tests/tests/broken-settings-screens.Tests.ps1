@@ -43,6 +43,7 @@ Describe 'Broken settings screens' {
             if ($Command -match '^run-as \S+ rm (\S+)$') { $script:files.Remove($Matches[1]); return '' }
             if ($Command -match '^am kill ') { if (-not $script:survivesKill) { $script:pids = '' }; return '' }
             if ($Command -match '^pidof ') { return "$($script:pids)`npidof-done".Trim() }
+            if ($Command -match '^settings get secure enabled_accessibility_services; echo (\S+)$') { return $Matches[1] }
             if ($Command -match '^pm path ') { return 'package:/data/app/test/base.apk' }
             if ($Command -match '-e brokenSettings true -e class (\S+)#(\S+) ') {
                 $class = $Matches[1]; $method = $Matches[2]
@@ -178,6 +179,19 @@ Describe 'Broken settings screens' {
         $script:enabledServices = 'neth.iecal.curbox.debug/neth.iecal.curbox.services.AppBlockerService'
         Get-RunError | Should Match 'Disable the Curbox accessibility service'
         $script:commandCount | Should Be 0
+    }
+
+    It 'runs when the list of accessibility services is empty' {
+        $script:enabledServices = ''
+        Get-RunError | Should Be ''
+        $script:brokenAtStart.Count | Should Be 4
+    }
+
+    It 'breaks nothing when a lost device makes the list look empty' {
+        $script:enabledServices = ''
+        $script:DeviceTestShellOutputHandler = { '' }
+        Get-RunError | Should Match 'Cannot read enabled accessibility services'
+        $script:files['files/datastore/settings.json'] | Should BeExactly $script:original
     }
 
     It 'names every test method of the class' {

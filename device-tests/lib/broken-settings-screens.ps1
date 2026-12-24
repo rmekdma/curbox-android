@@ -86,7 +86,11 @@ function Set-DeviceBrokenSettings {
 # each method passed. A skipped method is a failure here.
 function Invoke-BrokenSettingsScreens {
     $enabled = Get-DeviceSecureSetting -Name 'enabled_accessibility_services'
-    if ([string]::IsNullOrWhiteSpace($enabled)) { throw 'Cannot read enabled accessibility services.' }
+    if ([string]::IsNullOrWhiteSpace($enabled)) {
+        # The marker tells an empty list apart from a lost device, which also prints nothing.
+        $output = Get-TestDeviceShellOutput -Command 'settings get secure enabled_accessibility_services; echo services-read'
+        if ($output.Trim() -cne 'services-read') { throw 'Cannot read enabled accessibility services.' }
+    }
     if ($enabled -match '(?i)neth\.iecal\.curbox\.debug/') { throw 'Disable the Curbox accessibility service before instrumentation.' }
     if ((Get-TestDeviceShellOutput -Command "pm path $script:BrokenSettingsPackage.test") -notmatch '^package:') {
         throw 'Install the debug instrumentation APK first.'
