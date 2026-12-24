@@ -10,6 +10,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import android.os.Binder
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
@@ -769,6 +770,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
         if (!canHandleCallbacks() || screenRequestId.isBlank() || targetPackageName.isBlank()) return
         val opened = Intent(INTENT_ACTION_OPENED)
             .setPackage(packageName)
+            .putExtras(Bundle().apply { putBinder(EXTRA_SCREEN_PROCESS, screenProcess) })
             .putExtra(EXTRA_GUARDIAN_PACKAGE, targetPackageName)
             .putExtra(EXTRA_SCREEN_REQUEST_ID, screenRequestId)
         replacedScreenRequestId?.takeIf(String::isNotBlank)?.let {
@@ -1959,6 +1961,9 @@ class GuardianApprovalActivity : AppCompatActivity() {
 
     companion object {
         @Volatile internal var launchIntentLookupForTest: ((String) -> Intent?)? = null
+
+        /** One token for each process, so a recreated screen sends the same one. */
+        private val screenProcess = Binder()
 
         /**
          * How long the screen waits for the service to answer a check before it offers to check

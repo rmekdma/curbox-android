@@ -18,8 +18,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Rect
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
@@ -387,6 +389,8 @@ class AppRuleBlocker(
     /** Counts notification launches. The publish task on main drops a launch that is no longer the newest. */
     private val liveNotificationLaunchSequence = AtomicLong(0L)
     private val guardianApprovalCoordinator = GuardianApprovalCoordinator()
+    /** Main thread only. The death link to the process of the current guardian screen. */
+    private var guardianScreenLink: GuardianScreenLink? = null
     @Volatile private var guardianConfirmationTimeoutJob: Job? = null
     @Volatile private var guardianConfirmationDeadlineElapsedRealtimeMs = 0L
 
@@ -1882,6 +1886,7 @@ class AppRuleBlocker(
         guardianApprovalCoordinator.currentOwner()?.let {
             guardianApprovalCoordinator.closeScreen(it.screenRequestId)
         }
+        unlinkGuardianScreenProcess()
         serviceConnectionId = ""
         guardianConfirmationTimeoutJob?.cancel()
         guardianConfirmationTimeoutJob = null
@@ -2425,6 +2430,7 @@ class AppRuleBlocker(
             return
         }
         if (!registered) return
+        if (!linkGuardianScreenProcess(intent, requestId, packageName)) return
         if (BuildConfig.DEBUG) {
             replacedOwnerRequestId?.let { previousRequestId ->
                 AppLog.i(
@@ -2491,7 +2497,13 @@ class AppRuleBlocker(
             )
             return
         }
+        closeGuardianScreen(requestId, packageName, closeReason)
+    }
+
+    /** Ends the current guardian screen, whether it said so or its process died. */
+    private fun closeGuardianScreen(requestId: String, packageName: String, closeReason: String) {
         guardianApprovalCoordinator.closeScreen(requestId)
+        unlinkGuardianScreenProcess()
         cancelScheduledRecheck(GUARDIAN_DISMISSAL_WAKE_KEY)
         guardianConfirmationTimeoutJob?.cancel()
         guardianConfirmationTimeoutJob = null
@@ -2512,6 +2524,65 @@ class AppRuleBlocker(
                 observationKind = ObservationKind.REFRESH
             )
         }
+    }
+
+    /**
+     * A dead process sends no CLOSED, so the service watches the process of the registered screen.
+     * Returns false when that process is already dead. The screen is closed then.
+     */
+    private fun linkGuardianScreenProcess(
+        intent: Intent,
+        requestId: String,
+        packageName: String
+    ): Boolean {
+        val process = intent.extras?.getBinder(GuardianApprovalActivity.EXTRA_SCREEN_PROCESS)
+        val current = guardianScreenLink
+        if (current?.screenRequestId == requestId && current.process == process) return true
+        unlinkGuardianScreenProcess()
+        if (process == null) return true
+        val link = GuardianScreenLink(requestId, packageName, process)
+        try {
+            process.linkToDeath(link, 0)
+        } catch (error: RemoteException) {
+            logNonFatal(error)
+            closeGuardianScreen(requestId, packageName, GuardianApprovalActivity.REASON_INTERRUPTED)
+            return false
+        }
+        guardianScreenLink = link
+        return true
+    }
+
+    private fun unlinkGuardianScreenProcess() {
+        val link = guardianScreenLink ?: return
+        guardianScreenLink = null
+        try {
+            link.process.unlinkToDeath(link, 0)
+        } catch (error: Throwable) {
+            logNonFatal(error)
+        }
+    }
+
+    private inner class GuardianScreenLink(
+        val screenRequestId: String,
+        val packageName: String,
+        val process: IBinder
+    ) : IBinder.DeathRecipient {
+        /** Runs on a binder thread. */
+        override fun binderDied() {
+            postToOwner("guardian screen process death") { onGuardianScreenProcessDied(this) }
+        }
+    }
+
+    private fun onGuardianScreenProcessDied(link: GuardianScreenLink) {
+        if (guardianScreenLink !== link) return
+        // A death spends the link. Unlinking it afterwards would only throw.
+        guardianScreenLink = null
+        if (guardianApprovalCoordinator.currentOwner()?.screenRequestId != link.screenRequestId) return
+        closeGuardianScreen(
+            link.screenRequestId,
+            link.packageName,
+            GuardianApprovalActivity.REASON_INTERRUPTED
+        )
     }
 
     private fun logGuardianScreenCloseIgnored(
@@ -3596,7 +3667,10 @@ class AppRuleBlocker(
         checkOwner("closeGuardianForInstrumentation")
         guardianApprovalCoordinator.currentOwner()
             ?.takeIf { it.packageName == packageName }
-            ?.let { guardianApprovalCoordinator.closeScreen(it.screenRequestId) }
+            ?.let {
+                guardianApprovalCoordinator.closeScreen(it.screenRequestId)
+                unlinkGuardianScreenProcess()
+            }
         return guardianApprovalCoordinator.currentOwner() == null
     }
 
