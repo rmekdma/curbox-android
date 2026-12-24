@@ -24,6 +24,30 @@ import org.junit.Test
 
 class GuardianExtraTimeGrantWriteTest {
     @Test
+    fun directGrantResultRecognizesTheCommittedWrite() {
+        val current = settingsWithRuleAndGrants()
+        val basis = GuardianExtraTimeGrantBasis.capture(current, "rule", nowMs)!!
+        val grantedAtMs = nowMs + 1L
+        val committed = GuardianExtraTimeGrantWrite.nextSettings(
+            current = current,
+            password = "",
+            basis = basis,
+            durationMinutes = 15L,
+            grantedAtMs = grantedAtMs,
+            transactionNowMs = grantedAtMs
+        )
+        val stored = GuardianExtraTimeGrantWrite.resultFor(
+            committed,
+            basis,
+            15L,
+            grantedAtMs,
+            grantedAtMs
+        )
+
+        assertEquals(GuardianExtraTimeGrantWrite.Result.Stored, stored)
+    }
+
+    @Test
     fun basisCountsOnlyCurrentDayDirectGrantsIncludingAlreadyUsedTime() {
         val settings = settingsWithRuleAndGrants(
             AppRuleGuardianGrant("rule", useDayId, 100L, 15 * MINUTE),
