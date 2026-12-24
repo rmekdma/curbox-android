@@ -49,7 +49,6 @@ import neth.iecal.curbox.data.models.upgradeLegacyConfig
 import neth.iecal.curbox.data.models.lockedFocusGroup
 import neth.iecal.curbox.data.models.withFocusSession
 import neth.iecal.curbox.data.models.withManualFocusGroups
-import neth.iecal.curbox.domain.apprules.AppGroupMembershipTimeline
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
 import neth.iecal.curbox.hardcoded.normalized
 import neth.iecal.curbox.services.TemporaryGroupDisableJob
@@ -1261,12 +1260,7 @@ class DataStoreManager(private val context: Context) {
         return appliedAny
     }
 
-    /**
-     * The settings change delay gate. Changes that keep every restriction at least as strong
-     * apply right away; anything else is parked as a [PendingSettingsChange] until the
-     * countdown ends. A stricter instant write also drops the field's pending change, because
-     * that pending snapshot no longer matches what the user sees.
-     */
+    /** Saves one gated field through [SettingsChangeGate] and tells the user what happened. */
     private suspend fun updateGated(
         field: GatedSettingsField,
         appGroupEditMode: AppGroupEditMode? = null,
@@ -1280,6 +1274,7 @@ class DataStoreManager(private val context: Context) {
             deferredUntilMs = 0L
             hadPendingForField = false
             tamperGated = false
+            unchangedPending = false
             val newValueJson = gson.toJson(computeNewValue(current))
             val proposed = withFieldValue(current, field, newValueJson) ?: return@updateData current
             val delayConfig = current.settingsChangeDelayConfig2
@@ -1305,61 +1300,16 @@ class DataStoreManager(private val context: Context) {
                 unchangedPending = true
                 return@updateData current
             }
-            val timeGateActive = delayConfig.isEnabled && delayConfig.delayMinutes > 0
-            tamperGated = current.uninstallProtectionHoldsChanges
-            val transactionNowMs = System.currentTimeMillis()
-            // Compare what would be stored: the effective time of a group edit decides which of
-            // today's usage still counts.
-            val effective = if (field == GatedSettingsField.APP_RULES &&
-                pendingGroupModes.isNotEmpty()
-            ) {
-                applyGroupEditEffectiveAt(proposed, current, pendingGroupModes, transactionNowMs)
-            } else {
-                proposed
+            val decision = SettingsChangeGate(current).decide(
+                base = current,
+                change = GatedChange(field, newValueJson, proposed, pendingGroupModes),
+                nowMs = System.currentTimeMillis()
+            )
+            if (decision is GateDecision.Held) {
+                deferredUntilMs = decision.appliesAtMs
+                tamperGated = decision.byUninstallProtection
             }
-            if ((!timeGateActive && !tamperGated) ||
-                RestrictionComparator.isSameOrStricter(field, current, effective, transactionNowMs)
-            ) {
-                tamperGated = false
-                val effectiveWithRevocations = if (field == GatedSettingsField.APP_RULES) {
-                    applyGuardianExtraTimeRevocations(current, effective, transactionNowMs)
-                } else {
-                    effective
-                }
-                val effectiveDelayConfig = effectiveWithRevocations.settingsChangeDelayConfig2
-                effectiveWithRevocations.copy(settingsChangeDelayConfig2 = effectiveDelayConfig.copy(
-                    pendingChanges = effectiveDelayConfig.pendingChanges.filterNot { it.field == field.name }
-                ))
-            } else {
-                val now = transactionNowMs
-                // With no active timer, the pending value is due the instant tamper protection
-                // turns off; applyDuePendingChanges re-checks that condition on every sweep.
-                deferredUntilMs = if (timeGateActive) now + delayConfig.delayMinutes * 60_000L else now
-                val pending = PendingSettingsChange(
-                    field = field.name,
-                    newValueJson = newValueJson,
-                    requestedAtMs = now,
-                    appliesAtMs = deferredUntilMs,
-                    appGroupEditModes = if (field == GatedSettingsField.APP_RULES) {
-                        pendingGroupModes
-                    } else {
-                        emptyMap()
-                    }
-                )
-                val withPendingChange = current.copy(settingsChangeDelayConfig2 = delayConfig.copy(
-                    pendingChanges = delayConfig.pendingChanges.filterNot { it.field == field.name } + pending
-                ))
-                if (field == GatedSettingsField.APP_RULES) {
-                    applyImmediateGuardianExtraTimeDisables(
-                        current = current,
-                        proposed = proposed,
-                        result = withPendingChange,
-                        nowMs = now
-                    )
-                } else {
-                    withPendingChange
-                }
-            }
+            decision.settings
         }
         schedulePendingChanges()
         if (unchangedPending) {
@@ -1398,61 +1348,6 @@ class DataStoreManager(private val context: Context) {
         }
     }
 
-    private fun applyGuardianExtraTimeRevocations(
-        current: Settings,
-        proposed: Settings,
-        nowMs: Long
-    ): Settings {
-        val disabledRuleIds = proposed.appRuleSnapshot.appRules
-            .filterNot { it.guardianExtraTimeAllowed }
-            .map { it.id }
-            .toSet()
-        val rolloverRuleIds = current.appRuleSnapshot.appRules.filter { it.rolloverEnabled }.map { it.id }.toSet()
-        val stoppedRolloverIds = proposed.appRuleSnapshot.appRules
-            .filter { !it.rolloverEnabled && it.id in rolloverRuleIds }
-            .map { it.id }
-            .toSet()
-        if (disabledRuleIds.isEmpty() && stoppedRolloverIds.isEmpty()) return proposed
-
-        val useDayId = ConfigurableUseDayCalculator(resetTime = current.useDayResetTime).idAt(nowMs)
-        val withLocalRuntime = proposed.copy(
-            appRuleOverrideState = current.appRuleOverrideState,
-            appRuleRolloverState = current.appRuleRolloverState,
-            pluginTimes = current.pluginTimes.mapValues { (id, state) ->
-                if (state.linkedRuleId !in stoppedRolloverIds) return@mapValues state
-                val factory = PluginCatalog.factories.find { it.id == id } ?: return@mapValues state
-                val data = factory.onLinkedRolloverDisabled(state.data, useDayId)
-                if (data == state.data) state
-                else state.copy(data = data, revision = java.util.UUID.randomUUID().toString())
-            }
-        )
-        return withLocalRuntime.clearGuardianExtraTimeForRules(disabledRuleIds, useDayId)
-    }
-
-    /** Applies only requested OFF transitions while unrelated weakening changes remain pending. */
-    private fun applyImmediateGuardianExtraTimeDisables(
-        current: Settings,
-        proposed: Settings,
-        result: Settings,
-        nowMs: Long
-    ): Settings {
-        val proposedRulesById = proposed.appRuleSnapshot.appRules.associateBy { it.id }
-        val immediatelyDisabledRules = current.appRuleSnapshot.appRules.map { currentRule ->
-            val proposedRule = proposedRulesById[currentRule.id]
-            if (currentRule.guardianExtraTimeAllowed &&
-                proposedRule?.guardianExtraTimeAllowed == false
-            ) {
-                currentRule.copy(guardianExtraTimeAllowed = false)
-            } else {
-                currentRule
-            }
-        }
-        val immediatelyEffective = result.copy(
-            appRuleSnapshot = current.appRuleSnapshot.copy(appRules = immediatelyDisabledRules)
-        )
-        return applyGuardianExtraTimeRevocations(current, immediatelyEffective, nowMs)
-    }
-
     private fun overlayPendingChanges(settings: Settings): Settings {
         var displayed = settings
         settings.settingsChangeDelayConfig2.pendingChanges.forEach { change ->
@@ -1460,25 +1355,6 @@ class DataStoreManager(private val context: Context) {
             applyPendingValue(displayed, change)?.let { displayed = it }
         }
         return displayed
-    }
-
-    private fun applyGroupEditEffectiveAt(
-        proposed: Settings,
-        previous: Settings,
-        modesByGroupId: Map<String, AppGroupEditMode>,
-        nowMs: Long
-    ): Settings {
-        val calculator = ConfigurableUseDayCalculator(resetTime = previous.useDayResetTime)
-        val effectiveAtByGroup = modesByGroupId.mapValues { (_, mode) ->
-            AppGroupMembershipTimeline.effectiveAt(mode, nowMs, calculator)
-        }
-        return proposed.copy(
-            appRuleSnapshot = AppGroupMembershipTimeline.apply(
-                previous = previous.appRuleSnapshot,
-                proposed = proposed.appRuleSnapshot,
-                effectiveAtByGroup = effectiveAtByGroup
-            )
-        )
     }
 
     private fun pendingAppGroupEditModes(
