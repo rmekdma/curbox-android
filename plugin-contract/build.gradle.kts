@@ -23,5 +23,5 @@ kotlin {
 
 dependencies {
     api(libs.androidx.fragment.ktx)
-    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3")
+    api(libs.kotlinx.coroutines.core)
 }
