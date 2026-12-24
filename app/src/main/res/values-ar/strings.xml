@@ -516,7 +516,7 @@
     <string name="anti_uninstall_pick_mode">كيف أوقفه لاحقًا؟</string>
     <string name="anti_uninstall_mode_password_title">كلمة المرور</string>
     <string name="anti_uninstall_mode_password_desc">إيقاف فوري بكلمة مرور لا يعرفها سواي.</string>
-    <string name="anti_uninstall_block_settings">احظر أيضًا تطبيق الإعدادات. سيُغلق تطبيق الإعدادات ما دامت الحماية مفعّلة، ويشمل ذلك الشاشات التي تمنح Curbox أذونات جديدة. أوقف الحماية بكلمة المرور لفتح الإعدادات من جديد.</string>
+    <string name="anti_uninstall_block_settings">احظر أيضًا تطبيق الإعدادات. سيُغلق تطبيق الإعدادات ما دامت الحماية مفعّلة، ويشمل ذلك الشاشات التي تمنح Curbox أذونات جديدة ونافذة إقران البلوتوث. أوقف الحماية بكلمة المرور لفتح الإعدادات من جديد.</string>
     <string name="anti_uninstall_mode_timed_title">مؤقّت</string>
     <string name="anti_uninstall_mode_timed_desc">يتوقف تلقائيًا بعد عدد أيام محدد.</string>
     <string name="anti_uninstall_mode_cooldown_title">طالما أستطيع</string>

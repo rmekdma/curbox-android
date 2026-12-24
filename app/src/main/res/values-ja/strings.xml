@@ -516,7 +516,7 @@
     <string name="anti_uninstall_pick_mode">後でどうやってオフにしますか？</string>
     <string name="anti_uninstall_mode_password_title">パスワード</string>
     <string name="anti_uninstall_mode_password_desc">自分だけが知るパスワードですぐにオフにする。</string>
-    <string name="anti_uninstall_block_settings">設定アプリもブロックする。保護がオンの間は設定アプリが閉じられます。Curbox に新しい権限を与える画面も開けません。パスワードで保護をオフにすると、設定をまた開けます。</string>
+    <string name="anti_uninstall_block_settings">設定アプリもブロックする。保護がオンの間は設定アプリが閉じられます。Curbox に新しい権限を与える画面と Bluetooth のペア設定画面も開けません。パスワードで保護をオフにすると、設定をまた開けます。</string>
     <string name="anti_uninstall_mode_timed_title">タイマー式</string>
     <string name="anti_uninstall_mode_timed_desc">設定した日数が経つと自動的にオフになる。</string>
     <string name="anti_uninstall_mode_cooldown_title">できる限り続ける</string>

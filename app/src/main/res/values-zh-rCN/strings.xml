@@ -516,7 +516,7 @@
     <string name="anti_uninstall_pick_mode">之后我要怎么关闭它？</string>
     <string name="anti_uninstall_mode_password_title">密码</string>
     <string name="anti_uninstall_mode_password_desc">用只有我知道的密码立即关闭。</string>
-    <string name="anti_uninstall_block_settings">同时屏蔽“设置”应用。保护开启期间，“设置”会被关闭，包括给 Curbox 授予新权限的页面。用密码关闭保护后，即可重新打开“设置”。</string>
+    <string name="anti_uninstall_block_settings">同时屏蔽“设置”应用。保护开启期间，“设置”会被关闭，包括给 Curbox 授予新权限的页面和蓝牙配对窗口。用密码关闭保护后，即可重新打开“设置”。</string>
     <string name="anti_uninstall_mode_timed_title">定时</string>
     <string name="anti_uninstall_mode_timed_desc">在设定的天数后自动关闭。</string>
     <string name="anti_uninstall_mode_cooldown_title">尽我所能坚持</string>
