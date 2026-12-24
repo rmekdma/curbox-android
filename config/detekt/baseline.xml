@@ -1,0 +1,99 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>EmptyCatchBlock:AccessibilityHelper.kt$AccessibilityHelper.Companion${ }</ID>
+    <ID>EmptyCatchBlock:MindfulMessage.kt$MindfulMessage${}</ID>
+    <ID>EmptyElseBlock:LearningScreen.kt$LearningScreen$if (expectedSessionRef != null &amp;&amp; sessionRef != expectedSessionRef) return</ID>
+    <ID>EmptyElseBlock:Parser.kt$Parser$if (!isAtEnd()) current++</ID>
+    <ID>ImplicitDefaultLocale:AppUsageBreakdown.kt$AppUsageBreakdown.HourAxisFormatter$String.format("%02d:00", hour)</ID>
+    <ID>ImplicitDefaultLocale:ReelsWidgetProvider.kt$ReelsWidgetProvider$String.format("%.1f%s", value, suffixes[index])</ID>
+    <ID>ImplicitDefaultLocale:TimeTools.kt$TimeTools.Companion$String.format("%02d:%02d", minutes, seconds)</ID>
+    <ID>ImplicitDefaultLocale:TimeTools.kt$TimeTools.Companion$String.format("%02d:%02d:%02d", hours, minutes, seconds)</ID>
+    <ID>PrintStackTrace:CrashLogger.kt$CrashLogger$e</ID>
+    <ID>PrintStackTrace:Curbox.kt$Curbox$e</ID>
+    <ID>PrintStackTrace:DonationPrompt.kt$DonationPrompt$e</ID>
+    <ID>PrintStackTrace:FcmPush.kt$FcmPush$e</ID>
+    <ID>PrintStackTrace:FragmentActivity.kt$FragmentActivity$e</ID>
+    <ID>PrintStackTrace:GrayscaleFragment.kt$GrayscaleFragment$e</ID>
+    <ID>PrintStackTrace:InfoFragment.kt$InfoFragment$e</ID>
+    <ID>PrintStackTrace:OnboardingPermissionsFragment.kt$OnboardingPermissionsFragment$e</ID>
+    <ID>PrintStackTrace:PermissionUtils.kt$PermissionUtils$e</ID>
+    <ID>PrintStackTrace:ServiceProtectionFragment.kt$ServiceProtectionFragment$e</ID>
+    <ID>PrintStackTrace:ViewUtils.kt$ViewUtils$e</ID>
+    <ID>RethrowCaughtException:AllAppsUsageViewModel.kt$AllAppsUsageViewModel$throw error</ID>
+    <ID>ThrowingExceptionFromFinally:AndroidForegroundObservationSource.kt$throw error</ID>
+    <ID>ThrowingExceptionFromFinally:AppRuleBlocker.kt$AppRuleBlocker$throw error</ID>
+    <ID>UnusedImports:AllAppsUsageFragment.kt$import android.widget.LinearLayout</ID>
+    <ID>UnusedImports:AllAppsUsageFragment.kt$import neth.iecal.curbox.utils.ColorUtils</ID>
+    <ID>UnusedImports:AntiUninstallBlocker.kt$import android.accessibilityservice.AccessibilityService</ID>
+    <ID>UnusedImports:AppGroupMembershipTimeline.kt$import neth.iecal.curbox.data.models.AppRuleAppGroup</ID>
+    <ID>UnusedImports:AppRuleBlockerDestroyFaultRedTest.kt$import neth.iecal.curbox.domain.apprules.ActiveRootFact</ID>
+    <ID>UnusedImports:AppRuleBlockerDestroyFaultRedTest.kt$import neth.iecal.curbox.domain.apprules.AndroidForegroundObservationSource</ID>
+    <ID>UnusedImports:AppRuleBlockerDestroyFaultRedTest.kt$import neth.iecal.curbox.domain.apprules.ApplicationWindowsFact</ID>
+    <ID>UnusedImports:AppRuleBlockerDestroyFaultRedTest.kt$import neth.iecal.curbox.domain.apprules.ApplicationWindowsFreshness</ID>
+    <ID>UnusedImports:AppRuleBlockerDestroyFaultRedTest.kt$import neth.iecal.curbox.domain.apprules.DisplayState</ID>
+    <ID>UnusedImports:AppRuleBlockerDestroyFaultRedTest.kt$import neth.iecal.curbox.domain.apprules.ForegroundFacts</ID>
+    <ID>UnusedImports:AppRuleBlockerDestroyFaultRedTest.kt$import neth.iecal.curbox.domain.apprules.ForegroundReadState</ID>
+    <ID>UnusedImports:AppRuleBlockerDestroyFaultRedTest.kt$import neth.iecal.curbox.domain.apprules.ObservationKind</ID>
+    <ID>UnusedImports:AppRuleBlockerDestroyFaultRedTest.kt$import neth.iecal.curbox.domain.apprules.ObservationTrigger</ID>
+    <ID>UnusedImports:AppRuleBlockerDestroyFaultRedTest.kt$import neth.iecal.curbox.domain.apprules.SignalFact</ID>
+    <ID>UnusedImports:AppRuleBlockerDestroyFaultRedTest.kt$import neth.iecal.curbox.domain.apprules.SourceOrderIdentity</ID>
+    <ID>UnusedImports:AppRuleBlockerDestroyFaultRedTest.kt$import neth.iecal.curbox.ui.activity.GuardianApprovalActivity</ID>
+    <ID>UnusedImports:AppRuleBlockerGuardianWorkerIntegrationTest.kt$import java.util.concurrent.atomic.AtomicReference</ID>
+    <ID>UnusedImports:AppRuleBlockerGuardianWorkerIntegrationTest.kt$import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt</ID>
+    <ID>UnusedImports:AppRuleBlockerRefreshOrderingRedTest.kt$import neth.iecal.curbox.domain.apprules.sinceGeneration</ID>
+    <ID>UnusedImports:AppRuleBlockerWakeSchedulerWiringTest.kt$import neth.iecal.curbox.domain.apprules.sinceGeneration</ID>
+    <ID>UnusedImports:BaseBlocker.kt$import android.os.SystemClock</ID>
+    <ID>UnusedImports:BrowserBlocker.kt$import android.net.Uri</ID>
+    <ID>UnusedImports:BrowserBlocker.kt$import android.util.Log</ID>
+    <ID>UnusedImports:BrowserBlocker.kt$import android.view.accessibility.AccessibilityNodeInfo</ID>
+    <ID>UnusedImports:BrowserBlocker.kt$import neth.iecal.curbox.blockers.BaseBlocker</ID>
+    <ID>UnusedImports:CoreValuesFragment.kt$import android.content.res.ColorStateList</ID>
+    <ID>UnusedImports:CoreValuesFragment.kt$import android.util.TypedValue</ID>
+    <ID>UnusedImports:CoreValuesFragment.kt$import com.google.android.material.card.MaterialCardView</ID>
+    <ID>UnusedImports:CreateGrayscaleGroupFragment.kt$import android.view.MenuItem</ID>
+    <ID>UnusedImports:CurboxApiCommands.kt$import neth.iecal.curbox.blockers.AppRuleBlocker</ID>
+    <ID>UnusedImports:CurboxMessagingService.kt$import android.util.Log</ID>
+    <ID>UnusedImports:FocusModeBlocker.kt$import android.util.Log</ID>
+    <ID>UnusedImports:FocusSetupBottomSheet.kt$import android.content.Context</ID>
+    <ID>UnusedImports:GrayscaleViewModel.kt$import neth.iecal.curbox.data.models.TimeInterval</ID>
+    <ID>UnusedImports:GuardianAuthFragment.kt$import kotlinx.coroutines.flow.first</ID>
+    <ID>UnusedImports:InitialMonitor.kt$import java.time.LocalDate</ID>
+    <ID>UnusedImports:InitialMonitor.kt$import kotlinx.coroutines.CancellationException</ID>
+    <ID>UnusedImports:KeywordBlockerFragment.kt$import android.widget.Toast</ID>
+    <ID>UnusedImports:MindfulMessage.kt$import android.util.Log</ID>
+    <ID>UnusedImports:PluginServiceStatus.kt$import androidx.core.app.NotificationManagerCompat</ID>
+    <ID>UnusedImports:ReelBlockerFragment.kt$import neth.iecal.curbox.utils.ViewUtils</ID>
+    <ID>UnusedImports:SelectAppsActivity.kt$import android.util.Log</ID>
+    <ID>UnusedImports:SerializedDecisionWorkerSettlementTest.kt$import java.util.concurrent.CountDownLatch</ID>
+    <ID>UnusedImports:SerializedDecisionWorkerSettlementTest.kt$import java.util.concurrent.atomic.AtomicLong</ID>
+    <ID>UnusedImports:SerializedDecisionWorkerSettlementTest.kt$import kotlinx.coroutines.CancellationException</ID>
+    <ID>UnusedImports:SerializedDecisionWorkerSettlementTest.kt$import kotlinx.coroutines.CoroutineScope</ID>
+    <ID>UnusedImports:SerializedDecisionWorkerSettlementTest.kt$import kotlinx.coroutines.Dispatchers</ID>
+    <ID>UnusedImports:SerializedDecisionWorkerSettlementTest.kt$import kotlinx.coroutines.SupervisorJob</ID>
+    <ID>UnusedImports:SerializedDecisionWorkerSettlementTest.kt$import neth.iecal.curbox.data.models.AppRuleScope</ID>
+    <ID>UnusedImports:Ticket19ObserverRegistry.kt$import neth.iecal.curbox.domain.apprules.AcceptedRuleRuntimeSnapshot</ID>
+    <ID>UnusedImports:UiHider.kt$import android.view.accessibility.AccessibilityNodeInfo</ID>
+    <ID>UnusedImports:WebsiteUsageTracker.kt$import android.view.accessibility.AccessibilityNodeInfo</ID>
+    <ID>UnusedImports:WebsiteUsageTracker.kt$import kotlin.text.endsWith</ID>
+    <ID>UnusedImports:WebsiteUsageTracker.kt$import kotlin.text.substring</ID>
+    <ID>UnusedImports:WeeklyBarGraphView.kt$import androidx.core.graphics.toColor</ID>
+    <ID>UnusedParameter:CurboxApiCommands.kt$CurboxApiCommands$context: Context</ID>
+    <ID>UnusedParameter:LearningComposition.kt$LearningComposition$context: android.content.Context</ID>
+    <ID>UnusedParameter:Ticket19ObserverRegistry.kt$Ticket19ObserverRegistry$revision: RuntimeRevision</ID>
+    <ID>UnusedPrivateClass:AppUsageBreakdown.kt$AppUsageBreakdown$MinutesValueFormatter : ValueFormatter</ID>
+    <ID>UnusedPrivateMember:AllAppsUsageFragment.kt$AllAppsUsageFragment$private fun resizeIcon(icon: Drawable, width: Int, height: Int): Drawable</ID>
+    <ID>UnusedPrivateMember:AppRuleBlockerDestroyFaultRedTest.kt$AppRuleBlockerDestroyFaultRedTest$private fun awaitAtomicPositive(counter: AtomicInteger): Boolean</ID>
+    <ID>UnusedPrivateMember:AppRuleBlockerDestroyFaultRedTest.kt$AppRuleBlockerDestroyFaultRedTest$private fun awaitBeforeDeadline(latch: CountDownLatch, deadlineMs: Long): Boolean</ID>
+    <ID>UnusedPrivateMember:AppRuleBlockerDestroyFaultRedTest.kt$AppRuleBlockerDestroyFaultRedTest$private fun joinBeforeDeadline(thread: Thread, deadlineMs: Long)</ID>
+    <ID>UnusedPrivateMember:AppRuleEvaluator.kt$AppRuleEvaluator$private fun overlapMillis( leftStart: Long, leftEnd: Long, rightStart: Long, rightEnd: Long ): Long</ID>
+    <ID>UnusedPrivateMember:ForegroundEvidenceContractTest.kt$ForegroundEvidenceContractTest$private fun assertDeferredPriorCandidate(result: ForegroundEvidenceResult)</ID>
+    <ID>UnusedPrivateMember:RestrictionComparator.kt$RestrictionComparator$private fun blockingSetting(type: AppBlockingType, oldJson: String, newJson: String): Boolean</ID>
+    <ID>UnusedPrivateMember:Ticket19ObserverRegistry.kt$Ticket19ObserverRegistry$private fun observeCausalEvaluation( request: DecisionRequest, packageName: String, evaluation: AppRulesEvaluation )</ID>
+    <ID>UnusedPrivateMember:Ticket19ObserverRegistry.kt$Ticket19ObserverRegistry$private fun observeCausalOutcome(outcome: DecisionOutcome)</ID>
+    <ID>UnusedPrivateProperty:CoreValuesFragment.kt$CoreValuesFragment$private val viewModel: OnboardingViewModel by activityViewModels()</ID>
+    <ID>UnusedPrivateProperty:CrashLogger.kt$CrashLogger$private val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()</ID>
+    <ID>UnusedPrivateProperty:OnboardingFragment.kt$OnboardingFragment$// Use activityViewModels so children fragments can share this ViewModel private val viewModel: OnboardingViewModel by activityViewModels()</ID>
+  </CurrentIssues>
+</SmellBaseline>

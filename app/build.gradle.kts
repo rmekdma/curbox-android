@@ -49,7 +49,11 @@ android {
 
     lint {
         disable.add("NullSafeMutableLiveData")
-        abortOnError = false
+        // Translations arrive after the English text, so a missing one must not stop a build.
+        warning.add("MissingTranslation")
+        // Text a user reads belongs in strings.xml, where it can be translated.
+        error.addAll(listOf("HardcodedText", "SetTextI18n"))
+        baseline = file("lint-baseline.xml")
     }
 
     defaultConfig {

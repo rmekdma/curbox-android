@@ -1,0 +1,59 @@
+# Only the rules listed here run. A rule belongs here when a hit is a likely defect or dead code,
+# not a matter of style. Threshold rules and the broad-catch rules stay out: the service catches
+# broadly on purpose so that one feature cannot crash it.
+coroutines:
+  GlobalCoroutineUsage:
+    active: true
+
+empty-blocks:
+  EmptyCatchBlock:
+    active: true
+  EmptyDoWhileBlock:
+    active: true
+  EmptyElseBlock:
+    active: true
+  EmptyFinallyBlock:
+    active: true
+  EmptyForBlock:
+    active: true
+  EmptyIfBlock:
+    active: true
+  EmptyTryBlock:
+    active: true
+  EmptyWhenBlock:
+    active: true
+  EmptyWhileBlock:
+    active: true
+
+exceptions:
+  PrintStackTrace:
+    active: true
+  RethrowCaughtException:
+    active: true
+  ReturnFromFinally:
+    active: true
+  ThrowingExceptionFromFinally:
+    active: true
+
+potential-bugs:
+  ImplicitDefaultLocale:
+    active: true
+
+style:
+  ForbiddenImport:
+    active: true
+    imports:
+      - value: 'androidx.compose.*'
+        reason: 'The UI is classic Views with ViewBinding. Build it with a Fragment and an XML layout.'
+      - value: 'androidx.navigation.*'
+        reason: 'Use a Fragment transaction, as the existing screens do.'
+  UnusedImports:
+    active: true
+  UnusedParameter:
+    active: true
+  UnusedPrivateClass:
+    active: true
+  UnusedPrivateMember:
+    active: true
+  UnusedPrivateProperty:
+    active: true
