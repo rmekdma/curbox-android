@@ -645,6 +645,20 @@ class AppRuleRestrictionComparatorTest {
         assertFalse(immediately(old, old.withGroupApps("b", DAY_START_MS, "y")))
     }
 
+    /** Today's block counts only today, so the days before the group was made do not matter. */
+    @Test
+    fun movingARuleToAGroupMadeOnAnEarlierDayIsImmediate() {
+        val old = AppRuleSnapshot(
+            listOf(
+                history("old", version(Long.MIN_VALUE, "a", "b"), version(DAY_START_MS - 48 * HOUR_MS, "a")),
+                history("copy", version(DAY_START_MS - 24 * HOUR_MS, "a"))
+            ),
+            listOf(ruleFor("old"))
+        )
+
+        assertTrue(immediately(old, old.copy(appRules = listOf(ruleFor("copy")))))
+    }
+
     @Test
     fun theUseDayOfTheSaveFollowsTheStoredResetTime() {
         val atFive = NOW_MS - 7 * HOUR_MS
