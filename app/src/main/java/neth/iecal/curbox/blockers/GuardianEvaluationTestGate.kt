@@ -101,11 +101,9 @@ private object GuardianApprovalEvaluationTestGates {
  */
 internal class GuardianEvaluationTestGate(
     private val blocker: Any,
-    private val context: () -> Context,
+    private val service: () -> Context,
     private val report: (Throwable) -> Unit
 ) {
-    private val service: Context get() = context()
-
     val actions = listOf(
         INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE,
         INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE,
@@ -114,7 +112,7 @@ internal class GuardianEvaluationTestGate(
 
     val receiver: BroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            containFeatureStep(report = ::logNonFatal) {
+            containFeatureStep(report = report) {
                 if (!BuildConfig.DEBUG) return
                 if (intent?.action == INTENT_ACTION_TEST_START_GUARDIAN_APPROVAL) {
                     val targetPackage = intent.getStringExtra(EXTRA_TEST_GUARDIAN_PACKAGE)
@@ -138,9 +136,9 @@ internal class GuardianEvaluationTestGate(
                         ?.takeIf(String::isNotEmpty)
                         ?: return
                     runCatching {
-                        service.startActivity(
+                        service().startActivity(
                             createGuardianApprovalIntent(
-                                context = service,
+                                context = service(),
                                 packageName = targetPackage,
                                 denials = listOf(
                                     AppRuleGuardianDenial(
@@ -157,7 +155,7 @@ internal class GuardianEvaluationTestGate(
                             GUARDIAN_APPROVAL_TEST_LOG_TAG,
                             "test_live_screen_started screen=$screenRequestId package=$targetPackage"
                         )
-                    }.onFailure(::logNonFatal)
+                    }.onFailure(report)
                     return
                 }
                 val gateId = intent?.getStringExtra(EXTRA_TEST_GATE_ID)
@@ -251,13 +249,11 @@ internal class GuardianEvaluationTestGate(
         operationId?.let { acknowledgement.putExtra(EXTRA_TEST_OPERATION_ID, it) }
         checkId?.let { acknowledgement.putExtra(EXTRA_TEST_CHECK_ID, it) }
         try {
-            service.sendBroadcast(acknowledgement)
+            service().sendBroadcast(acknowledgement)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            logNonFatal(error)
+            report(error)
         }
     }
-
-    private fun logNonFatal(error: Throwable) = report(error)
 }
