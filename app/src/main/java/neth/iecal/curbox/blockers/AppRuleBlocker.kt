@@ -2543,8 +2543,8 @@ class AppRuleBlocker(
         val link = GuardianScreenLink(requestId, packageName, process)
         try {
             process.linkToDeath(link, 0)
-        } catch (error: RemoteException) {
-            logNonFatal(error)
+        } catch (processAlreadyDead: RemoteException) {
+            // A late OPENED from a dead process is normal, so it is not reported as a failure.
             closeGuardianScreen(requestId, packageName, GuardianApprovalActivity.REASON_INTERRUPTED)
             return false
         }

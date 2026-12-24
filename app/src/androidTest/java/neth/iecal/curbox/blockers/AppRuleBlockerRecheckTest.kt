@@ -3488,10 +3488,6 @@ class AppRuleBlockerRecheckTest {
         fun send(intent: Intent) = onMain { guardianReceiver.onReceive(service, intent) }
     }
 
-    /**
-     * Runs [check] against a blocker that went through the real setup with fake ports: [PACKAGE]
-     * is in front and [settings] is what is stored. The blocker is destroyed afterwards.
-     */
     /** A connected blocker whose stored rules deny [PACKAGE], for guardian screen signals. */
     private fun withGuardianScreens(check: (ConnectedBlocker) -> Unit) = withConnectedBlocker(
         System.currentTimeMillis(),
@@ -3519,6 +3515,10 @@ class AppRuleBlockerRecheckTest {
         awaitQuiescent(blocker)
     }
 
+    /**
+     * Runs [check] against a blocker that went through the real setup with fake ports: [PACKAGE]
+     * is in front and [settings] is what is stored. The blocker is destroyed afterwards.
+     */
     private fun withConnectedBlocker(
         nowMs: Long,
         settings: Settings,
