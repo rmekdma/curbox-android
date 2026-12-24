@@ -1328,22 +1328,11 @@ class GuardianApprovalActivity : AppCompatActivity() {
     ) {
         val operationId = UUID.randomUUID().toString()
         lifecycleScope.launch(Dispatchers.IO) {
-            var receiptForRecovery: GuardianApprovalWorkReceipt.Grant? = null
             val receipt = try {
                 val settings = dataStore.settings.first()
                 val now = System.currentTimeMillis()
                 val calculator = ConfigurableUseDayCalculator(resetTime = settings.useDayResetTime)
                 val useDayId = calculator.idAt(now)
-                receiptForRecovery = GuardianApprovalWorkReceipt.Grant(
-                    grant = neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt(
-                        ruleId = ruleId,
-                        useDayId = useDayId,
-                        grantedAtMs = now,
-                        grantedMillis = minutes * 60_000L
-                    ),
-                    origin = GuardianApprovalGrantOrigin.ACCUMULATED_POOL,
-                    useDayGenerationStartedAtMs = settings.useDayGenerationStartedAtMs
-                )
                 dataStore.approveAccumulatedTimeWithReceipt(
                     password = password,
                     ruleId = ruleId,
@@ -1356,7 +1345,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
                 throw error
             } catch (error: Exception) {
                 logApprovalWriteFailure(error)
-                receiptForRecovery
+                null
             }
             withContext(Dispatchers.Main) {
                 if (!isCurrentScreenRequest(requestId)) return@withContext
@@ -1374,7 +1363,6 @@ class GuardianApprovalActivity : AppCompatActivity() {
     private fun writeSkip(ruleId: String, password: String, option: Int, requestId: String) {
         val operationId = UUID.randomUUID().toString()
         lifecycleScope.launch(Dispatchers.IO) {
-            var receiptForRecovery: GuardianApprovalWorkReceipt.RuleSkip? = null
             val receipt = try {
                 val settings = dataStore.settings.first()
                 val now = System.currentTimeMillis()
@@ -1386,13 +1374,6 @@ class GuardianApprovalActivity : AppCompatActivity() {
                     1 -> now + Duration.ofMinutes(30).toMillis()
                     else -> nextReset
                 }
-                receiptForRecovery = GuardianApprovalWorkReceipt.RuleSkip(
-                    ruleId = ruleId,
-                    useDayId = useDayId,
-                    skipFromMs = now.coerceAtLeast(0L),
-                    skipUntilMs = selected.coerceIn(now, nextReset),
-                    useDayGenerationStartedAtMs = settings.useDayGenerationStartedAtMs
-                )
                 dataStore.skipAppRuleUntilWithReceipt(
                     password = password,
                     ruleId = ruleId,
@@ -1406,7 +1387,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
                 throw error
             } catch (error: Exception) {
                 logApprovalWriteFailure(error)
-                receiptForRecovery
+                null
             }
             withContext(Dispatchers.Main) {
                 if (!isCurrentScreenRequest(requestId)) return@withContext
