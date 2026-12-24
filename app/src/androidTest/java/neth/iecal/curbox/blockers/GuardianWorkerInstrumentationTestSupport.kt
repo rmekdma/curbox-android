@@ -393,8 +393,6 @@ internal class FakeScreenProcess(private var alive: Boolean = true) : Binder() {
 
     override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int): Boolean = true
 
-    override fun isBinderAlive(): Boolean = alive
-
     fun die() {
         alive = false
         recipients.forEach { it.binderDied() }
