@@ -112,8 +112,19 @@ class ServiceFeatureContainmentRatchetTest {
 
     private val rawRegister = Regex("""(?<!ContextCompat\.)\bregisterReceiver\s*\(""")
 
+    /**
+     * action 하나로 만들고 바로 package를 주지 않은 `Intent(...)`. Android가 정한 action만 뺀다.
+     * 새 action의 이름을 어떻게 짓든 세도록, 우리 action의 이름을 나열하지 않는다.
+     * `setAction(...)`이나 `apply { action = ... }`로 넣은 action은 보지 않는다.
+     */
     private val implicitOwnBroadcast = Regex(
-        """\bIntent\(\s*(?:action|[\w.]*(?:INTENT_ACTION_\w+|ADD_NEW_INTENT|NodePicker\.ACTION_\w+))\s*\)(?!\s*\.\s*setPackage\b)"""
+        """\bIntent\(\s*(?!(?:[\w.]*\.)?(?:Intent|Settings|DevicePolicyManager)\.ACTION_)""" +
+            """(?:[\w.]+|"[^"]*")\s*,?\s*\)""" +
+            """(?!\s*\.\s*(?:setPackage\b|apply\s*\{\s*setPackage\b))"""
+    )
+
+    private val implicitOwnBroadcastCeilings: Map<String, Allowed> = mapOf(
+        "ui/fragments/main/usage/SetupShortcutViewModel.kt" to Allowed(1, "받는 receiver가 없는 옛 신호다."),
     )
 
     private fun appSources(): Map<String, File> =
@@ -349,9 +360,35 @@ class ServiceFeatureContainmentRatchetTest {
     }
 
     @Test
+    fun anOwnActionWithoutAPackageIsReported() {
+        listOf(
+            "Intent(action)",
+            "Intent(PROBE).putExtra(NONCE, nonce)",
+            "Intent(UsageResetManager.ACTION_USAGE_RESET)\n    .putExtra(KEY, 1)",
+            "Intent(\n    ACTION_APP_RULE_WAKE\n).apply { putExtra(KEY, 1) }",
+            "android.content.Intent(ACTION_STOP_SERVICE)",
+            "Intent(\"neth.iecal.curbox.some.action\")",
+        ).forEach { assertEquals(it, 1, implicitOwnBroadcast.findAll(it).count()) }
+    }
+
+    @Test
+    fun anOwnActionWithAPackageOrAnAndroidActionIsNotReported() {
+        listOf(
+            "Intent(action).setPackage(packageName)",
+            "Intent(ACTION_USAGE_RESET)\n    .setPackage(packageName)",
+            "Intent(ACTION_APP_RULE_WAKE).apply {\n    setPackage(packageName)\n}",
+            "Intent(Intent.ACTION_MAIN).apply { addCategory(category) }",
+            "Intent(android.provider.Settings.ACTION_SETTINGS)",
+            "Intent(context, WarningActivity::class.java)",
+            "Intent()",
+            "onNewIntent(intent)",
+        ).forEach { assertEquals(it, 0, implicitOwnBroadcast.findAll(it).count()) }
+    }
+
+    @Test
     fun ownBroadcastsNameThePackage() {
         val problems = countProblems(
-            implicitOwnBroadcast, emptyMap(),
+            implicitOwnBroadcast, implicitOwnBroadcastCeilings,
             "package 없는 broadcast는 Android 14부터 NOT_EXPORTED receiver에 닿지 않는다. 바로 뒤에 .setPackage(...)를 붙여라.",
         )
         assertTrue(problems.joinToString("\n"), problems.isEmpty())

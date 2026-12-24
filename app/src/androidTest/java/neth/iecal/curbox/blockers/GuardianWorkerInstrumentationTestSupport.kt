@@ -15,11 +15,13 @@ import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleGuardianGrant
 import neth.iecal.curbox.data.models.AppRuleOverrideState
+import neth.iecal.curbox.data.models.AppRuleRolloverState
 import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.GuardianApprovalGrantOrigin
 import neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
+import neth.iecal.curbox.data.models.RuleRolloverPool
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.AppRuleReceiverLifecycle
@@ -102,7 +104,8 @@ internal fun createConfirmationHostFixture(
         updateGuardianHostTestSettings(context) { current ->
             current.copy(
                 appRuleSnapshot = originalSettings.appRuleSnapshot,
-                appRuleOverrideState = originalSettings.appRuleOverrideState
+                appRuleOverrideState = originalSettings.appRuleOverrideState,
+                appRuleRolloverState = originalSettings.appRuleRolloverState
             )
         }
     }
@@ -175,7 +178,17 @@ internal fun createConfirmationHostFixture(
         val seededSettings = updateGuardianHostTestSettings(context) { current ->
             current.copy(
                 appRuleSnapshot = snapshot,
-                appRuleOverrideState = overrideState
+                appRuleOverrideState = overrideState,
+                // The service stores a pool for a rule it has not seen. Seeding settled pools
+                // keeps it from changing the settings after [seededSettings] is read.
+                appRuleRolloverState = AppRuleRolloverState(
+                    pools = rules.associate { rule ->
+                        rule.id to RuleRolloverPool(
+                            ruleId = rule.id,
+                            lastSettledUseDayId = useDayId
+                        )
+                    }
+                )
             )
         }
         val screenRequestId = "guardian-host-screen-${java.util.UUID.randomUUID()}"
