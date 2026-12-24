@@ -778,10 +778,13 @@ class AppRuleBlocker(
         runCatching { effects.setRulesOffNotice(shown) }.onFailure(::logNonFatal)
     }
 
-    /** True while [connectionGeneration] is the live connection and can still take settings. */
+    /**
+     * True while [connectionGeneration] is the live connection. Readiness is left to the main task
+     * that applies the value: this runs on IO while the main looper moves the connection from
+     * waiting to ready, so reads of the two readiness fields can both miss a live connection.
+     */
     private fun acceptsSettings(connectionGeneration: Long): Boolean =
-        !destroyed && lifecycleGeneration.get() == connectionGeneration &&
-            (setupReady || awaitingSettingsGeneration == connectionGeneration)
+        !destroyed && lifecycleGeneration.get() == connectionGeneration
 
     /**
      * Main thread. Returns false when this connection is not waiting for settings: it is already
