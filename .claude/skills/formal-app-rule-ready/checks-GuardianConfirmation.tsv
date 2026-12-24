@@ -6,27 +6,26 @@ GuardianConfirmation	retry-launch	MaxCheck=3;MaxConn=1;Retry=TRUE;Second=FALSE;D
 GuardianConfirmation	reconnect-launch	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=FALSE;Death=FALSE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT LaunchOnlyCurrent	holds
 GuardianConfirmation	second-launch	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT LaunchOnlyCurrent	holds
 # Promises 1, 3, 4, 5. No row turns on everything at once: that is 1,054,887 states and about 90 s, so each row lowers one size.
-GuardianConfirmation	all-death	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed NewestConnectionKept	holds
-GuardianConfirmation	all-onescreen	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=FALSE;Death=TRUE;Recreate=TRUE;Fifo=TRUE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed NewestConnectionKept	holds
-GuardianConfirmation	all-oneconn	MaxCheck=3;MaxConn=1;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=TRUE;Fifo=TRUE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed NewestConnectionKept	holds
-GuardianConfirmation	all-two-checks	MaxCheck=2;MaxConn=2;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=TRUE;Fifo=TRUE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed NewestConnectionKept	holds
+GuardianConfirmation	all-death	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed NewestConnectionKept LiveScreenRegisters DeadOwnerEnds	holds
+GuardianConfirmation	all-onescreen	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=FALSE;Death=TRUE;Recreate=TRUE;Fifo=TRUE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed NewestConnectionKept LiveScreenRegisters DeadOwnerEnds	holds
+GuardianConfirmation	all-oneconn	MaxCheck=3;MaxConn=1;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=TRUE;Fifo=TRUE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed NewestConnectionKept LiveScreenRegisters DeadOwnerEnds	holds
+GuardianConfirmation	all-two-checks	MaxCheck=2;MaxConn=2;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=TRUE;Fifo=TRUE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed NewestConnectionKept LiveScreenRegisters DeadOwnerEnds	holds
 # The same with broadcasts in any order, smaller still: two screens, two connections and three checks did not finish in 100 s with 4 workers.
 GuardianConfirmation	unord-reconnect	MaxCheck=2;MaxConn=2;Retry=TRUE;Second=FALSE;Death=FALSE;Recreate=FALSE;Fifo=FALSE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed	holds
 GuardianConfirmation	unord-second	MaxCheck=2;MaxConn=1;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=FALSE;Fifo=FALSE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed	holds
+GuardianConfirmation	unord-death	MaxCheck=2;MaxConn=1;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=FALSE;Fifo=FALSE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed DeadOwnerEnds	holds
 # Unordered only: GAA:373-374 compares for inequality, so a late STATE_REQUEST of a dead instance is taken.
 GuardianConfirmation	unord-old-state-request	MaxCheck=2;MaxConn=2;Retry=TRUE;Second=FALSE;Death=FALSE;Recreate=FALSE;Fifo=FALSE;Break="none"	INVARIANT NewestConnectionKept	violated
-# Promise 6. It holds without process death and recreate, and is violated with either. Both violations are findings, not mutants.
-GuardianConfirmation	register	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT LiveScreenRegisters	holds
-GuardianConfirmation	register-recreate-onescreen	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=FALSE;Death=FALSE;Recreate=TRUE;Fifo=TRUE;Break="none"	INVARIANT LiveScreenRegisters	holds
-GuardianConfirmation	finding-register-death	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT LiveScreenRegisters	violated
-GuardianConfirmation	finding-register-recreate	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=TRUE;Fifo=TRUE;Break="none"	INVARIANT LiveScreenRegisters	violated
-# After a rejected registration the screen never launches until a new service instance (stuck1), and can after one (stuck2).
-GuardianConfirmation	finding-stuck1	MaxCheck=3;MaxConn=1;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT RejectedScreenStaysOut	holds
-GuardianConfirmation	finding-stuck2	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT RejectedScreenStaysOut	violated
+# Promise 6 is in the all-* rows. Until 2026-12-24 the code broke it with a process death and with a recreate; both are fixed, and their mutants are below.
+GuardianConfirmation	all-recreate	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=TRUE;Fifo=TRUE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed NewestConnectionKept LiveScreenRegisters DeadOwnerEnds	holds
 # The offering instance can be gone when the screen launches. A record of the window, not a promise: the screen cannot know yet.
 GuardianConfirmation	strict-live-connection	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT LaunchFromLiveConnection	violated
 # Mutants: one guard or line removed.
 GuardianConfirmation	mut-no-replace	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=FALSE;Fifo=TRUE;Break="noReplace"	INVARIANT LiveScreenRegisters	violated
+GuardianConfirmation	mut-no-death-link-register	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=FALSE;Fifo=TRUE;Break="noDeathLink"	INVARIANT LiveScreenRegisters	violated
+GuardianConfirmation	mut-no-death-link-owner	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=FALSE;Fifo=TRUE;Break="noDeathLink"	INVARIANT DeadOwnerEnds	violated
+GuardianConfirmation	mut-no-late-open	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=FALSE;Fifo=TRUE;Break="noLateOpen"	INVARIANT DeadOwnerEnds	violated
+GuardianConfirmation	mut-no-saved-conn	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=TRUE;Fifo=TRUE;Break="noSaveConn"	INVARIANT LiveScreenRegisters	violated
 GuardianConfirmation	mut-scr-no-rearm	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=FALSE;Fifo=TRUE;Break="scrNoRearm"	INVARIANT ScreenTimerArmed	violated
 GuardianConfirmation	mut-scr-no-start-arm	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=FALSE;Fifo=TRUE;Break="scrNoStartArm"	INVARIANT ScreenTimerArmed	violated
 GuardianConfirmation	mut-svc-no-timer	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=FALSE;Fifo=TRUE;Break="svcNoTimer"	INVARIANT ServiceTimeoutArmed	violated
@@ -41,3 +40,4 @@ GuardianConfirmation	mut-close-no-owner-timer	MaxCheck=2;MaxConn=1;Retry=TRUE;Se
 GuardianConfirmation	witness-launch-after-reconnect	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT NoLaunchAfterReconnect	violated
 GuardianConfirmation	witness-launch-after-retry	MaxCheck=3;MaxConn=1;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT NoLaunchAfterRetry	violated
 GuardianConfirmation	witness-launch-second-screen	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT NoLaunchOnSecondScreen	violated
+GuardianConfirmation	witness-launch-after-death	MaxCheck=3;MaxConn=1;Retry=TRUE;Second=FALSE;Death=TRUE;Recreate=FALSE;Fifo=TRUE;Break="none"	INVARIANT NoLaunchOnSecondScreen	violated
