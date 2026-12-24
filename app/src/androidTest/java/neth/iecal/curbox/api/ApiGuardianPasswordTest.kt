@@ -11,8 +11,6 @@ import android.view.View
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
-import androidx.test.espresso.ViewAction
-import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.replaceText
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
@@ -27,6 +25,7 @@ import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.GuardianAuthConfig
 import neth.iecal.curbox.testing.AwakeScreenRule
+import neth.iecal.curbox.testing.tapWhenTouchable
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.GuardianPassword
 import org.hamcrest.Matcher
@@ -149,7 +148,7 @@ class ApiGuardianPasswordTest {
         askForPermission().use { screen ->
             tapAllow()
             awaitInDialog(withHint(R.string.guardian_password_hint))
-            performInDialog(withText(R.string.cancel), click())
+            tapInDialog(withText(R.string.cancel))
             awaitClosed(screen)
         }
 
@@ -177,7 +176,7 @@ class ApiGuardianPasswordTest {
         setGuardianPassword("")
 
         askForPermission().use { screen ->
-            performInDialog(withText(R.string.api_permission_allow), click())
+            tapInDialog(withText(R.string.api_permission_allow))
             awaitClosed(screen)
         }
 
@@ -219,15 +218,15 @@ class ApiGuardianPasswordTest {
     /** Taps Allow and checks that a password is still needed before anything is saved. */
     private fun tapAllow() {
         awaitInDialog(withText(R.string.api_permission_allow))
-        performInDialog(withText(R.string.api_permission_allow), click())
+        tapInDialog(withText(R.string.api_permission_allow))
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
         assertNothingSaved()
     }
 
     private fun enterPassword(screen: ActivityScenario<ApiPermissionActivity>, value: String) {
         awaitInDialog(withHint(R.string.guardian_password_hint))
-        performInDialog(withHint(R.string.guardian_password_hint), replaceText(value))
-        performInDialog(withText(R.string.common_continue), click())
+        onView(withHint(R.string.guardian_password_hint)).inRoot(isDialog()).perform(replaceText(value))
+        tapInDialog(withText(R.string.common_continue))
         awaitClosed(screen)
     }
 
@@ -236,8 +235,8 @@ class ApiGuardianPasswordTest {
         assertFalse(ApiAuthStore.isApiEnabled(context))
     }
 
-    private fun performInDialog(view: Matcher<View>, action: ViewAction) {
-        onView(view).inRoot(isDialog()).perform(action)
+    private fun tapInDialog(view: Matcher<View>) {
+        onView(view).inRoot(isDialog()).tapWhenTouchable()
     }
 
     /** The dialogs open after a settings read, which Espresso does not wait for. */

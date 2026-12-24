@@ -48,6 +48,7 @@ import neth.iecal.curbox.domain.apprules.GuardianApprovalConfirmationState
 import neth.iecal.curbox.domain.apprules.GuardianApprovalPolicyFingerprint
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.services.BaseBlockingService
+import neth.iecal.curbox.testing.tapWhenTouchable
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.GuardianOwnedDialog
@@ -508,10 +509,10 @@ class GuardianApprovalActivityLifecycleTest {
                 awaitDisplayed(R.id.approval_add_time)
                 onView(withId(R.id.approval_add_time)).perform(click())
                 awaitDisplayed(R.id.rule_picker, inDialog = true)
-                onView(withId(R.id.rule_picker)).inRoot(isDialog()).perform(click())
+                onView(withId(R.id.rule_picker)).inRoot(isDialog()).tapWhenTouchable()
                 onView(withText(ruleName)).inRoot(isPlatformPopup()).perform(click())
                 onView(withId(R.id.additional_minutes_input)).inRoot(isDialog()).perform(replaceText("5"))
-                onView(withText(R.string.guardian_apply)).inRoot(isDialog()).perform(click())
+                onView(withText(R.string.guardian_apply)).inRoot(isDialog()).tapWhenTouchable()
                 assertTrue("the original grant must commit before replacement", committed.await(5, TimeUnit.SECONDS))
                 val committedState = awaitOverrideState(context) { state -> state.grants.any { it.ruleId == ruleA } }
                 assertEquals(1, committedState.grants.count { it.ruleId == ruleA })
@@ -585,7 +586,7 @@ class GuardianApprovalActivityLifecycleTest {
                 awaitDisplayed(R.id.rule_picker, inDialog = true)
                 onView(withText(R.string.cancel))
                     .inRoot(isDialog())
-                    .perform(click())
+                    .tapWhenTouchable()
                 awaitDialogViewDismissed(R.id.rule_picker)
 
                 awaitDisplayed(R.id.approval_add_time)
@@ -713,7 +714,7 @@ class GuardianApprovalActivityLifecycleTest {
             ).use { scenario ->
                 awaitDisplayed(R.id.approval_skip_rule)
                 onView(withId(R.id.approval_skip_rule)).perform(click())
-                onView(withText(R.string.guardian_skip_15_minutes)).inRoot(isDialog()).perform(click())
+                onView(withText(R.string.guardian_skip_15_minutes)).inRoot(isDialog()).tapWhenTouchable()
                 assertTrue("the original skip must commit before replacement", committed.await(5, TimeUnit.SECONDS))
                 val committedState = awaitOverrideState(context) { state -> state.skips.any { it.ruleId == ruleA } }
                 assertEquals(1, committedState.skips.count { it.ruleId == ruleA })
@@ -1498,7 +1499,7 @@ class GuardianApprovalActivityLifecycleTest {
                 }
                 onView(withText(R.string.guardian_apply))
                     .inRoot(isDialog())
-                    .perform(click())
+                    .tapWhenTouchable()
 
                 val storedSettings = runBlocking {
                     withTimeout(5_000L) {
