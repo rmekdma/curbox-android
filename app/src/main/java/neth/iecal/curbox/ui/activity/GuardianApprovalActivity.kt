@@ -13,7 +13,6 @@ import androidx.core.view.WindowInsetsCompat
 import android.os.Binder
 import android.os.Bundle
 import android.os.SystemClock
-import android.util.Log
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -382,12 +381,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
                     pendingApprovalCheckAction = INTENT_ACTION_APPROVAL_RECOVER
                     pendingApprovalCheckId = checking.checkId
                     renderConfirmationState()
-                    testLogConfirmationRequest(
-                        INTENT_ACTION_APPROVAL_RECOVER,
-                        checking.operationId,
-                        checking.checkId,
-                        checking.receipt
-                    )
+                    testLogConfirmationRequest(INTENT_ACTION_APPROVAL_RECOVER, checking)
                 }
             }
             testLog(
@@ -441,9 +435,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
 
             pendingApprovalCheckAction = null
             pendingApprovalCheckId = null
-            sendApprovalConfirmationRequest(
-                action, current.operationId, checkId, current.receipt, connectionId
-            )
+            sendApprovalConfirmationRequest(action, current, connectionId)
         }
     }
 
@@ -657,12 +649,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
             startConfirmationCheck(restored)
             pendingApprovalCheckAction = INTENT_ACTION_APPROVAL_RECOVER
             pendingApprovalCheckId = restored.checkId
-            testLogConfirmationRequest(
-                INTENT_ACTION_APPROVAL_RECOVER,
-                operationId,
-                restored.checkId,
-                receipt
-            )
+            testLogConfirmationRequest(INTENT_ACTION_APPROVAL_RECOVER, restored)
         } else {
             confirmation = restored
             pendingApprovalCheckAction = state.getString(STATE_PENDING_CHECK_ACTION)
@@ -1397,10 +1384,9 @@ class GuardianApprovalActivity : AppCompatActivity() {
             confirmation, operationId, receipt, newCheckId()
         )
         startConfirmationCheck(checking)
-        val checkId = checking.checkId
         renderConfirmationState()
-        testLogConfirmationRequest(INTENT_ACTION_APPROVAL_STORED, operationId, checkId, receipt)
-        queueOrSendApprovalCheck(INTENT_ACTION_APPROVAL_STORED, operationId, checkId, receipt)
+        testLogConfirmationRequest(INTENT_ACTION_APPROVAL_STORED, checking)
+        queueOrSendApprovalCheck(INTENT_ACTION_APPROVAL_STORED, checking)
     }
 
     private fun logApprovalWriteFailure(error: Exception) {
@@ -1418,8 +1404,8 @@ class GuardianApprovalActivity : AppCompatActivity() {
         } else {
             INTENT_ACTION_APPROVAL_CHECK_RETRY
         }
-        testLogConfirmationRequest(action, checking.operationId, checking.checkId, checking.receipt)
-        queueOrSendApprovalCheck(action, checking.operationId, checking.checkId, checking.receipt)
+        testLogConfirmationRequest(action, checking)
+        queueOrSendApprovalCheck(action, checking)
     }
 
     private fun newCheckId(): String = UUID.randomUUID().toString()
@@ -1448,12 +1434,8 @@ class GuardianApprovalActivity : AppCompatActivity() {
         }
     }
 
-    private fun queueOrSendApprovalCheck(
-        action: String,
-        operationId: String,
-        checkId: String,
-        receipt: GuardianApprovalWorkReceipt
-    ) {
+    private fun queueOrSendApprovalCheck(action: String, checking: GuardianScreenConfirmation) {
+        val checkId = checking.checkId
         val current = confirmation
         if (!canHandleCallbacks() || current == null || !current.isChecking(checkId)) return
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
@@ -1471,26 +1453,25 @@ class GuardianApprovalActivity : AppCompatActivity() {
         pendingApprovalCheckAction = null
         pendingApprovalCheckId = null
         confirmation = current.askedOn(connectionId)
-        sendApprovalConfirmationRequest(action, operationId, checkId, receipt, connectionId)
+        sendApprovalConfirmationRequest(action, checking, connectionId)
     }
 
     private fun sendApprovalConfirmationRequest(
         action: String,
-        operationId: String,
-        checkId: String,
-        receipt: GuardianApprovalWorkReceipt,
+        checking: GuardianScreenConfirmation,
         connectionId: String
     ) {
         // The service counts its limit from when it gets the request, which can be long after
         // the check started if this screen had to register first.
-        awaitConfirmationAnswer(checkId)
+        awaitConfirmationAnswer(checking.checkId)
+        val receipt = checking.receipt
         val request = Intent(action)
             .setPackage(packageName)
             .putExtra(EXTRA_GUARDIAN_PACKAGE, targetPackageName)
             .putExtra(EXTRA_SCREEN_REQUEST_ID, screenRequestId)
             .putExtra(EXTRA_SERVICE_CONNECTION_ID, connectionId)
-            .putExtra(EXTRA_OPERATION_ID, operationId)
-            .putExtra(EXTRA_CHECK_ID, checkId)
+            .putExtra(EXTRA_OPERATION_ID, checking.operationId)
+            .putExtra(EXTRA_CHECK_ID, checking.checkId)
             .putExtra(EXTRA_RECEIPT_USE_DAY_GENERATION, receipt.useDayGenerationStartedAtMs)
         when (receipt) {
             is GuardianApprovalWorkReceipt.Grant -> request
@@ -1515,14 +1496,9 @@ class GuardianApprovalActivity : AppCompatActivity() {
         sendBroadcast(request)
     }
 
-    private fun testLogConfirmationRequest(
-        action: String,
-        operationId: String,
-        checkId: String,
-        receipt: GuardianApprovalWorkReceipt
-    ) {
+    private fun testLogConfirmationRequest(action: String, checking: GuardianScreenConfirmation) {
         if (!BuildConfig.DEBUG) return
-        val details = when (receipt) {
+        val details = when (val receipt = checking.receipt) {
             is GuardianApprovalWorkReceipt.Grant ->
                 "kind=${if (receipt.origin == GuardianApprovalGrantOrigin.DIRECT) APPROVAL_KIND_DIRECT else APPROVAL_KIND_ACCUMULATED} " +
                     "rule=${receipt.grant.ruleId} use_day=${receipt.grant.useDayId} " +
@@ -1536,7 +1512,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
         testLog(
             "check_request test=${approvalTestRunId ?: "-"} action=$action " +
                 "screen=$screenRequestId connection=${requestedServiceConnectionId ?: registeredServiceConnectionId ?: "-"} " +
-                "operation=$operationId check=$checkId $details"
+                "operation=${checking.operationId} check=${checking.checkId} $details"
         )
     }
 
