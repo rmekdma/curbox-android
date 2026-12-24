@@ -1,6 +1,5 @@
 package neth.iecal.curbox.blockers
 
-import neth.iecal.curbox.domain.apprules.sinceGeneration
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.os.IBinder
