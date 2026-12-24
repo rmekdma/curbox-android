@@ -56,21 +56,11 @@ internal class SettingsChangeGate(private val stored: Settings) {
         val field = change.field
         // Compare what would be stored: the effective time of a group edit decides which of
         // today's usage still counts.
-        val effective = if (field == GatedSettingsField.APP_RULES &&
-            change.appGroupEditModes.isNotEmpty()
-        ) {
-            applyGroupEditEffectiveAt(change.proposed, base, change.appGroupEditModes, nowMs)
-        } else {
-            change.proposed
-        }
+        val effective = withGroupEditTimes(base, field, change.proposed, change.appGroupEditModes, nowMs)
         if (!isActive ||
             RestrictionComparator.isSameOrStricter(field, stored, effective, nowMs)
         ) {
-            val revoked = if (field == GatedSettingsField.APP_RULES) {
-                applyGuardianExtraTimeRevocations(base, effective, nowMs)
-            } else {
-                effective
-            }
+            val revoked = withRevocations(base, field, effective, nowMs)
             // A held value for this field no longer matches what the user sees.
             val config = revoked.settingsChangeDelayConfig2
             return GateDecision.Applied(
@@ -120,7 +110,47 @@ internal class SettingsChangeGate(private val stored: Settings) {
     }
 }
 
-internal fun applyGroupEditEffectiveAt(
+/**
+ * [proposed], with only [field] replaced in [base], as it would be stored at [nowMs]: group edits
+ * get their effective time, and guardian time that the new rules no longer allow is cleared.
+ */
+internal fun settingsAsStoredNow(
+    base: Settings,
+    field: GatedSettingsField,
+    proposed: Settings,
+    appGroupEditModes: Map<String, AppGroupEditMode>,
+    nowMs: Long
+): Settings = withRevocations(
+    base,
+    field,
+    withGroupEditTimes(base, field, proposed, appGroupEditModes, nowMs),
+    nowMs
+)
+
+private fun withGroupEditTimes(
+    base: Settings,
+    field: GatedSettingsField,
+    proposed: Settings,
+    appGroupEditModes: Map<String, AppGroupEditMode>,
+    nowMs: Long
+): Settings = if (field == GatedSettingsField.APP_RULES && appGroupEditModes.isNotEmpty()) {
+    applyGroupEditEffectiveAt(proposed, base, appGroupEditModes, nowMs)
+} else {
+    proposed
+}
+
+private fun withRevocations(
+    base: Settings,
+    field: GatedSettingsField,
+    proposed: Settings,
+    nowMs: Long
+): Settings = if (field == GatedSettingsField.APP_RULES) {
+    applyGuardianExtraTimeRevocations(base, proposed, nowMs)
+} else {
+    proposed
+}
+
+private fun applyGroupEditEffectiveAt(
     proposed: Settings,
     previous: Settings,
     modesByGroupId: Map<String, AppGroupEditMode>,
@@ -139,7 +169,7 @@ internal fun applyGroupEditEffectiveAt(
     )
 }
 
-internal fun applyGuardianExtraTimeRevocations(
+private fun applyGuardianExtraTimeRevocations(
     current: Settings,
     proposed: Settings,
     nowMs: Long

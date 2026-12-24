@@ -1287,23 +1287,11 @@ class DataStoreManager(private val context: Context) {
     ): Settings? {
         val field = runCatching { GatedSettingsField.valueOf(change.field) }.getOrNull() ?: return null
         val parsed = withFieldValue(settings, field, change.newValueJson) ?: return null
-        val applied = if (field == GatedSettingsField.APP_RULES &&
-            change.appGroupEditModes.isNotEmpty() &&
-            effectiveAtNowMs != null
-        ) {
-            applyGroupEditEffectiveAt(
-                parsed,
-                settings,
-                change.appGroupEditModes,
-                effectiveAtNowMs
-            )
-        } else {
+        // Without a time the value stays raw, so no effective time is made up.
+        return if (effectiveAtNowMs == null) {
             parsed
-        }
-        return if (field == GatedSettingsField.APP_RULES && effectiveAtNowMs != null) {
-            applyGuardianExtraTimeRevocations(settings, applied, effectiveAtNowMs)
         } else {
-            applied
+            settingsAsStoredNow(settings, field, parsed, change.appGroupEditModes, effectiveAtNowMs)
         }
     }
 
