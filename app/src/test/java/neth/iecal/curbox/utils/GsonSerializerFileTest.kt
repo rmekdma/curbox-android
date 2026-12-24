@@ -111,10 +111,14 @@ class GsonSerializerFileTest {
             val reads = List(2) { runCatching { store.data.first() } }
 
             // The collector logs a failure once while class and message stay the same.
-            val seen = reads.map { read -> read.exceptionOrNull()?.let { it.javaClass.name to it.message } }
-            val expected = CorruptionException::class.java.name to MESSAGE
+            val seen = reads.map { read -> read.exceptionOrNull()?.let { it.javaClass to it.message } }
+            // DataStore wraps the serializer's failure in one of its own that names the file.
+            val reported = reads.all { read ->
+                generateSequence(read.exceptionOrNull()) { it.cause }.any { it.message == MESSAGE }
+            }
             when {
-                seen != listOf(expected, expected) -> "$name: ${reads.map { it.getOrNull() ?: it.exceptionOrNull() }}"
+                seen.distinct().size != 1 || seen[0]?.first != CorruptionException::class.java || !reported ->
+                    "$name: ${reads.map { it.getOrNull() ?: it.exceptionOrNull() }}"
                 !file.readBytes().contentEquals(bytes) -> "$name: the file changed"
                 else -> null
             }
