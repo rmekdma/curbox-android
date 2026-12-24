@@ -30,7 +30,6 @@ import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -131,73 +130,6 @@ import java.util.UUID
 @JvmInline
 private value class AppRuleWorkerInstanceToken(val value: Long)
 
-private class GuardianApprovalEvaluationTestGate(
-    val id: String,
-    val acknowledgementPackage: String,
-    val expiresAtElapsedMs: Long
-) {
-    val released = CompletableDeferred<Unit>()
-    var consumed = false
-    var operationId: String? = null
-    var checkId: String? = null
-}
-
-/** Shares the DEBUG test gate across overlapping AppBlockerService feature instances. */
-private object GuardianApprovalEvaluationTestGates {
-    const val TIMEOUT_MS = 60_000L
-
-    private val lock = Any()
-    private var gate: GuardianApprovalEvaluationTestGate? = null
-
-    fun arm(id: String, acknowledgementPackage: String): Boolean = synchronized(lock) {
-        if (gate?.expiresAtElapsedMs?.let { it > SystemClock.elapsedRealtime() } == true) {
-            return@synchronized false
-        }
-        gate = GuardianApprovalEvaluationTestGate(
-            id = id,
-            acknowledgementPackage = acknowledgementPackage,
-            expiresAtElapsedMs = SystemClock.elapsedRealtime() + TIMEOUT_MS
-        )
-        true
-    }
-
-    fun release(id: String): GuardianApprovalEvaluationTestGate? = synchronized(lock) {
-        val current = gate?.takeIf {
-            it.id == id && it.expiresAtElapsedMs > SystemClock.elapsedRealtime()
-        } ?: return@synchronized null
-        if (!current.consumed) gate = null
-        current
-    }
-
-    fun takePending(
-        operationId: String,
-        checkId: String
-    ): GuardianApprovalEvaluationTestGate? = synchronized(lock) {
-        val current = gate?.takeIf {
-            !it.consumed && it.expiresAtElapsedMs > SystemClock.elapsedRealtime()
-        } ?: gate?.takeIf {
-            it.consumed && it.expiresAtElapsedMs > SystemClock.elapsedRealtime() &&
-                it.operationId == operationId && it.checkId == checkId
-        }
-        if (current == null) {
-            if (gate?.expiresAtElapsedMs?.let { it <= SystemClock.elapsedRealtime() } == true) {
-                gate = null
-            }
-            return@synchronized null
-        }
-        if (!current.consumed) {
-            current.consumed = true
-            current.operationId = operationId
-            current.checkId = checkId
-        }
-        current
-    }
-
-    fun finish(completed: GuardianApprovalEvaluationTestGate) = synchronized(lock) {
-        if (gate === completed) gate = null
-    }
-}
-
 /**
  * Stops [worker] when it can no longer take work, so that the caller can replace it. A worker that
  * nobody stopped is reported once: it is the only trace that it ended on its own.
@@ -263,7 +195,7 @@ class AppRuleBlocker(
         internal const val EXTRA_TEST_REASON = "guardian_test_reason"
         internal const val EXTRA_TEST_OPERATION_ID = "guardian_test_operation_id"
         internal const val EXTRA_TEST_CHECK_ID = "guardian_test_check_id"
-        private const val GUARDIAN_APPROVAL_TEST_LOG_TAG = "GuardianApprovalE2E"
+        internal const val GUARDIAN_APPROVAL_TEST_LOG_TAG = "GuardianApprovalE2E"
 
         /** Separate from [OWNER_VIOLATION_TAG]: owner log counts cited elsewhere must not move. */
         private const val SETUP_REJECTED_TAG = "AppRuleSetup"
@@ -394,97 +326,8 @@ class AppRuleBlocker(
     @Volatile private var guardianConfirmationTimeoutJob: Job? = null
     @Volatile private var guardianConfirmationDeadlineElapsedRealtimeMs = 0L
 
-    private val guardianEvaluationTestGateReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            containFeatureStep(report = ::logNonFatal) {
-                if (!BuildConfig.DEBUG) return
-                if (intent?.action == INTENT_ACTION_TEST_START_GUARDIAN_APPROVAL) {
-                    val targetPackage = intent.getStringExtra(EXTRA_TEST_GUARDIAN_PACKAGE)
-                        ?.trim()
-                        ?.takeIf(String::isNotEmpty)
-                        ?: return
-                    val screenRequestId = intent.getStringExtra(EXTRA_TEST_SCREEN_REQUEST_ID)
-                        ?.trim()
-                        ?.takeIf(String::isNotEmpty)
-                        ?: return
-                    val ruleId = intent.getStringExtra(EXTRA_TEST_RULE_ID)
-                        ?.trim()
-                        ?.takeIf(String::isNotEmpty)
-                        ?: return
-                    val ruleName = intent.getStringExtra(EXTRA_TEST_RULE_NAME)
-                        ?.trim()
-                        ?.takeIf(String::isNotEmpty)
-                        ?: return
-                    val reason = intent.getStringExtra(EXTRA_TEST_REASON)
-                        ?.trim()
-                        ?.takeIf(String::isNotEmpty)
-                        ?: return
-                    runCatching {
-                        service.startActivity(
-                            createGuardianApprovalIntent(
-                                context = service,
-                                packageName = targetPackage,
-                                denials = listOf(
-                                    AppRuleGuardianDenial(
-                                        ruleId = ruleId,
-                                        ruleName = ruleName,
-                                        reason = reason
-                                    )
-                                ),
-                                screenRequestId = screenRequestId
-                            )
-                        )
-                    }.onSuccess {
-                        AppLog.i(
-                            GUARDIAN_APPROVAL_TEST_LOG_TAG,
-                            "test_live_screen_started screen=$screenRequestId package=$targetPackage"
-                        )
-                    }.onFailure(::logNonFatal)
-                    return
-                }
-                val gateId = intent?.getStringExtra(EXTRA_TEST_GATE_ID)
-                    ?.trim()
-                    ?.takeIf(String::isNotEmpty)
-                    ?: return
-                when (intent.action) {
-                    INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE -> {
-                        val acknowledgementPackage = intent.getStringExtra(EXTRA_TEST_ACK_PACKAGE)
-                            ?.trim()
-                            ?.takeIf(String::isNotEmpty)
-                            ?: return
-                        val armed = GuardianApprovalEvaluationTestGates.arm(
-                            id = gateId,
-                            acknowledgementPackage = acknowledgementPackage
-                        )
-                        AppLog.i(
-                            GUARDIAN_APPROVAL_TEST_LOG_TAG,
-                            "service_gate_armed id=$gateId accepted=$armed pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this@AppRuleBlocker)}"
-                        )
-                        sendGuardianEvaluationTestGateAcknowledgement(
-                            action = INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE,
-                            gateId = gateId,
-                            acknowledgementPackage = acknowledgementPackage,
-                            accepted = armed
-                        )
-                    }
-                    INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE -> {
-                        val gate = GuardianApprovalEvaluationTestGates.release(gateId) ?: return
-                        gate.released.complete(Unit)
-                        AppLog.i(
-                            GUARDIAN_APPROVAL_TEST_LOG_TAG,
-                            "service_gate_released id=$gateId accepted=true consumed=${gate.consumed} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this@AppRuleBlocker)}"
-                        )
-                        sendGuardianEvaluationTestGateAcknowledgement(
-                            action = INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE,
-                            gateId = gateId,
-                            acknowledgementPackage = gate.acknowledgementPackage,
-                            accepted = true
-                        )
-                    }
-                }
-            }
-        }
-    }
+    private val guardianEvaluationTestGate =
+        GuardianEvaluationTestGate(this, { service }, ::logNonFatal)
 
     @Volatile private var launchablePackages: Set<String> = emptySet()
     @Volatile private var essentialPackages: Set<String> = emptySet()
@@ -923,17 +766,15 @@ class AppRuleBlocker(
                         register = {
                             ContextCompat.registerReceiver(
                                 service,
-                                guardianEvaluationTestGateReceiver,
+                                guardianEvaluationTestGate.receiver,
                                 IntentFilter().apply {
-                                    addAction(INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE)
-                                    addAction(INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE)
-                                    addAction(INTENT_ACTION_TEST_START_GUARDIAN_APPROVAL)
+                                    guardianEvaluationTestGate.actions.forEach(::addAction)
                                 },
                                 ContextCompat.RECEIVER_EXPORTED
                             )
                         },
                         unregister = {
-                            service.unregisterReceiver(guardianEvaluationTestGateReceiver)
+                            service.unregisterReceiver(guardianEvaluationTestGate.receiver)
                         }
                     )
                 )
@@ -3079,7 +2920,10 @@ class AppRuleBlocker(
         // owner task, so the gate and the offer are never split by a post that destroy drops.
         scope.launch {
             try {
-                awaitGuardianEvaluationTestGate(outcome)
+                guardianEvaluationTestGate.await(
+                    outcome.request.operationId,
+                    outcome.request.checkId
+                )
                 val latestSettings = settingsInput.readCurrent()
                 postToOwner("guardian outcome") {
                     try {
@@ -3102,66 +2946,6 @@ class AppRuleBlocker(
                 logNonFatal(error)
                 postToOwner("guardian check failure") { failGuardianCheckIfCurrent(identity) }
             }
-        }
-    }
-
-    private suspend fun awaitGuardianEvaluationTestGate(
-        outcome: DecisionOutcome.GuardianApprovalEvaluationReady
-    ) {
-        if (!BuildConfig.DEBUG) return
-        val gate = GuardianApprovalEvaluationTestGates.takePending(
-            outcome.request.operationId,
-            outcome.request.checkId
-        )
-        if (gate == null) {
-            AppLog.i(
-                GUARDIAN_APPROVAL_TEST_LOG_TAG,
-                "service_outcome_gate id=none operation=${outcome.request.operationId} check=${outcome.request.checkId} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this)}"
-            )
-            return
-        }
-        AppLog.i(
-            GUARDIAN_APPROVAL_TEST_LOG_TAG,
-            "service_gate_waiting id=${gate.id} operation=${outcome.request.operationId} check=${outcome.request.checkId} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this)}"
-        )
-        sendGuardianEvaluationTestGateAcknowledgement(
-            action = INTENT_ACTION_TEST_GUARDIAN_EVALUATION_GATE_REACHED,
-            gateId = gate.id,
-            acknowledgementPackage = gate.acknowledgementPackage,
-            accepted = true,
-            operationId = outcome.request.operationId,
-            checkId = outcome.request.checkId
-        )
-        try {
-            withTimeoutOrNull(GuardianApprovalEvaluationTestGates.TIMEOUT_MS) {
-                gate.released.await()
-            }
-        } finally {
-            GuardianApprovalEvaluationTestGates.finish(gate)
-        }
-    }
-
-    private fun sendGuardianEvaluationTestGateAcknowledgement(
-        action: String,
-        gateId: String,
-        acknowledgementPackage: String,
-        accepted: Boolean,
-        operationId: String? = null,
-        checkId: String? = null
-    ) {
-        if (!BuildConfig.DEBUG) return
-        val acknowledgement = Intent(action)
-            .setPackage(acknowledgementPackage)
-            .putExtra(EXTRA_TEST_GATE_ID, gateId)
-            .putExtra("guardian_test_gate_accepted", accepted)
-        operationId?.let { acknowledgement.putExtra(EXTRA_TEST_OPERATION_ID, it) }
-        checkId?.let { acknowledgement.putExtra(EXTRA_TEST_CHECK_ID, it) }
-        try {
-            service.sendBroadcast(acknowledgement)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            logNonFatal(error)
         }
     }
 
