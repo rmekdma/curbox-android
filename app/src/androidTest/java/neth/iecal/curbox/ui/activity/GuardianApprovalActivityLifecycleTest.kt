@@ -2718,8 +2718,8 @@ class GuardianApprovalActivityLifecycleTest {
         }.fold({ it.toString() }, { "unreadable(${it.javaClass.simpleName})" })
         val skip = activity.findViewById<android.view.View>(R.id.approval_skip_rule)
         return "isFinishing=${activity.isFinishing}, isDestroyed=${activity.isDestroyed}, " +
-            "isDestroying=${field("isDestroying")}, confirmationChecking=${field("confirmationChecking")}, " +
-            "confirmationFailed=${field("confirmationFailed")}, grantInProgress=${field("grantInProgress")}, " +
+            "isDestroying=${field("isDestroying")}, confirmation=${field("confirmation")}, " +
+            "grantInProgress=${field("grantInProgress")}, " +
             "selectedRuleId=${field("selectedRuleId")}, skipVisibility=${skip?.visibility}, " +
             "skipHasOnClickListeners=${skip?.hasOnClickListeners()}"
     }
