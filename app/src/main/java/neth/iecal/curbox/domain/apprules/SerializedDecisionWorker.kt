@@ -323,7 +323,14 @@ class SerializedDecisionWorker internal constructor(
     private val onRequestCancellation: ((CancellationException) -> Unit)? = null,
     private val enforcement: AppRuleEnforcement = AppRuleEnforcement(repository),
     private val coordinator: AppRuleRolloverCoordinator? = null,
-    private val restStore: RestCycleStore = RestCycleStore.None
+    private val restStore: RestCycleStore = RestCycleStore.None,
+    /**
+     * False for a worker that takes over from an earlier one. It then closes the sessions left
+     * open before it stores anything. The first worker of a connection must not: its first work
+     * comes after the usage tracker handed over, and a row the tracker left open then belongs to
+     * a usage reset still in flight.
+     */
+    firstWorkerOfConnection: Boolean
 ) {
     private sealed interface Work {
         data class Decision(val request: DecisionRequest) : Work
@@ -343,6 +350,10 @@ class SerializedDecisionWorker internal constructor(
     }
 
     private val accepting = AtomicBoolean(true)
+    /** True once the owner has called [stop]. A dead worker without it ended on its own. */
+    @Volatile
+    internal var stopRequested = false
+        private set
     private val requests = Channel<Work>(Channel.UNLIMITED)
     private val queuedWorkCount = AtomicInteger(0)
     private val inFlightWorkCount = AtomicInteger(0)
@@ -353,9 +364,12 @@ class SerializedDecisionWorker internal constructor(
     private val wallClockBoundaries = mutableMapOf<String, Long>()
     private val boundarySourceOrderIdentities = mutableMapOf<String, SourceOrderIdentity>()
     private var currentLifecycleGeneration = lifecycleGeneration
-    private var currentAcceptedRuntime = acceptedRuntime
+    @Volatile private var currentAcceptedRuntime = acceptedRuntime
     private var evidenceModule = ForegroundEvidenceModule()
-    private val sessionPersistence = SerializedForegroundSessionPersistence(repository)
+    private val sessionPersistence = SerializedForegroundSessionPersistence(
+        repository,
+        closeSessionsLeftOpen = !firstWorkerOfConnection
+    )
     private val restCycles = RestCycleTracker()
     private val restStoreSession = restStore.beginSession()
     private var restRestored = false
@@ -591,6 +605,7 @@ class SerializedDecisionWorker internal constructor(
     }
 
     private fun invalidateForStop(request: StopRequest) {
+        stopRequested = true
         accepting.set(false)
         synchronized(stateLock) {
             currentLifecycleGeneration = request.lifecycleGeneration
@@ -1291,6 +1306,7 @@ class SerializedDecisionWorker internal constructor(
     private suspend fun processUsageReset(work: Work.UsageReset) {
         val restarts = sessionPersistence.usageResetRestarts(work.request)
         try {
+            sessionPersistence.endLeftSessionsForReset(work.request)
             val result = usageResetRepository.resetAndStartSessions(
                 request = work.request,
                 restarts = restarts
@@ -1301,6 +1317,7 @@ class SerializedDecisionWorker internal constructor(
                 resetAtElapsedMs = work.resetAtElapsedMs,
                 restarts = restarts
             )
+            sessionPersistence.forgetLeftSessions(work.request)
             publishUsageResetComplete(work.request, succeeded = true)
         } catch (error: CancellationException) {
             throw error
@@ -1333,14 +1350,53 @@ class SerializedDecisionWorker internal constructor(
 
     private suspend fun processSettlement(work: Work.Settlement) {
         try {
+            val runtime = currentAcceptedRuntime.runtime
+            val openSessionsMoved =
+                moveOpenSessionsToCurrentUseDay(work.request.wallClockMs, runtime)
             val result = coordinator?.reconcileSettlement(work.request.wallClockMs)
             val succeeded = result?.committed == true
+            if (openSessionsMoved && succeeded) deleteSettledRecords(result?.useDay, runtime)
             publishSettlementComplete(work.request, succeeded, result)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
             reportNonFatal(error)
             publishSettlementComplete(work.request, succeeded = false, result = null)
+        }
+    }
+
+    /**
+     * This worker fails every later decision once a row it still writes is deleted. Open sessions
+     * therefore move to the current use day before anything older is removed.
+     */
+    private suspend fun moveOpenSessionsToCurrentUseDay(
+        nowWallMs: Long,
+        runtime: RuleRuntimeSnapshot
+    ): Boolean = try {
+        sessionPersistence.reconcileOpenSessions(nowWallMs, elapsedRealtimeMs(), runtime)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        reportNonFatal(error)
+        false
+    }
+
+    private suspend fun deleteSettledRecords(
+        useDay: SettlementUseDay?,
+        runtime: RuleRuntimeSnapshot
+    ) {
+        // A different generation means the reset time changed and the open sessions still follow
+        // the old one. The next settlement deletes.
+        if (useDay == null || useDay.generationStartedAtMs != runtime.useDayGenerationStartedAtMs) {
+            return
+        }
+        try {
+            repository.cleanupBeforeUseDay(useDay.id, useDay.generationStartedAtMs)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            // The settlement is already stored, so a failed delete must not report it as failed.
+            reportNonFatal(error)
         }
     }
 
@@ -1431,7 +1487,8 @@ class SerializedDecisionWorker internal constructor(
 
 /** Private worker-owned session persistence. */
 private class SerializedForegroundSessionPersistence(
-    private val repository: CurrentUseDaySessionRepository
+    private val repository: CurrentUseDaySessionRepository,
+    private var closeSessionsLeftOpen: Boolean
 ) {
     private data class ActiveSession(
         val packageName: String,
@@ -1441,7 +1498,9 @@ private class SerializedForegroundSessionPersistence(
         val recordingEnabled: Boolean,
         val statisticsTracked: Boolean,
         var lastCommittedWallMs: Long,
-        var lastCommittedElapsedMs: Long
+        var lastCommittedElapsedMs: Long,
+        /** When the app stopped being shown. Set until the save that ends the session succeeds. */
+        var leftAtWallMs: Long? = null
     )
 
     private val active = LinkedHashMap<String, ActiveSession>()
@@ -1456,6 +1515,19 @@ private class SerializedForegroundSessionPersistence(
         val currentUseDayId = calculator.idAt(nowWallMs)
         val usageTrackingDecision = runtime.usageTrackingDecision
         val recordingEnabled = usageTrackingDecision.shouldRecordSessions
+        // Stamped before any save: a save that fails is retried on a later event, which must not
+        // count the time in between.
+        active.values.forEach { session ->
+            if (session.packageName !in visiblePackages && session.leftAtWallMs == null) {
+                session.leftAtWallMs = nowWallMs
+            }
+        }
+        // An open row counts as used until now, and nothing else will end the ones an earlier
+        // worker left. A failure here fails this event, and the next one tries again.
+        if (closeSessionsLeftOpen) {
+            repository.recoverOpenSessionsThrough(currentUseDayId)
+            closeSessionsLeftOpen = false
+        }
         val existingPackages = active.keys.toList()
         val suppressLaunchForRotation = mutableSetOf<String>()
         for (packageName in existingPackages) {
@@ -1464,16 +1536,15 @@ private class SerializedForegroundSessionPersistence(
                 session.useDayGenerationStartedAtMs != runtime.useDayGenerationStartedAtMs ||
                     session.recordingEnabled != recordingEnabled ||
                     session.statisticsTracked != usageTrackingDecision.recordStatistics
-            val remainsVisible = packageName in visiblePackages &&
+            val remainsVisible = session.leftAtWallMs == null &&
                 session.useDayId == currentUseDayId &&
                 !sessionBoundaryChanged
-            if (!flush(session, nowWallMs, nowElapsedMs)) return false
-            if (!remainsVisible) {
-                if (packageName in visiblePackages) {
-                    suppressLaunchForRotation += packageName
-                }
-                repository.finishSession(session.sessionId, nowWallMs)
-                active.remove(packageName)
+            if (remainsVisible) {
+                if (!flush(session, nowWallMs, nowElapsedMs)) return false
+            } else {
+                // Still shown and never left: only the record is split, so this is not a launch.
+                if (session.leftAtWallMs == null) suppressLaunchForRotation += packageName
+                if (!close(session, nowWallMs, nowElapsedMs)) return false
             }
         }
         visiblePackages.forEach { packageName ->
@@ -1484,6 +1555,17 @@ private class SerializedForegroundSessionPersistence(
                 startedAtMs = nowWallMs,
                 generationStartedAtMs = runtime.useDayGenerationStartedAtMs,
                 statisticsTracked = usageTrackingDecision.recordStatistics
+            )
+            // Registered before the launch is recorded: a row this worker forgets stays open.
+            active[packageName] = ActiveSession(
+                packageName = packageName,
+                useDayId = currentUseDayId,
+                useDayGenerationStartedAtMs = runtime.useDayGenerationStartedAtMs,
+                sessionId = id,
+                recordingEnabled = recordingEnabled,
+                statisticsTracked = usageTrackingDecision.recordStatistics,
+                lastCommittedWallMs = nowWallMs,
+                lastCommittedElapsedMs = nowElapsedMs
             )
             if (usageTrackingDecision.recordStatistics &&
                 packageName !in suppressLaunchForRotation
@@ -1496,23 +1578,27 @@ private class SerializedForegroundSessionPersistence(
                 )
                 repository.recordLaunchStatistics(packageName, nowWallMs)
             }
-            active[packageName] = ActiveSession(
-                packageName = packageName,
-                useDayId = currentUseDayId,
-                useDayGenerationStartedAtMs = runtime.useDayGenerationStartedAtMs,
-                sessionId = id,
-                recordingEnabled = recordingEnabled,
-                statisticsTracked = usageTrackingDecision.recordStatistics,
-                lastCommittedWallMs = nowWallMs,
-                lastCommittedElapsedMs = nowElapsedMs
-            )
         }
         return true
     }
 
+    suspend fun reconcileOpenSessions(
+        nowWallMs: Long,
+        nowElapsedMs: Long,
+        runtime: RuleRuntimeSnapshot
+    ): Boolean = reconcile(
+        visiblePackages = active.values
+            .filter { it.leftAtWallMs == null }
+            .mapTo(LinkedHashSet()) { it.packageName },
+        nowWallMs = nowWallMs,
+        nowElapsedMs = nowElapsedMs,
+        runtime = runtime
+    )
+
     fun usageResetRestarts(request: UsageResetRequest): List<UsageResetSessionRestart> =
         active.values
-            .filter { it.packageName in request.packageNames }
+            // An app that left is not on screen, so it gets no new row and no launch.
+            .filter { it.packageName in request.packageNames && it.leftAtWallMs == null }
             .map { session ->
                 UsageResetSessionRestart(
                     useDayId = request.useDayId,
@@ -1527,6 +1613,30 @@ private class SerializedForegroundSessionPersistence(
                     recordLaunch = true
                 )
             }
+
+    /**
+     * The reset deletes these rows, and saving to a deleted row fails for good. An open row would
+     * be subtracted from the daily totals as if it ran until the reset, so each one first ends at
+     * what is already saved.
+     */
+    suspend fun endLeftSessionsForReset(request: UsageResetRequest) {
+        leftSessionsIn(request).forEach {
+            repository.updateSessionEnd(it.sessionId, it.lastCommittedWallMs)
+        }
+    }
+
+    fun forgetLeftSessions(request: UsageResetRequest) {
+        leftSessionsIn(request).forEach { active.remove(it.packageName) }
+    }
+
+    /** Sessions whose app left, without a successful save, among the rows the reset removes. */
+    private fun leftSessionsIn(request: UsageResetRequest): List<ActiveSession> =
+        active.values.filter {
+            it.leftAtWallMs != null &&
+                it.packageName in request.packageNames &&
+                it.useDayId == request.useDayId &&
+                it.useDayGenerationStartedAtMs >= request.generationStartedAtMs
+        }
 
     fun applyUsageReset(
         request: UsageResetRequest,
@@ -1561,12 +1671,23 @@ private class SerializedForegroundSessionPersistence(
         active.clear()
     }
 
+    private suspend fun close(
+        session: ActiveSession,
+        nowWallMs: Long,
+        nowElapsedMs: Long
+    ): Boolean {
+        if (!flush(session, nowWallMs, nowElapsedMs)) return false
+        repository.finishSession(session.sessionId, session.leftAtWallMs ?: nowWallMs)
+        active.remove(session.packageName)
+        return true
+    }
+
     private suspend fun flush(
         session: ActiveSession,
         nowWallMs: Long,
         nowElapsedMs: Long
     ): Boolean {
-        val endWallMs = maxOf(nowWallMs, session.lastCommittedWallMs)
+        val endWallMs = maxOf(session.leftAtWallMs ?: nowWallMs, session.lastCommittedWallMs)
         if (session.sessionId == 0L) return false
         if (endWallMs > session.lastCommittedWallMs) {
             val usage = if (session.statisticsTracked) {

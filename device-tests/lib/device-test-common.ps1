@@ -33,7 +33,8 @@
     - Set-DeviceGuardianAuthConfig: Inject GuardianAuthConfig into device settings.json with proper 660 permissions and broadcast refresh
     - Set-DeviceUseDayResetTime: Update the test device use-day reset clock and refresh the blocker
     - Get-DeviceProcessPid: Query running process PID from ps/ps -ef
-    - Test-AccessibilityServiceBound: Verify whether accessibility service is bound
+    - Test-AccessibilityServiceBound: Verify that the accessibility service is bound and not marked as crashed
+    - Close-CrashLogScreen: Close the crash screen that a killed service leaves in the Curbox task
     - Stop-ServiceProcess: Terminate or induce crash on target process PID
     - Restart-DeviceAccessibilityServiceIfEnabled: Rebind the service only when it was enabled in the saved baseline
     - Enable-AccessibilityService: Ensure accessibility service is enabled in secure settings
@@ -50,6 +51,19 @@
     - Wait-ForDenialFlow: Wait for a finished denial flow after a start time and guardian focus
     - Get-BlockOverlayWindowCount: Count block overlay windows (ty=ACCESSIBILITY_OVERLAY or 2032) in a window dump
     - Get-TestDeviceBlockOverlayCount: Read the window dump from the device and count block overlay windows
+    - Start-TestAppSamplingBlockOverlay: Launch an app and count block overlay windows while the denial shows them
+    - Test-TargetAppFocused: Require the app itself in the focused window
+    - Get-EarlyGuardianStartCount: Count guardian screen starts before a planned time
+    - Get-GuardianCurrentTotalMinutes: Read the current total from the grant form UI dump
+    - Test-ToastFromPackage: Find one toast record with the package and message
+    - Get-GuardianDenialRuleNames: List the rules on the newest guardian screen log line
+    - Get-DeviceWakefulness: Read mWakefulness from the power service
+    - Test-DeviceScreenOff: Require a known wakefulness other than Awake
+    - Get-LimitBlockTimeCheck: Require a limit block no earlier than the allowance plus the screen off time
+    - New-AllAppsAppRuleConfig: Build a 0 minute all apps rule that stops applying after a few minutes
+    - Get-HomeActivityFromResolveOutput: Read the default Home activity from resolve-activity --brief
+    - Measure-TestSurfaceBlocking: Open a screen and count overlay windows, guardian starts and focus misses
+    - Get-SurfaceBlockingViolations: Say why a measured screen was not left alone
 #>
 
 # Optional script-scoped command seams keep helper tests offline. Production runs
@@ -311,6 +325,56 @@ function Set-DeviceAwake([bool]$Awake = $true) {
     }
 }
 
+# mWakefulness from `dumpsys power` (Awake, Dozing, Asleep, ...), or $null when the line is missing.
+function Get-DeviceWakefulness {
+    $dump = Get-TestDeviceShellOutput -Command "dumpsys power | grep 'mWakefulness='"
+    if ($dump -notmatch '\bmWakefulness=(\w+)') { return $null }
+    return $Matches[1]
+}
+
+# Every state but Awake counts as off. An unreadable state is not proof that the screen is off.
+function Test-DeviceScreenOff([string]$Wakefulness) {
+    return (-not [string]::IsNullOrEmpty($Wakefulness)) -and ($Wakefulness -ne "Awake")
+}
+
+<#
+.SYNOPSIS
+    Checks that a daily limit did not count the time the screen was off.
+.DESCRIPTION
+    All times are device epoch milliseconds. ScreenOffMs and ScreenOnMs must bound an
+    interval in which the screen was off the whole time. The block must come at least
+    the allowance (with 5 seconds of margin) plus that interval after LaunchMs, the time
+    the app was seen in front.
+    Fails when a time is missing or out of order, or the screen was off for less than
+    RequiredOffSeconds (1 second of clock slack), so a lost measurement cannot lower
+    the bound. Returns Success, Reason, ElapsedSeconds, ScreenOffSeconds, MinSeconds.
+#>
+function Get-LimitBlockTimeCheck(
+    [long]$LaunchMs,
+    [long]$ScreenOffMs,
+    [long]$ScreenOnMs,
+    [long]$BlockedMs,
+    [int]$AllowedMinutes,
+    [int]$RequiredOffSeconds
+) {
+    $result = [pscustomobject]@{ Success = $false; Reason = ""; ElapsedSeconds = 0.0; ScreenOffSeconds = 0.0; MinSeconds = 0.0 }
+    if ($LaunchMs -le 0 -or $ScreenOffMs -le $LaunchMs -or $ScreenOnMs -le $ScreenOffMs -or $BlockedMs -le $LaunchMs) {
+        $result.Reason = "A device time is missing or out of order (launch=$LaunchMs, off=$ScreenOffMs, on=$ScreenOnMs, blocked=$BlockedMs)."
+        return $result
+    }
+    $result.ElapsedSeconds = ($BlockedMs - $LaunchMs) / 1000.0
+    $result.ScreenOffSeconds = ($ScreenOnMs - $ScreenOffMs) / 1000.0
+    $result.MinSeconds = [math]::Max(5, ($AllowedMinutes * 60) - 5) + $result.ScreenOffSeconds
+    if ($RequiredOffSeconds -le 0 -or $result.ScreenOffSeconds -lt ($RequiredOffSeconds - 1)) {
+        $result.Reason = "The screen was off for $($result.ScreenOffSeconds)s, less than the required ${RequiredOffSeconds}s."
+    } elseif ($result.ElapsedSeconds -lt $result.MinSeconds) {
+        $result.Reason = "Blocked $($result.ElapsedSeconds)s after the app was in front, before the $($result.MinSeconds)s lower bound. Screen off time or stale usage was counted."
+    } else {
+        $result.Success = $true
+    }
+    return $result
+}
+
 function Push-TempStringToDevice([string]$Content, [string]$RemotePath) {
     if ($script:DeviceTestTempStringPushHandler -is [scriptblock]) {
         & $script:DeviceTestTempStringPushHandler $Content $RemotePath | Out-Null
@@ -327,7 +391,14 @@ function Get-DeviceSettings([string]$PackageName = "neth.iecal.curbox.debug", [s
     if ($script:DeviceTestSettingsReader -is [scriptblock]) {
         return (& $script:DeviceTestSettingsReader $PackageName ([bool]$AsObject))
     }
-    $rawSettings = (adb shell "run-as $PackageName cat files/datastore/settings.json" | Out-String).Trim().Trim([char]65279)
+    # settings.json is UTF-8. PowerShell 5.1 would decode adb output with the console code page.
+    $consoleEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        $rawSettings = (adb shell "run-as $PackageName cat files/datastore/settings.json" | Out-String).Trim().Trim([char]65279)
+    } finally {
+        [Console]::OutputEncoding = $consoleEncoding
+    }
     if (-not $rawSettings -or $rawSettings -notmatch "\{") {
         return $null
     }
@@ -399,7 +470,6 @@ function Restore-DeviceSettings([string]$BackupPath, [string]$PackageName = "net
     Invoke-TestDeviceShell -Command "run-as $PackageName chmod 660 files/datastore/settings.json"
     Invoke-TestDeviceShell -Command "rm -f /data/local/tmp/settings_backup.json"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     if ($patchError) {
         throw "Live settings restore through the patch seam failed (backup file was still restored): $patchError"
     }
@@ -410,7 +480,6 @@ function Set-DeviceAppRuleSnapshot($AppRuleSnapshot, [string]$PackageName = "net
     # Raw replace on purpose: updateAppRuleSnapshot would apply the change delay gate and guardian revocations.
     Set-DeviceSettingsFields -Fields @{ appRuleSnapshot = $AppRuleSnapshot } -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $true
 }
@@ -421,17 +490,71 @@ function Set-DeviceUsageGeneration([long]$GenerationStartedAtMs = 0, [string]$Pa
     }
     Set-DeviceSettingsFields -Fields @{ useDayGenerationStartedAtMs = $GenerationStartedAtMs } -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $GenerationStartedAtMs
 }
 
+<#
+.SYNOPSIS
+    Lists how the stored app rule snapshot differs from the injected one.
+.DESCRIPTION
+    Every injected property of every group and rule must be stored with the same value,
+    and no other group or rule may remain. Array order is ignored. membershipHistory is
+    not compared because the app rewrites it when a group's apps change.
+#>
+function Get-AppRuleSnapshotMismatch($Expected, $Actual) {
+    foreach ($kind in 'appGroups', 'appRules') {
+        $wanted = @($Expected.$kind | Where-Object { $null -ne $_ })
+        $stored = @($Actual.$kind | Where-Object { $null -ne $_ })
+        $wantedIds = @($wanted | ForEach-Object { $_.id } | Sort-Object) -join ','
+        $storedIds = @($stored | ForEach-Object { $_.id } | Sort-Object) -join ','
+        if ($wantedIds -cne $storedIds) {
+            "$kind ids: injected [$wantedIds], stored [$storedIds]"
+            continue
+        }
+        foreach ($item in $wanted) {
+            $match = $stored | Where-Object { $_.id -ceq $item.id }
+            foreach ($property in $item.PSObject.Properties) {
+                # The app drops properties its model does not have.
+                if ($property.Name -eq 'membershipHistory' -or -not $match.PSObject.Properties[$property.Name]) { continue }
+                $want = ConvertTo-CanonicalJsonText $property.Value
+                $got = ConvertTo-CanonicalJsonText $match.($property.Name)
+                if ($want -cne $got) { "$kind $($item.id).$($property.Name): injected $want, stored $got" }
+            }
+        }
+    }
+}
+
+# Text form of a parsed JSON value that ignores property order, array order, and null properties.
+function ConvertTo-CanonicalJsonText($Value) {
+    if ($null -eq $Value) { return 'null' }
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
+        $fields = @($Value.PSObject.Properties | Where-Object { $null -ne $_.Value } | Sort-Object Name |
+            ForEach-Object { "$($_.Name):$(ConvertTo-CanonicalJsonText $_.Value)" })
+        return "{$($fields -join ',')}"
+    }
+    if ($Value -is [System.Array]) {
+        $items = @($Value | ForEach-Object { ConvertTo-CanonicalJsonText $_ } | Sort-Object)
+        return "[$($items -join ',')]"
+    }
+    return "$Value"
+}
+
+<#
+.SYNOPSIS
+    Applies an app rule snapshot through the debug BootReceiver and checks that it was stored.
+.DESCRIPTION
+    Throws when settings.json does not hold the injected rules within ApplyTimeoutSeconds,
+    for example when the app rejects the snapshot or delays it behind the change gate.
+    It does not check that the accessibility service already uses them.
+#>
 function Inject-TestAppRules(
     $AppRuleSnapshot,
     [string]$PackageName = "neth.iecal.curbox.debug",
     [long]$UsageGenerationStartedAtMs = 0,
     $AppRuleRolloverState = $null,
-    [switch]$PreserveOverrides
+    [switch]$PreserveOverrides,
+    [int]$ApplyTimeoutSeconds = 5
 ) {
     if (-not $PreserveOverrides) {
         Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.action.CLEAR_TEST_APP_RULE_OVERRIDES -p $PackageName"
@@ -462,14 +585,23 @@ function Inject-TestAppRules(
     Invoke-TestDeviceShell -Command "chmod 755 /data/local/tmp/inject.sh; /data/local/tmp/inject.sh"
     Invoke-TestDeviceShell -Command "rm -f /data/local/tmp/app_rules_inject.json /data/local/tmp/inject.sh"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
+
+    # The broadcast has no result, so read the settings back.
+    $expected = $rulesSnapshotJson | ConvertFrom-Json
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        $settings = Get-DeviceSettings -PackageName $PackageName -AsObject
+        $mismatch = @(Get-AppRuleSnapshotMismatch -Expected $expected -Actual $settings.appRuleSnapshot)
+        if ($mismatch.Count -eq 0) { return }
+        Start-Sleep -Milliseconds 250
+    } while ($watch.Elapsed.TotalSeconds -lt $ApplyTimeoutSeconds)
+    throw "Test app rules were not applied: $($mismatch -join '; ')"
 }
 
 function Clear-TestAppRules([string]$PackageName = "neth.iecal.curbox.debug") {
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.action.CLEAR_TEST_APP_RULE_OVERRIDES -p $PackageName"
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
 }
 
 function Dump-UI([int]$MaxRetries = 3) {
@@ -840,9 +972,68 @@ function Get-BlockOverlayWindowCount([string]$WindowDump) {
     return [regex]::Matches($WindowDump, '\bty=(?:ACCESSIBILITY_OVERLAY|2032)\b').Count
 }
 
+# Keep the pattern in single quotes: PowerShell 5.1 drops double quotes from adb arguments.
+$script:BlockOverlayWindowQuery = "dumpsys window | grep -E 'ty=ACCESSIBILITY_OVERLAY|ty=2032'"
+
 function Get-TestDeviceBlockOverlayCount {
-    $dump = Get-TestDeviceShellOutput -Command 'dumpsys window | grep -E "ty=ACCESSIBILITY_OVERLAY|ty=2032"'
+    $dump = Get-TestDeviceShellOutput -Command $script:BlockOverlayWindowQuery
     return Get-BlockOverlayWindowCount -WindowDump $dump
+}
+
+<#
+.SYNOPSIS
+    Launches an app and returns the overlay count of the first device sample that saw one.
+.DESCRIPTION
+    A denial keeps the overlay up for well under a second, so the sampling loop runs on
+    the device in the same shell as the launch. Returns 0 when no sample saw it.
+#>
+function Start-TestAppSamplingBlockOverlay(
+    [string]$PackageName,
+    [string]$ActivityName = "",
+    [int]$MaxSamples = 100
+) {
+    $launch = Get-TestAppLaunchCommand -PackageName $PackageName -ActivityName $ActivityName
+    $loop = "i=0; while [ `$i -lt $MaxSamples ]; do $script:BlockOverlayWindowQuery && break; i=`$((i+1)); done"
+    $dump = Get-TestDeviceShellOutput -Command "$launch >/dev/null 2>&1; $loop"
+    return Get-BlockOverlayWindowCount -WindowDump $dump
+}
+
+# True when the focused window belongs to the app. mFocusedApp alone does not count:
+# it can still name the app while Home or the guardian screen has the window focus.
+function Test-TargetAppFocused([string]$RawFocus, [string]$PackageName) {
+    return $RawFocus -match "mCurrentFocus=[^\r\n]*\s$([regex]::Escape($PackageName))/"
+}
+
+# Guardian screen starts after SinceMs and before BoundaryMs, from ActivityTaskManager lines.
+function Get-EarlyGuardianStartCount([string]$LogcatText, [long]$SinceMs, [long]$BoundaryMs) {
+    $all = (Get-DenialFlowSummary -LogcatText $LogcatText -TargetPackage "" -SinceMs $SinceMs).GuardianStartCount
+    $onTime = (Get-DenialFlowSummary -LogcatText $LogcatText -TargetPackage "" -SinceMs ($BoundaryMs - 1)).GuardianStartCount
+    return $all - $onTime
+}
+
+# Minutes shown in the grant form's current total field, or $null when the field is absent.
+function Get-GuardianCurrentTotalMinutes([string]$Xml) {
+    try { [xml]$doc = $Xml } catch { return $null }
+    $node = $doc.SelectSingleNode("//node[@resource-id='neth.iecal.curbox.debug:id/current_total']")
+    if (-not $node -or $node.GetAttribute('text') -notmatch '\d+') { return $null }
+    return [int]$Matches[0]
+}
+
+# True when one toast record in a `dumpsys notification` text is from the package and shows the message.
+function Test-ToastFromPackage([string]$Text, [string]$PackageName, [string]$Message) {
+    $record = "ToastRecord\{[^\r\n]*\d+:$([regex]::Escape($PackageName))/[^\r\n]*text=$([regex]::Escape($Message))"
+    return $Text -match $record
+}
+
+# Rule names on the newest guardian screen line after SinceMs (`logcat -v epoch -s GuardianApprovalE2E:I`).
+function Get-GuardianDenialRuleNames([string]$LogText, [long]$SinceMs = 0) {
+    $names = @()
+    foreach ($line in ($LogText -split "`r?`n")) {
+        if ($line -notmatch '^\s*(\d+)\.(\d{3})\s.*(?:activity_created|screen_reused) .*?denials=(.*?)(?: denial_ids=|\s*$)') { continue }
+        if (([long]$Matches[1] * 1000 + [long]$Matches[2]) -le $SinceMs) { continue }
+        $names = @($Matches[3] -split '\|')
+    }
+    return $names
 }
 
 function Get-TestDeviceDenialFlowSummary([string]$TargetPackage, [long]$SinceMs = 0) {
@@ -855,7 +1046,8 @@ function Get-TestDeviceDenialFlowSummary([string]$TargetPackage, [long]$SinceMs 
     Waits until a denial flow after SinceMs finished and the guardian screen has focus.
 .DESCRIPTION
     Focus alone can pass on a guardian screen left over from an earlier step, so the
-    wait also needs the START order from logcat. Take SinceMs with
+    wait also needs the START order from logcat. A guardian screen that opened without
+    Home after SinceMs (Summary.Violations) fails the wait. Take SinceMs with
     Get-TestDeviceEpochTimeMs before launching the denied app.
     Returns Success, Summary, Focus, and ElapsedSeconds.
 #>
@@ -870,7 +1062,7 @@ function Wait-ForDenialFlow(
     do {
         $summary = Get-TestDeviceDenialFlowSummary -TargetPackage $TargetPackage -SinceMs $SinceMs
         $focus = Assert-WindowFocus -ExpectedActivity "GuardianApprovalActivity" -PassThru
-        $success = ($summary.Flows -ge $ExpectedFlows) -and $focus.Success
+        $success = ($summary.Flows -ge $ExpectedFlows) -and ($summary.Violations -eq 0) -and $focus.Success
         if (-not $success) { Start-Sleep -Milliseconds $PollIntervalMilliseconds }
     } while (-not $success -and $watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     return [pscustomobject]@{
@@ -1253,7 +1445,6 @@ function Test-GuardianAuthConfig($SettingsOrAuth) {
 function Set-DeviceGuardianAuthConfig($GuardianAuthConfig, [string]$PackageName = "neth.iecal.curbox.debug") {
     Set-DeviceSettingsFields -Fields @{ guardianAuthConfig = $GuardianAuthConfig } -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $true
 }
@@ -1270,6 +1461,8 @@ function Get-DeviceTestBaselineFields($Settings) {
         appRuleSnapshot = [ordered]@{ appGroups = @(); appRules = @() }
         appRuleOverrideState = [ordered]@{ useDayId = ""; useDayGenerationStartedAtMs = 0; grants = @(); skips = @() }
         appRuleRolloverState = [ordered]@{ pools = [ordered]@{} }
+        manualFocusGroups = @()
+        activeManualFocusGroupId = [ordered]@{ second = 0 }
     }
     # Only APP_RULES entries are dropped; other fields' pending changes and the delay settings stay as the user left them.
     $delay = if ($Settings -and $Settings.PSObject.Properties['settingsChangeDelayConfig2']) { $Settings.settingsChangeDelayConfig2 } else { $null }
@@ -1310,6 +1503,13 @@ function Get-DeviceTestBaselineViolations($Settings) {
         $pending = @($delay.pendingChanges | Where-Object { $_.field -eq "APP_RULES" }).Count
         if ($pending -gt 0) { $violations += "$pending pending APP_RULES settings change(s)" }
     }
+    $focusGroups = @($Settings.manualFocusGroups | Where-Object { $null -ne $_ })
+    if ($focusGroups.Count -gt 0) { $violations += "manualFocusGroups has $($focusGroups.Count) entry(s)" }
+    # Stored focus mode that is off has no "first" key, because Gson leaves out null.
+    $activeFocus = if ($Settings.PSObject.Properties['activeManualFocusGroupId']) { $Settings.activeManualFocusGroupId } else { $null }
+    if ($activeFocus -and $activeFocus.PSObject.Properties['first'] -and $null -ne $activeFocus.first) {
+        $violations += "manual focus mode is on"
+    }
     return @($violations)
 }
 
@@ -1324,7 +1524,6 @@ function Reset-DeviceTestBaseline([string]$PackageName = "neth.iecal.curbox.debu
     $fields = Get-DeviceTestBaselineFields (Get-DeviceSettings -PackageName $PackageName -AsObject)
     Set-DeviceSettingsFields -Fields $fields -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     $violations = @(Get-DeviceTestBaselineViolations (Get-DeviceSettings -PackageName $PackageName -AsObject))
     if ($violations.Count -gt 0) {
@@ -1366,6 +1565,11 @@ function Test-AccessibilityServiceBound(
     [string]$ActivityServicesOutput = ""
 ) {
     $component = "$PackageName/$ServiceName"
+    if (-not $PSBoundParameters.ContainsKey('DumpsysOutput') -and -not $PSBoundParameters.ContainsKey('ActivityServicesOutput')) {
+        $DumpsysOutput = (adb shell "dumpsys accessibility" | Out-String)
+    }
+    # Android can list a service as bound and crashed at once. It then sends the service no events, so nothing is blocked.
+    if ($DumpsysOutput -match "(?m)^\s*Crashed services:.*\{$([regex]::Escape($component))\}") { return $false }
     if (-not $PSBoundParameters.ContainsKey('ActivityServicesOutput')) {
         $ActivityServicesOutput = (adb shell "dumpsys activity services $component" | Out-String)
     }
@@ -1402,6 +1606,17 @@ function Stop-ServiceProcess([int]$TargetPid, [string]$ProcessName = "neth.iecal
         adb shell "am crash $TargetPid" | Out-Null
     }
     return $true
+}
+
+# The crash screen stays in the Curbox task and covers the app the next time a script opens it.
+function Close-CrashLogScreen([string]$PackageName = "neth.iecal.curbox.debug") {
+    Invoke-TestDeviceShell -Command "am start -n $PackageName/neth.iecal.curbox.ui.activity.FragmentActivity"
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        Start-Sleep -Seconds 2
+        if ((Get-TestDeviceShellOutput -Command "dumpsys window | grep mCurrentFocus") -notmatch 'CrashLogActivity') { return }
+        Invoke-TestDeviceShell -Command "input keyevent 4" # BACK
+    }
+    Write-Host "[WARN] The Curbox crash screen may still be open." -ForegroundColor Yellow
 }
 
 function Restart-TestCurboxCold(
@@ -1749,7 +1964,6 @@ function Get-RuleRolloverPool(
 function Set-DeviceRolloverState($RolloverState, [string]$PackageName = "neth.iecal.curbox.debug") {
     Set-DeviceSettingsFields -Fields @{ appRuleRolloverState = $RolloverState } -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $true
 }
@@ -1762,9 +1976,199 @@ function Set-DeviceUseDayResetTime([int]$Hour, [int]$Minute, [string]$PackageNam
 
     Set-DeviceSettingsFields -Fields @{ useDayResetHour = $Hour; useDayResetMinute = $Minute } -PackageName $PackageName
     Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.app_rules -p $PackageName"
-    Invoke-TestDeviceShell -Command "am broadcast -a neth.iecal.curbox.refresh.appblocker -p $PackageName"
     Start-Sleep -Seconds 1
     return $true
 }
 
 
+
+<#
+.SYNOPSIS
+    Builds the Settings fields that turn manual focus mode on for one selected app.
+#>
+function New-FocusModeSettingsFields(
+    [string]$SelectedPackage,
+    [ValidateSet("BLOCK_SELECTED", "BLOCK_ALL_EXCEPT_SELECTED")][string]$BlockMode,
+    [long]$EndTimeMs,
+    [string]$GroupId = "test-focus-group"
+) {
+    return @{
+        manualFocusGroups = @(@{
+            groupId = $GroupId
+            groupName = $GroupId
+            packages = @($SelectedPackage)
+            keywords = @()
+            blockMode = $BlockMode
+            exitable = $true
+            autoTurnOnDnd = $false
+        })
+        activeManualFocusGroupId = @{ first = $GroupId; second = $EndTimeMs }
+    }
+}
+
+<#
+.SYNOPSIS
+    Judges one focus mode step from ActivityTaskManager START lines (logcat -v epoch) and window focus.
+.DESCRIPTION
+    LaunchPackages holds the one or two apps the step opened, in order. Status is PASS, FAIL, or
+    INVALID. INVALID means the step did not test what it claims: an app did not start, or the
+    second launch did not come within MaxReopenGapMs after Home. An INVALID step is not a pass.
+    Home and target STARTs at or before SinceMs are ignored.
+#>
+function Get-FocusModeStepVerdict(
+    [string]$LogcatText,
+    [string]$RawFocus,
+    [long]$SinceMs,
+    [string[]]$LaunchPackages,
+    [int]$ExpectedHomeStarts,
+    [string]$FrontPackage,
+    [bool]$ExpectedInFront,
+    # The blocker ignores events for 1000ms after it presses Home, and counts from when the event
+    # arrives, not from the START line. A second launch close to 1000ms is judged by the normal path.
+    [int]$MaxReopenGapMs = 700
+) {
+    $homeStarts = 0
+    $launched = 0
+    $homeAfterFirstMs = $null
+    $gapMs = $null
+    foreach ($line in ($LogcatText -split "`r?`n")) {
+        $time = [regex]::Match($line, '^\s*(?<s>\d+)\.(?<ms>\d{3})\s')
+        if (-not $time.Success -or $line -notmatch 'START u0 ') { continue }
+        $timeMs = ([long]$time.Groups['s'].Value * 1000) + [long]$time.Groups['ms'].Value
+        if ($timeMs -le $SinceMs) { continue }
+        if ($line -match 'category\.HOME') {
+            $homeStarts++
+            if ($launched -eq 1) { $homeAfterFirstMs = $timeMs }
+        } elseif ($launched -lt $LaunchPackages.Count -and
+            $line -match ('cmp=' + [regex]::Escape($LaunchPackages[$launched]) + '/')) {
+            $launched++
+            if ($launched -eq 2 -and $null -ne $homeAfterFirstMs) { $gapMs = $timeMs - $homeAfterFirstMs }
+        }
+    }
+
+    $status = "PASS"
+    $reason = "Home STARTs: $homeStarts"
+    if ($launched -lt $LaunchPackages.Count) {
+        $status = "INVALID"; $reason = "no START line for $($LaunchPackages[$launched])"
+    } elseif ($LaunchPackages.Count -eq 2 -and $homeStarts -gt 0 -and $null -eq $gapMs) {
+        $status = "INVALID"; $reason = "the second launch came before Home"
+    } elseif ($LaunchPackages.Count -eq 2 -and $null -ne $gapMs -and $gapMs -gt $MaxReopenGapMs) {
+        $status = "INVALID"; $reason = "the second launch came ${gapMs}ms after Home, over ${MaxReopenGapMs}ms"
+    } elseif ($homeStarts -ne $ExpectedHomeStarts) {
+        $status = "FAIL"; $reason = "expected $ExpectedHomeStarts Home START(s), saw $homeStarts"
+    } elseif ($RawFocus -notmatch 'mCurrentFocus=Window\{') {
+        $status = "FAIL"; $reason = "no focused window to read: $RawFocus"
+    } elseif ((Test-TargetAppFocused -RawFocus $RawFocus -PackageName $FrontPackage) -ne $ExpectedInFront) {
+        $state = if ($ExpectedInFront) { "is not in front" } else { "stayed in front" }
+        $status = "FAIL"; $reason = "$FrontPackage ${state}: $RawFocus"
+    }
+    return [pscustomobject]@{ Status = $status; Reason = $reason; HomeStarts = $homeStarts; ReopenGapMs = $gapMs }
+}
+
+<#
+.SYNOPSIS
+    Builds a 0 minute rule for all apps that stops applying on its own.
+.DESCRIPTION
+    DeviceClock is the device's `date +'%H %M %S %w'` output (%w is 0 for Sunday,
+    the same numbers the app uses). The rule covers only that weekday, from the
+    current minute for DurationMinutes. It stays stored and applies again on the
+    same weekday and time next week, so a test still has to remove it.
+#>
+function New-AllAppsAppRuleConfig(
+    [string]$DeviceClock,
+    [int]$DurationMinutes = 10,
+    [string]$RuleId = "test-rule-allapps-01"
+) {
+    # The app reads equal start and end minutes as a full 24 hours.
+    if ($DurationMinutes -lt 1 -or $DurationMinutes -gt 60) {
+        throw "DurationMinutes must be 1 to 60, got $DurationMinutes."
+    }
+    if ($DeviceClock -notmatch '^\s*(\d{1,2}) (\d{1,2}) \d{1,2} ([0-6])\s*$') {
+        throw "Cannot read the device clock: '$DeviceClock'"
+    }
+    $startMinute = ([int]$Matches[1] * 60) + [int]$Matches[2]
+    $weekday = [int]$Matches[3]
+    $endMinute = ($startMinute + $DurationMinutes) % 1440
+
+    $rule = [PSCustomObject]@{
+        id = $RuleId
+        name = "All apps test rule"
+        isActive = $true
+        weekdays = @($weekday)
+        startMinute = $startMinute
+        endMinute = $endMinute
+        appGroupId = ""
+        allowedMinutes = 0
+        guardianExtraTimeAllowed = $true
+        timeRanges = @([PSCustomObject]@{ startMinute = $startMinute; endMinute = $endMinute })
+        scope = [PSCustomObject]@{ includeAllApps = $true; includedGroupIds = @(); excludedGroupIds = @() }
+    }
+    return [PSCustomObject]@{ appGroups = @(); appRules = @($rule) }
+}
+
+# Package and activity of the default Home app, from `cmd package resolve-activity --brief`.
+function Get-HomeActivityFromResolveOutput([string]$Output) {
+    $component = @($Output -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[\w.]+/[\w.$]+$' }) | Select-Object -Last 1
+    if (-not $component) { throw "No Home activity in: '$Output'" }
+    $packageName, $activityName = $component -split '/', 2
+    # Without a default Home app Android answers with its own chooser.
+    if ($packageName -eq 'android') { throw "No default Home app is set: '$component'" }
+    return [pscustomobject]@{ PackageName = $packageName; ActivityName = $activityName }
+}
+
+<#
+.SYNOPSIS
+    Opens a screen, stays on it, and records what an app rule did there.
+.DESCRIPTION
+    Only guardian screen starts after this call began count, so call it after an
+    earlier denial flow finished. FocusPattern is a regex for the screen that must
+    keep the window focus. OverlayCount is the highest overlay count of any sample.
+#>
+function Measure-TestSurfaceBlocking(
+    [string]$PackageName,
+    [string]$ActivityName = "",
+    [string]$FocusPattern,
+    [int]$ObserveSeconds = 8,
+    [int]$SettleMilliseconds = 1000
+) {
+    $sinceMs = Get-TestDeviceEpochTimeMs
+    if (-not $sinceMs) { throw "Could not read the device clock." }
+    $overlayCount = Start-TestAppSamplingBlockOverlay -PackageName $PackageName -ActivityName $ActivityName
+    Start-Sleep -Milliseconds $SettleMilliseconds
+
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $focusSamples = 0
+    $focusMisses = 0
+    $lastMissedFocus = ""
+    do {
+        $overlayCount = [math]::Max($overlayCount, (Get-TestDeviceBlockOverlayCount))
+        $focus = Assert-WindowFocus -ExpectedActivity $FocusPattern -PassThru
+        $focusSamples++
+        if (-not $focus.Success) {
+            $focusMisses++
+            $lastMissedFocus = $focus.RawFocus
+        }
+        Start-Sleep -Milliseconds 300
+    } while ($watch.Elapsed.TotalSeconds -lt $ObserveSeconds)
+
+    $summary = Get-TestDeviceDenialFlowSummary -TargetPackage $PackageName -SinceMs $sinceMs
+    return [pscustomobject]@{
+        SinceMs = $sinceMs
+        OverlayCount = $overlayCount
+        GuardianStartCount = $summary.GuardianStartCount
+        FocusSamples = $focusSamples
+        FocusMisses = $focusMisses
+        LastMissedFocus = $lastMissedFocus
+    }
+}
+
+# One message per sign that the screen was blocked or never shown; empty means it was left alone.
+function Get-SurfaceBlockingViolations($Measurement) {
+    $violations = @()
+    if ($Measurement.GuardianStartCount -ne 0) { $violations += "the guardian screen started $($Measurement.GuardianStartCount) time(s)" }
+    if ($Measurement.OverlayCount -ne 0) { $violations += "$($Measurement.OverlayCount) block overlay window(s) were drawn" }
+    if ($Measurement.FocusMisses -ne 0) {
+        $violations += "the screen did not have focus in $($Measurement.FocusMisses) of $($Measurement.FocusSamples) samples: $($Measurement.LastMissedFocus)"
+    }
+    return @($violations)
+}

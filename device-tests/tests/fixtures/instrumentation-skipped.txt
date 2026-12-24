@@ -1,0 +1,38 @@
+INSTRUMENTATION_STATUS: class=neth.iecal.curbox.ui.activity.GuardianApprovalActivityLifecycleTest
+INSTRUMENTATION_STATUS: test=ownedDialogLeftOpenIsReleasedWhenItsActivityIsDestroyed
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=neth.iecal.curbox.ui.activity.GuardianApprovalActivityLifecycleTest
+INSTRUMENTATION_STATUS: test=ownedDialogLeftOpenIsReleasedWhenItsActivityIsDestroyed
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=neth.iecal.curbox.ui.activity.SettingsUnreadableScreensTest
+INSTRUMENTATION_STATUS: test=approvalScreenOffersNoApprovalAndSaysWhy
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=neth.iecal.curbox.ui.activity.SettingsUnreadableScreensTest
+INSTRUMENTATION_STATUS: stack=org.junit.AssumptionViolatedException: got: <false>, expected: is <true>
+INSTRUMENTATION_STATUS: test=approvalScreenOffersNoApprovalAndSaysWhy
+INSTRUMENTATION_STATUS_CODE: -4
+INSTRUMENTATION_STATUS: class=neth.iecal.curbox.ui.activity.SettingsUnreadableScreensTest
+INSTRUMENTATION_STATUS: test=appPickerClosesInsteadOfCrashing
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=neth.iecal.curbox.ui.activity.SettingsUnreadableScreensTest
+INSTRUMENTATION_STATUS: stack=org.junit.AssumptionViolatedException: got: <false>, expected: is <true>
+INSTRUMENTATION_STATUS: test=appPickerClosesInsteadOfCrashing
+INSTRUMENTATION_STATUS_CODE: -4
+INSTRUMENTATION_STATUS: class=neth.iecal.curbox.ui.activity.SettingsUnreadableScreensTest
+INSTRUMENTATION_STATUS: test=mainScreenShowsNoContentUntilTheFileCanBeReadAgain
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=neth.iecal.curbox.ui.activity.SettingsUnreadableScreensTest
+INSTRUMENTATION_STATUS: stack=org.junit.AssumptionViolatedException: got: <false>, expected: is <true>
+INSTRUMENTATION_STATUS: test=mainScreenShowsNoContentUntilTheFileCanBeReadAgain
+INSTRUMENTATION_STATUS_CODE: -4
+INSTRUMENTATION_STATUS: class=neth.iecal.curbox.ui.activity.SettingsUnreadableScreensTest
+INSTRUMENTATION_STATUS: test=mainScreenRecreatedAfterTheFileIsFixedOpensTheTabs
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=neth.iecal.curbox.ui.activity.SettingsUnreadableScreensTest
+INSTRUMENTATION_STATUS: stack=org.junit.AssumptionViolatedException: got: <false>, expected: is <true>
+INSTRUMENTATION_STATUS: test=mainScreenRecreatedAfterTheFileIsFixedOpensTheTabs
+INSTRUMENTATION_STATUS_CODE: -4
+INSTRUMENTATION_RESULT: stream=
+Time: 495.476
+OK (245 tests)
+INSTRUMENTATION_CODE: -1

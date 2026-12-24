@@ -70,7 +70,7 @@ class CurboxApiService : Service() {
 
     private fun callerAllowed(): Boolean {
         val packages = packageManager.getPackagesForUid(Binder.getCallingUid())
-        return ApiAuthStore.isAnyGranted(applicationContext, packages)
+        return runBlocking { ApiAuthStore.isAnyGranted(applicationContext, packages) }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder

@@ -5,6 +5,8 @@ import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleGuardianGrant
 import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.AppRuleSnapshot
+import neth.iecal.curbox.data.models.RuleRolloverPool
+import neth.iecal.curbox.data.models.AppRuleRolloverState
 import neth.iecal.curbox.data.models.AppRuleTimeRange
 import neth.iecal.curbox.data.models.GuardianAuthConfig
 import neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt
@@ -490,6 +492,28 @@ class GuardianExtraTimeGrantWriteTest {
         assertEquals(
             GuardianExtraTimeGrantWrite.Result.Stored,
             GuardianExtraTimeGrantWrite.resultFor(updated, basis, 10L, nowMs + 1L)
+        )
+    }
+
+    /** DataStoreManager.grantPluginTime writes the plugin share onto the last grant. */
+    @Test
+    fun aNewGrantIsLastEvenWhileAnUnsettledDayIsKept() {
+        val prior = AppRuleGuardianGrant("rule", priorUseDayId, 100L, 15 * MINUTE)
+        val current = settingsWithRuleAndGrants(prior).copy(
+            appRuleSnapshot = AppRuleSnapshot(
+                appRules = listOf(AppRule(id = "rule", rolloverEnabled = true))
+            ),
+            appRuleRolloverState = AppRuleRolloverState(
+                mapOf("rule" to RuleRolloverPool("rule", 0L, priorUseDayId))
+            )
+        )
+        val basis = GuardianExtraTimeGrantBasis.capture(current, "rule", nowMs)!!
+
+        val updated = GuardianExtraTimeGrantWrite.nextSettings(current, "", basis, 10L, nowMs)
+
+        assertEquals(
+            listOf(prior, AppRuleGuardianGrant("rule", useDayId, nowMs, 10 * MINUTE)),
+            updated.appRuleOverrideState.grants
         )
     }
 

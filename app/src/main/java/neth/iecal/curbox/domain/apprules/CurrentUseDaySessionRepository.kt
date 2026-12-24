@@ -78,6 +78,15 @@ interface CurrentUseDaySessionRepository {
         finishOpenSessions(useDayId, 0L)
     }
 
+    /**
+     * [recoverOpenSessions] for [useDayId] and every earlier use day. Only safe while nothing is
+     * writing sessions: the usage tracker calls it at setup, and a replacement decision worker
+     * calls it before its first write.
+     */
+    suspend fun recoverOpenSessionsThrough(useDayId: String) {
+        recoverOpenSessions(useDayId)
+    }
+
     suspend fun cleanupBeforeUseDay(
         currentUseDayId: String,
         generationStartedAtMs: Long = 0L

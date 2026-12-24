@@ -35,12 +35,6 @@ import java.io.IOException
 
 /** Where [AppRuleBlocker] reads settings from. Production reads the multi process DataStore. */
 interface AppRuleSettingsInput {
-    /**
-     * Work that runs once, before [updates] is first collected. A failure is logged and does
-     * not stop the collection. May suspend on IO.
-     */
-    suspend fun prepare() {}
-
     /** The latest settings, for a check that must not act on a stale snapshot. May suspend on IO. */
     suspend fun readCurrent(): Settings
 
@@ -54,10 +48,6 @@ interface AppRuleSettingsInput {
 class DataStoreAppRuleSettingsInput(
     private val dataStoreManager: DataStoreManager
 ) : AppRuleSettingsInput {
-    override suspend fun prepare() {
-        dataStoreManager.compactAppRuleOverrides()
-    }
-
     override suspend fun readCurrent(): Settings = dataStoreManager.settings.first()
 
     override val updates: Flow<Settings> get() = dataStoreManager.settings
@@ -68,16 +58,11 @@ class DataStoreAppRuleSettingsInput(
  * includes unreadable settings content) is retried after a backoff that doubles from
  * [baseDelayMs] up to [ceilingDelayMs]. A delivered value resets the backoff.
  *
- * [AppRuleSettingsInput.prepare] runs once first, never again on a retry. If it throws,
- * [onFailure] hears of it and the collection starts anyway, so a failed cleanup cannot keep the
- * blocker from becoming ready.
- *
  * [onFailure] gets a read failure only when it differs from the previous one, so a store that
  * stays broken is logged once, not on every retry. Cancellation is rethrown. Any other exception
  * ends the collection and reaches the caller.
  *
- * [onReadFailure] is called along with [onFailure] for a read failure, never for a failed
- * [AppRuleSettingsInput.prepare], which may fail on a write while the settings still read.
+ * [onReadFailure] is called along with [onFailure] for a read failure.
  */
 internal suspend fun collectSettingsWithRetry(
     input: AppRuleSettingsInput,
@@ -88,13 +73,6 @@ internal suspend fun collectSettingsWithRetry(
     onReadFailure: () -> Unit = {},
     onSettings: suspend (Settings) -> Unit
 ) {
-    try {
-        input.prepare()
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: Exception) {
-        onFailure(error)
-    }
     var consecutiveFailures = 0
     var lastLogged: Pair<Class<*>, String?>? = null
     while (true) {
@@ -229,7 +207,10 @@ object DefaultAppRuleDepsFactory : AppRuleDepsFactory {
                 wallClockMs = context.rolloverWallClockMs,
                 onNonFatalError = context.onNonFatalError
             ),
-            packageScopeReader = AppRulePackageScopeReader.fromContext(service),
+            packageScopeReader = AppRulePackageScopeReader.fromContext(
+                service,
+                failOnLauncherQueryError = true
+            ),
             foregroundObservationSource = AndroidForegroundObservationSource(
                 service = service,
                 wallClockMs = context.wallClockMs,

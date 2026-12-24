@@ -60,7 +60,6 @@ class AppUsageTracker {
 
     companion object {
         private const val HEARTBEAT_MS = 20_000L
-        private const val CLEANUP_HEARTBEAT_MS = 60_000L
         private val IGNORED_PACKAGES = setOf(Constants.SYSTEM_UI_PACKAGE_NAME)
     }
 
@@ -70,7 +69,7 @@ class AppUsageTracker {
     private lateinit var sessionRepository: CurrentUseDaySessionRepository
     private lateinit var usageResetRepository: RoomUsageResetRepository
 
-    /** Narrow Android-test seam; setup still owns and invokes recoverOpenSessions below. */
+    /** Narrow Android-test seam; setup still owns and invokes recoverOpenSessionsThrough below. */
     internal var sessionRepositoryOverrideForTesting:
         ((AppDatabase) -> CurrentUseDaySessionRepository)? = null
 
@@ -87,8 +86,6 @@ class AppUsageTracker {
         statisticsTrackingEnabled = true,
         hasActiveTimeBasedRules = false
     )
-    private var lastCleanupUseDayId: String? = null
-    private var lastCleanupGenerationStartedAtMs = Long.MIN_VALUE
     private var pendingSettingsSnapshot: Settings? = null
     private var destroying = false
     private var workerUsageResetHandler: ((Set<String>, String) -> Boolean)? = null
@@ -155,17 +152,12 @@ class AppUsageTracker {
             )
             // A session row is written before its first heartbeat. If the process died before a
             // heartbeat, discard that uncommitted tail rather than inventing time on restart.
-            val now = System.currentTimeMillis()
-            val currentUseDayId = useDayCalculator.idAt(now)
+            // Earlier use days are included because their rows now stay until settlement, which
+            // would count an open one as used until the end of its day.
+            val currentUseDayId = useDayCalculator.idAt(System.currentTimeMillis())
             runBlocking(Dispatchers.IO) {
-                sessionRepository.recoverOpenSessions(currentUseDayId)
-                sessionRepository.cleanupBeforeUseDay(
-                    currentUseDayId,
-                    useDayGenerationStartedAtMs
-                )
+                sessionRepository.recoverOpenSessionsThrough(currentUseDayId)
             }
-            lastCleanupUseDayId = currentUseDayId
-            lastCleanupGenerationStartedAtMs = useDayGenerationStartedAtMs
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -191,7 +183,6 @@ class AppUsageTracker {
                 }
             }
         }
-        startCleanupHeartbeat()
         settingsJob?.cancel()
         settingsJob = scope.launch {
             // A read failure is retried, so one bad read does not end the collector.
@@ -240,7 +231,6 @@ class AppUsageTracker {
         useDayGenerationStartedAtMs = settings.useDayGenerationStartedAtMs
         useDayCalculator = ConfigurableUseDayCalculator(ZoneId.systemDefault(), nextReset)
         trackingDecision = nextDecision
-        cleanupCurrentUseDay()
         if (packagesToResume.isNotEmpty() && screenOn && recordingEnabled) {
             packagesToResume.forEach {
                 startSession(
@@ -397,6 +387,12 @@ class AppUsageTracker {
                     lastCommittedElapsedMs = SystemClock.elapsedRealtime()
                 )
             }
+            // The handoff left this session open for the reset. The worker counts from the
+            // handoff on, so keeping it here would store unused time at shutdown.
+            if (foregroundSessionOwnership.isWorkerOwner()) {
+                endSession(restart.packageName, restart.startedAtMs, SystemClock.elapsedRealtime())
+                activeSessions.remove(restart.packageName)
+            }
         }
         activeUsageResetCommands = (activeUsageResetCommands - 1).coerceAtLeast(0)
         if (activeUsageResetCommands == 0) {
@@ -539,7 +535,6 @@ class AppUsageTracker {
             )
         }
         if (result.activeSessions.isEmpty()) stopHeartbeat()
-        cleanupCurrentUseDay(nowWall)
     }
 
     private fun startSession(
@@ -652,12 +647,13 @@ class AppUsageTracker {
         if (activeSessions.isEmpty()) stopHeartbeat()
     }
 
+    /** Leaves sessions of packages in a pending reset open, for [completeUsageReset]. */
     private fun endAllSessions() {
-        if (activeUsageResetCommands > 0 || activeSessions.isEmpty()) return
+        val ending = activeSessions.keys.filterNot { it in pendingUsageResetPackages }
+        if (ending.isEmpty()) return
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
-        activeSessions.keys.toList().forEach { endSession(it, nowWall, nowElapsed) }
-        cleanupCurrentUseDay(nowWall)
+        ending.forEach { endSession(it, nowWall, nowElapsed) }
     }
 
     /** Close active rows before a reset or policy change, then optionally begin fresh rows. */
@@ -914,7 +910,6 @@ class AppUsageTracker {
                 val nowWall = System.currentTimeMillis()
                 val nowElapsed = SystemClock.elapsedRealtime()
                 activeSessions.values.toList().forEach { commitSession(it, nowWall, nowElapsed) }
-                cleanupCurrentUseDay(nowWall)
             } catch (error: Exception) {
                 logNonFatal(error)
             }
@@ -932,46 +927,6 @@ class AppUsageTracker {
 
     private fun stopHeartbeat() {
         mainHandler.removeCallbacks(heartbeat)
-    }
-
-    private val cleanupHeartbeat = object : Runnable {
-        override fun run() {
-            try {
-                cleanupCurrentUseDay()
-            } catch (error: Exception) {
-                logNonFatal(error)
-            }
-            mainHandler.postDelayed(this, CLEANUP_HEARTBEAT_MS)
-        }
-    }
-
-    private fun startCleanupHeartbeat() {
-        mainHandler.removeCallbacks(cleanupHeartbeat)
-        mainHandler.postDelayed(cleanupHeartbeat, CLEANUP_HEARTBEAT_MS)
-    }
-
-    private fun stopCleanupHeartbeat() {
-        mainHandler.removeCallbacks(cleanupHeartbeat)
-    }
-
-    private fun cleanupCurrentUseDay(nowMs: Long = System.currentTimeMillis()) {
-        if (activeUsageResetCommands > 0) return
-        val currentUseDayId = useDayCalculator.idAt(nowMs)
-        val generation = useDayGenerationStartedAtMs
-        if (currentUseDayId == lastCleanupUseDayId &&
-            generation == lastCleanupGenerationStartedAtMs
-        ) return
-        try {
-            runBlocking(Dispatchers.IO) {
-                sessionRepository.cleanupBeforeUseDay(currentUseDayId, generation)
-            }
-            lastCleanupUseDayId = currentUseDayId
-            lastCleanupGenerationStartedAtMs = generation
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            logNonFatal(error)
-        }
     }
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -1100,7 +1055,6 @@ class AppUsageTracker {
         val shutdownGeneration = useDayGenerationStartedAtMs
         val shutdownStatisticsTracked = trackingDecision.recordStatistics
         stopHeartbeat()
-        stopCleanupHeartbeat()
         usageResetCommands.close()
         val resetWorkerStopped = try {
             // Cancel and join before touching the session ledger. A running reset either rolls

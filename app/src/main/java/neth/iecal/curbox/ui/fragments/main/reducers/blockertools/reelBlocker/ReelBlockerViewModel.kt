@@ -29,14 +29,14 @@ class ReelBlockerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             dataStoreManager.settingsForEditing.collectLatest { settings ->
                 _reelBlockerConfig.value = settings.reelBlockerConfig.upgradeLegacyConfig()
-                _temporaryDisableAvailable.value = !settings.settingsChangeDelayConfig2.isEnabled
+                _temporaryDisableAvailable.value = settings.temporaryDisableAllowed
             }
         }
     }
 
 
     private fun requestReelBlockerRefresh() {
-        val intent = Intent(neth.iecal.curbox.blockers.ReelBlocker.INTENT_ACTION_REFRESH_REEL_BLOCKER)
+        val intent = Intent(neth.iecal.curbox.blockers.ReelBlocker.INTENT_ACTION_REFRESH_REEL_BLOCKER).setPackage(application.packageName)
         application.sendBroadcast(intent)
     }
     private fun updateConfig(newConfig: ReelBlocker) {

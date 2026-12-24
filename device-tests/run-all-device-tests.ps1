@@ -53,6 +53,7 @@ $knownContributorScripts = @(
     "test-device-service-recovery.ps1"
 )
 $knownOtherPackageScripts = @(
+    "test-device-focus-mode.ps1",
     "test-device-guardian-dialog-ui.ps1",
     "test-device-guardian-extra-time.ps1",
     "test-device-main-app-extra-time.ps1"

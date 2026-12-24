@@ -379,7 +379,7 @@ class WarningActivity : AppCompatActivity() {
                     neth.iecal.curbox.data.db.AppDatabase.getInstance(this@WarningActivity).intentLogDao().insert(log)
                 }
 
-                val broadcastIntent = Intent(MindfulMessage.ADD_NEW_INTENT)
+                val broadcastIntent = Intent(MindfulMessage.ADD_NEW_INTENT).setPackage(packageName)
                 broadcastIntent.putExtra("package_name", pkg)
                 broadcastIntent.putExtra("intent_text", intentText)
                 broadcastIntent.putExtra("duration_ms", time)
@@ -679,7 +679,7 @@ class WarningActivity : AppCompatActivity() {
     }
 
     private fun sendRefreshRequest(id: String, action: String, time: Int) {
-        val intent = Intent(action)
+        val intent = Intent(action).setPackage(packageName)
         intent.putExtra("result_id", id)
         intent.putExtra("selected_time", time * 60_000L)
         sendBroadcast(intent)

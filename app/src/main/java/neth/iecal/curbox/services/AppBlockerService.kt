@@ -34,7 +34,7 @@ import neth.iecal.curbox.trackers.WebsiteUsageTracker
 import neth.iecal.curbox.ui.overlay.ReelsOverlayManager
 
 @Suppress("DEPRECATION")
-class AppBlockerService : BaseBlockingService() {
+open class AppBlockerService : BaseBlockingService() {
 
     private val focusModeBlocker = FocusModeBlocker()
     private val autoDnd = AutoDnd()
@@ -77,7 +77,7 @@ class AppBlockerService : BaseBlockingService() {
 
     private lateinit var crashLogger: CrashLogger
 
-    fun syncDndState() {
+    open fun syncDndState() {
         val autoDndActive = autoDnd.isDndRequested()
         val manualFocusDndActive = focusModeBlocker.isDndRequested()
         neth.iecal.curbox.utils.DndHelper.applyDndState(this, autoDndActive || manualFocusDndActive)
@@ -103,10 +103,22 @@ class AppBlockerService : BaseBlockingService() {
             if (BuildConfig.SUPPORTS_ANTI_UNINSTALL && isReady(Feature.ANTI_UNINSTALL)) {
                 antiUninstallBlocker.doAntiUninstallCheck(event)
             }
+        } catch (t: Throwable) {
+            Log.e("Anti uninstall error", t.toString())
+            crashLogger.logNonFatalError(Exception(t))
+        }
+
+        try {
             if (isReady(Feature.GRAYSCALE)) grayScaleFilter.doGrayscaleCheck(event)
+        } catch (t: Throwable) {
+            Log.e("Grayscale error", t.toString())
+            crashLogger.logNonFatalError(Exception(t))
+        }
+
+        try {
             if (isReady(Feature.FOCUS_MODE)) focusModeBlocker.doFocusModeCheck(event)
         } catch (t: Throwable) {
-            Log.e("error", t.message ?: "Unknown error")
+            Log.e("Focus mode error", t.toString())
             crashLogger.logNonFatalError(Exception(t))
         }
 

@@ -180,10 +180,11 @@ class WebsiteUsageTracker {
         }
     }
 
-    private data class SiteInfo(val domain: String, val urlIdentifier: String)
+    internal data class SiteInfo(val domain: String, val urlIdentifier: String)
     private data class HourSlice(val date: String, val hour: Int, val durationMs: Long)
 
-    private fun observeWebsite(packageName: String, siteInfo: SiteInfo) {
+    /** A browser of [packageName] shows [siteInfo]. Main thread only. */
+    internal fun observeWebsite(packageName: String, siteInfo: SiteInfo) {
         if (siteInfo.urlIdentifier == currentUrlIdentifier && packageName == currentPackage) return
 
         AppLog.d("saving session", siteInfo.urlIdentifier)
@@ -351,8 +352,10 @@ class WebsiteUsageTracker {
     }
 
     fun onDestroy() {
+        mainHandler.removeCallbacks(heartbeat)
         recheckJob?.cancel()
-        saveSession()
-        onWebsiteObserved(null)
+        // Stores the last stretch and clears the site, so a later recheck has nothing to add.
+        // The scope stays alive because that store runs on it.
+        leaveCurrentWebsite()
     }
 }

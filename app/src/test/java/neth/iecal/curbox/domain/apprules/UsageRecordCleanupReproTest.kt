@@ -1,0 +1,164 @@
+package neth.iecal.curbox.domain.apprules
+
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.runBlocking
+import neth.iecal.curbox.data.models.AppRule
+import neth.iecal.curbox.data.models.AppRuleAppGroup
+import neth.iecal.curbox.data.models.AppRuleGuardianGrant
+import neth.iecal.curbox.data.models.AppRuleOverrideState
+import neth.iecal.curbox.data.models.AppRuleRolloverState
+import neth.iecal.curbox.data.models.AppRuleSnapshot
+import neth.iecal.curbox.data.models.ForegroundSession
+import neth.iecal.curbox.data.models.RuleRolloverPool
+import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.utils.GuardianExtraTimeGrantWrite
+import neth.iecal.curbox.utils.GuardianRuleSkipWrite
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/** 정산이나 규칙 판정에 아직 필요한 기록이 먼저 사라지는 경우의 재현. */
+class UsageRecordCleanupReproTest {
+
+    private val zone = ZoneId.systemDefault()
+
+    private fun at(day: Int, hour: Int, minute: Int = 0): Long =
+        LocalDateTime.of(2026, 8, day, hour, minute).atZone(zone).toInstant().toEpochMilli()
+
+    private val targetGroup = AppRuleAppGroup("target-group", "Target", listOf(BLOCKED))
+    private val rolloverRule = AppRule(
+        id = "rollover-rule",
+        appGroupId = targetGroup.id,
+        allowedMinutes = 0L,
+        rolloverEnabled = true,
+        guardianExtraTimeAllowed = true
+    )
+
+    private val yesterday = "2026-08-17"
+    private val today = "2026-08-18"
+    private val newDayMs = at(18, 4, 10)
+
+    /** 이월 10분, 어제 지급 30분 중 12분 사용, 정산 안 됨. */
+    private fun unsettledSettings() = Settings(
+        appRuleSnapshot = AppRuleSnapshot(listOf(targetGroup), listOf(rolloverRule)),
+        appRuleRolloverState = AppRuleRolloverState(
+            pools = mapOf(rolloverRule.id to RuleRolloverPool(rolloverRule.id, 10L, yesterday))
+        ),
+        appRuleOverrideState = AppRuleOverrideState(
+            useDayId = yesterday,
+            grants = listOf(
+                AppRuleGuardianGrant(rolloverRule.id, yesterday, at(17, 9), 30 * MINUTE_MS)
+            )
+        ),
+        useDayResetHour = 4,
+        useDayResetMinute = 0
+    )
+
+    private fun settledPoolMinutes(settings: Settings): Long = runBlocking {
+        val repository = RoomLikeSessionRepository()
+        val id = repository.startSession(yesterday, BLOCKED, at(17, 10))
+        repository.finishSession(id, at(17, 10, 12))
+        val result = AppRuleRolloverCoordinator(
+            sessionRepository = repository,
+            zone = { zone },
+            readSettings = { settings },
+            writeRolloverState = { _, _ -> true }
+        ).reconcileSettlement(newDayMs)
+        check(result.committed) { "setup: settlement did not commit" }
+        result.settledPools.getValue(rolloverRule.id).accumulatedMinutes
+    }
+
+    @Test
+    fun settlementWithoutANewDayApprovalCarriesTheUnusedGrant() {
+        assertEquals(28L, settledPoolMinutes(unsettledSettings()))
+    }
+
+    @Test
+    fun firstGrantOfTheNewDayBeforeSettlementKeepsYesterdaysUnusedTime() {
+        val before = unsettledSettings()
+        val basis = checkNotNull(
+            GuardianExtraTimeGrantBasis.capture(before, rolloverRule.id, newDayMs, zone)
+        ) { "setup: the rule must accept a grant" }
+
+        val granted = GuardianExtraTimeGrantWrite.nextSettings(
+            current = before,
+            password = "",
+            basis = basis,
+            durationMinutes = 5L,
+            grantedAtMs = newDayMs
+        )
+        check(todayGrantMillis(granted) == 5 * MINUTE_MS) { "setup: today's grant was not stored" }
+
+        assertEquals(28L, settledPoolMinutes(granted))
+        assertEquals(5 * MINUTE_MS, todayGrantMillis(granted))
+    }
+
+    @Test
+    fun firstSkipOfTheNewDayBeforeSettlementKeepsYesterdaysUnusedTime() {
+        val before = unsettledSettings()
+        val skipped = GuardianRuleSkipWrite.nextSettings(
+            current = before,
+            password = "",
+            ruleId = rolloverRule.id,
+            useDayId = today,
+            selectedUntilMs = newDayMs + 5 * MINUTE_MS,
+            nextResetAtMs = at(19, 4),
+            expectedUseDayGenerationStartedAtMs = 0L,
+            nowMs = newDayMs
+        )
+        check(skipped.appRuleOverrideState.skips.size == 1) { "setup: today's skip was not stored" }
+
+        assertEquals(28L, settledPoolMinutes(skipped))
+        assertEquals(1, skipped.appRuleOverrideState.skips.count { it.useDayId == today })
+    }
+
+    private fun todayGrantMillis(settings: Settings): Long =
+        AppRuleGuardianOverrides.grantMillisForRule(
+            settings.appRuleOverrideState, rolloverRule.id, today, Long.MAX_VALUE
+        )
+
+    private class RoomLikeSessionRepository : CurrentUseDaySessionRepository {
+        val rows = ConcurrentHashMap<Long, ForegroundSession>()
+        private val nextId = AtomicLong(1L)
+
+        override suspend fun startSession(
+            useDayId: String,
+            packageName: String,
+            startedAtMs: Long
+        ): Long {
+            val id = nextId.getAndIncrement()
+            rows[id] = ForegroundSession(id, useDayId, packageName, startedAtMs, null)
+            return id
+        }
+
+        override suspend fun finishSession(id: Long, endedAtMs: Long) {
+            rows.computeIfPresent(id) { _, row ->
+                if (row.endedAtMs == null) row.copy(endedAtMs = endedAtMs) else row
+            }
+        }
+
+        override suspend fun updateSessionEnd(id: Long, endedAtMs: Long) {
+            rows.computeIfPresent(id) { _, row -> row.copy(endedAtMs = endedAtMs) }
+        }
+
+        override suspend fun sessionsForUseDay(useDayId: String): List<ForegroundSession> =
+            rows.values.filter { it.useDayId == useDayId }.sortedBy { it.id }
+
+        override suspend fun sessionsForUseDay(
+            useDayId: String,
+            generationStartedAtMs: Long
+        ): List<ForegroundSession> =
+            sessionsForUseDay(useDayId).sinceGeneration(generationStartedAtMs)
+
+        override suspend fun finishOpenSessions(useDayId: String, endedAtMs: Long) {
+            sessionsForUseDay(useDayId).forEach { finishSession(it.id, endedAtMs) }
+        }
+    }
+
+    private companion object {
+        const val BLOCKED = "com.example.blocked"
+        const val MINUTE_MS = 60_000L
+    }
+}

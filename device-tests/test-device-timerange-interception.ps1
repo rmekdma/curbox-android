@@ -56,6 +56,9 @@ try {
     }
 
     $startMinute = $timeInfo.NextMinute
+    $clockMs = Get-TestDeviceEpochTimeMs
+    if (-not $clockMs) { throw "Could not read the device clock." }
+    $startBoundaryMs = $clockMs - ($clockMs % 60000) + 60000
     $endMinute = ($startMinute + 10) % 1440
     Write-Host "Target schedule timeRange: startMinute=$startMinute, endMinute=$endMinute" -ForegroundColor Cyan
 
@@ -73,6 +76,7 @@ try {
     Write-Step "4. Launching Target App ($TargetPackage) in advance (before timeRange start)..."
     adb shell "am force-stop $TargetPackage" | Out-Null
     Start-Sleep -Milliseconds 500
+    $launchSinceMs = Get-TestDeviceEpochTimeMs
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
 
     $launchSw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -124,15 +128,17 @@ try {
         Start-Sleep -Milliseconds 500
     }
 
-    if ($intercepted) {
-        $uiDump = Dump-UI
-        if ($uiDump -match "GuardianApprovalActivity" -or $uiDump -match "보호자" -or $uiDump -match "시간" -or $uiDump -match "차단") {
-            Write-Success "Lock screen UI verified in UI dump."
-        } else {
-            Write-Host "Note: Lock screen activity focused; UI dump retrieved." -ForegroundColor Gray
-        }
-    } else {
+    if (-not $intercepted) {
         Write-Fail "GuardianApprovalActivity did NOT intercept within ${MaxPollSeconds}s. Last focus: $lastFocus"
+        $passedAll = $false
+    }
+
+    $startLog = Get-TestDeviceShellOutput -Command 'logcat -b system -d -v epoch -s ActivityTaskManager:I'
+    $earlyStarts = Get-EarlyGuardianStartCount -LogcatText $startLog -SinceMs $launchSinceMs -BoundaryMs $startBoundaryMs
+    if ($earlyStarts -eq 0) {
+        Write-Success "No guardian screen started before minute $startMinute."
+    } else {
+        Write-Fail "The guardian screen started $earlyStarts time(s) before minute $startMinute."
         $passedAll = $false
     }
 

@@ -131,9 +131,7 @@ object AppRuleEvaluator {
                     missingContributorGroupIds = contributorResolution.missingGroupIds,
                     overrides = overrides,
                     membershipResolver = membershipResolver,
-                    membershipLaunchablePackages = availablePackages,
-                    membershipEssentialExcludedPackages = essentialExcludedPackages,
-                    membershipForegroundPackageFallback = packageName
+                    membershipEssentialExcludedPackages = essentialExcludedPackages
                 )
             }
         return AppRulesEvaluation(
@@ -181,7 +179,6 @@ object AppRuleEvaluator {
             missingContributorGroupIds = contributorResolution.missingGroupIds,
             overrides = overrides,
             membershipResolver = membershipResolver,
-            membershipLaunchablePackages = availablePackages,
             membershipEssentialExcludedPackages = essentialExcludedPackages
         )
     }
@@ -201,9 +198,7 @@ object AppRuleEvaluator {
         missingContributorGroupIds: Set<String> = emptySet(),
         overrides: AppRuleOverrideState = AppRuleOverrideState(),
         membershipResolver: AppRuleMembershipResolver? = null,
-        membershipLaunchablePackages: Set<String> = emptySet(),
-        membershipEssentialExcludedPackages: Set<String> = emptySet(),
-        membershipForegroundPackageFallback: String? = null
+        membershipEssentialExcludedPackages: Set<String> = emptySet()
     ): AppRuleEvaluation {
         val activeWindow = AppRuleSchedule.activeWindow(rule, nowMs, zone)
         val sessionList = sessions.toList()
@@ -355,9 +350,10 @@ object AppRuleEvaluator {
                     packageName in resolver.targetPackagesAt(
                         rule,
                         atMs,
-                        launchablePackages = membershipLaunchablePackages,
-                        essentialExcludedPackages = membershipEssentialExcludedPackages,
-                        foregroundPackageFallback = membershipForegroundPackageFallback
+                        // Time already used must stay charged after the app is uninstalled or
+                        // before the listing catches up, so today's listing does not filter it.
+                        launchablePackages = setOf(packageName),
+                        essentialExcludedPackages = membershipEssentialExcludedPackages
                     )
                 }
             },

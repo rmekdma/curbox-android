@@ -32,6 +32,10 @@ import neth.iecal.curbox.data.db.AppUsageEntity
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.data.models.lockedFocusGroup
+import neth.iecal.curbox.data.models.withRemoteFocusGroups
+import neth.iecal.curbox.data.models.withRemoteFocusStarted
+import neth.iecal.curbox.data.models.withRemoteFocusStopped
 import neth.iecal.curbox.utils.DataStoreManager
 import org.json.JSONObject
 
@@ -883,23 +887,44 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
         add("packages", com.google.gson.JsonArray().apply { packages.sorted().forEach { add(it) } })
     }.toString()
 
+    /** The focus session this device reports. [key] holds only the fields that define it. */
+    private class FocusState(
+        val active: Boolean,
+        val groupId: String,
+        val name: String,
+        val endsAt: Long,
+        val domains: List<String>,
+        val packages: List<String>,
+        val mode: String,
+        val exitable: Boolean,
+        val key: String,
+    )
+
+    private fun focusStateOf(settings: Settings): FocusState {
+        val (groupId, endsAt) = settings.activeManualFocusGroupId
+        if (groupId == null || endsAt <= System.currentTimeMillis()) {
+            val key = focusKey(false, "", 0, emptyList(), emptyList(), "only", true)
+            return FocusState(false, "", "", 0, emptyList(), emptyList(), "only", true, key)
+        }
+        val g = settings.manualFocusGroups.find { it.groupId == groupId }
+        val domains = g?.keywords?.toList() ?: emptyList()
+        val packages = g?.packages?.toList() ?: emptyList()
+        val mode = if (g?.blockMode == FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED) "all-except" else "only"
+        val exitable = g?.exitable ?: true
+        val key = focusKey(true, groupId, endsAt, domains, packages, mode, exitable)
+        return FocusState(true, groupId, g?.groupName ?: "Focus", endsAt, domains, packages, mode, exitable, key)
+    }
+
     private fun pushFocusFrom(settings: Settings) {
         if (!keys.syncReducerConfigs) return
         if (!entitled) return
         val s = session ?: return
         val d = dek ?: return
-        val (groupId, endsAt) = settings.activeManualFocusGroupId
-        val active = groupId != null && endsAt > System.currentTimeMillis()
-        val g = if (active) settings.manualFocusGroups.find { it.groupId == groupId } else null
-        val domains = g?.keywords?.toList() ?: emptyList()
-        val packages = g?.packages?.toList() ?: emptyList()
-        val mode = if (g?.blockMode == FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED) "all-except" else "only"
-        val exitable = g?.exitable ?: true
-        val key = if (active) focusKey(true, groupId!!, endsAt, domains, packages, mode, exitable)
-                  else focusKey(false, "", 0, emptyList(), emptyList(), "only", true)
+        val state = focusStateOf(settings)
+        val key = state.key
         if (key == lastFocusKey) return
-        val json = if (active) {
-            buildFocusJson(true, groupId!!, g?.groupName ?: "Focus", endsAt, System.currentTimeMillis(), domains, packages, mode, exitable)
+        val json = if (state.active) {
+            buildFocusJson(true, state.groupId, state.name, state.endsAt, System.currentTimeMillis(), state.domains, state.packages, state.mode, state.exitable)
         } else {
             buildFocusJson(false, "", "", 0, 0, emptyList(), emptyList(), "only", true)
         }
@@ -924,36 +949,31 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
         val name = p.optString("name", "Focus").take(100)
         val exitable = p.optBoolean("exitable", true)
 
-        // Match the key the local push will compute after this apply, so the
-        // resulting settings change is not echoed straight back up.
-        lastFocusKey = if (active) {
-            focusKey(true, groupId, endsAt, domains, packages, mode, exitable)
-        } else {
-            focusKey(false, "", 0, emptyList(), emptyList(), "only", true)
-        }
-
-        if (active) {
-            dataStore.updateData { local ->
-                val existing = local.manualFocusGroups.find { it.groupId == groupId }
-                val groups = if (existing != null) {
-                    local.manualFocusGroups
-                } else {
-                    injectedGroupIds.add(groupId)
-                    local.manualFocusGroups + neth.iecal.curbox.data.models.ManualFocusGroup(
-                        groupId = groupId,
-                        groupName = name,
-                        packages = HashSet(packages),
-                        keywords = HashSet(domains),
-                        blockMode = if (mode == "all-except") FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED else FocusBlockMode.BLOCK_SELECTED,
-                        exitable = exitable,
-                    )
-                }
-                local.copy(manualFocusGroups = groups, activeManualFocusGroupId = Pair(groupId, endsAt))
+        val remote = if (!active) null else neth.iecal.curbox.data.models.ManualFocusGroup(
+            groupId = groupId,
+            groupName = name,
+            packages = HashSet(packages),
+            keywords = HashSet(domains),
+            blockMode = if (mode == "all-except") FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED else FocusBlockMode.BLOCK_SELECTED,
+            exitable = exitable,
+        )
+        dataStore.updateData { local ->
+            val now = System.currentTimeMillis()
+            val next = if (remote != null) {
+                local.withRemoteFocusStarted(remote, endsAt, now)
+            } else {
+                local.withRemoteFocusStopped(now)
             }
-        } else {
-            dataStore.updateData { it.copy(activeManualFocusGroupId = Pair(null, 0L)) }
+            if (next.manualFocusGroups.size > local.manualFocusGroups.size) injectedGroupIds.add(groupId)
+            // Taken from what is stored, so a refused state is not echoed back. Set before the
+            // write is visible, so the observer cannot push the applied state first.
+            lastFocusKey = focusStateOf(next).key
+            next
         }
-        context.sendBroadcast(android.content.Intent(neth.iecal.curbox.blockers.FocusModeBlocker.INTENT_ACTION_REFRESH_FOCUS_MODE))
+        context.sendBroadcast(
+            android.content.Intent(neth.iecal.curbox.blockers.FocusModeBlocker.INTENT_ACTION_REFRESH_FOCUS_MODE)
+                .setPackage(context.packageName)
+        )
     }
 
     private fun jsonArrToList(arr: org.json.JSONArray?): List<String> {
@@ -1047,12 +1067,11 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
             knownFocusGroupIds.add(row.recordKey)
         }
         dataStore.updateData { local ->
-            val byId = LinkedHashMap<String, neth.iecal.curbox.data.models.ManualFocusGroup>()
-            for (g in local.manualFocusGroups) byId[g.groupId] = g
-            for (id in removed) byId.remove(id)
-            for ((id, g) in upserts) byId[id] = g
-            injectedGroupIds.removeAll(upserts.keys)
-            local.copy(manualFocusGroups = byId.values.toList())
+            val now = System.currentTimeMillis()
+            // A locked group borrowed from a session keeps its stand-in values here, so it stays
+            // borrowed and is not pushed over the real group.
+            injectedGroupIds.removeAll(upserts.keys - setOfNotNull(local.lockedFocusGroup(now)?.groupId))
+            local.withRemoteFocusGroups(removed, upserts, now)
         }
         keys.knownFocusGroupIds = knownFocusGroupIds
     }

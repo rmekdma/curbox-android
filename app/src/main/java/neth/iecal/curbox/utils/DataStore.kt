@@ -46,6 +46,9 @@ import neth.iecal.curbox.data.models.SettingsChangeDelayPrefs
 import neth.iecal.curbox.data.models.upgradeLegacyAppGroupConfigs
 import neth.iecal.curbox.data.models.upgradeLegacyKeywordGroupConfigs
 import neth.iecal.curbox.data.models.upgradeLegacyConfig
+import neth.iecal.curbox.data.models.lockedFocusGroup
+import neth.iecal.curbox.data.models.withFocusSession
+import neth.iecal.curbox.data.models.withManualFocusGroups
 import neth.iecal.curbox.domain.apprules.AppGroupMembershipTimeline
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
 import neth.iecal.curbox.hardcoded.normalized
@@ -679,9 +682,8 @@ class DataStoreManager(private val context: Context) {
 
                 val nextOverrides = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.grant(
                     neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.compact(
-                        current.appRuleOverrideState,
-                        useDayId,
-                        current.useDayGenerationStartedAtMs
+                        current,
+                        useDayId
                     ),
                     ruleId = ruleId,
                     useDayId = useDayId,
@@ -735,31 +737,17 @@ class DataStoreManager(private val context: Context) {
         )
         val updated = try {
             settingsDataStore.updateData { current ->
-                val transactionNowMs = System.currentTimeMillis()
-                if (current.useDayGenerationStartedAtMs != expectedUseDayGenerationStartedAtMs ||
-                    ConfigurableUseDayCalculator(resetTime = current.useDayResetTime)
-                        .idAt(transactionNowMs) != useDayId
-                ) return@updateData current
-                if (current.guardianAuthConfig.isConfigured &&
-                    !GuardianPassword.verify(password, current.guardianAuthConfig)
-                ) return@updateData current
-                if (current.appRuleSnapshot.appRules.none { it.id == ruleId && it.isActive }) {
-                    return@updateData current
-                }
-                val next = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.skipUntil(
-                    neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.compact(
-                        current.appRuleOverrideState,
-                        useDayId,
-                        current.useDayGenerationStartedAtMs
-                    ),
-                    ruleId,
-                    useDayId,
-                    selectedUntilMs,
-                    nextResetAtMs,
-                    nowMs,
-                    current.useDayGenerationStartedAtMs
+                GuardianRuleSkipWrite.nextSettings(
+                    current = current,
+                    password = password,
+                    ruleId = ruleId,
+                    useDayId = useDayId,
+                    selectedUntilMs = selectedUntilMs,
+                    nextResetAtMs = nextResetAtMs,
+                    expectedUseDayGenerationStartedAtMs = expectedUseDayGenerationStartedAtMs,
+                    nowMs = nowMs,
+                    transactionNowMs = System.currentTimeMillis()
                 )
-                current.copy(appRuleOverrideState = next)
             }.also { guardianApprovalWriteCommitObserverForTest?.invoke(it) }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
@@ -859,37 +847,23 @@ class DataStoreManager(private val context: Context) {
         }
     }
 
-    /** Compacts the current local approval ledger without uploading or changing credentials. */
-    suspend fun compactAppRuleOverrides(nowMs: Long = System.currentTimeMillis()): Boolean {
-        val before = settingsDataStore.data.first()
-        val updated = settingsDataStore.updateData { current ->
-            val calculator = ConfigurableUseDayCalculator(resetTime = current.useDayResetTime)
-            val useDayId = calculator.idAt(nowMs)
-            val compacted = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.compact(
-                current.appRuleOverrideState,
-                useDayId,
-                current.useDayGenerationStartedAtMs
-            )
-            current.copy(appRuleOverrideState = compacted)
-        }
-        return updated.appRuleOverrideState != before.appRuleOverrideState
-    }
-
+    /** Saves the focus groups. The group of a locked focus session stays as stored. */
     suspend fun updateManualFocusGroups(newGroup: List<ManualFocusGroup>){
-        settingsDataStore.updateData { it.copy(manualFocusGroups = newGroup) }
+        settingsDataStore.updateData { it.withManualFocusGroups(newGroup, System.currentTimeMillis()) }
     }
 
     /**
      * Applies a configuration received from sync without letting another device bypass this
-     * device's settings change delay. Runtime focus state stays on its dedicated sync channel,
-     * and pending changes remain local because their deadlines are based on this device's clock.
+     * device's settings change delay. While the delay holds weaker changes back and uninstall
+     * protection is on here, the remote cannot change that protection. Runtime focus state stays
+     * on its dedicated sync channel, and pending changes remain local because their deadlines are
+     * based on this device's clock.
      */
     suspend fun updateFromSync(remote: Settings) {
         settingsDataStore.updateData { current ->
             val delayConfig = current.settingsChangeDelayConfig2
             val timeGateActive = delayConfig.isEnabled && delayConfig.delayMinutes > 0
-            val tamperGated = delayConfig.requireTamperProtectionOff &&
-                current.antiUninstallConfig2.isEnabled
+            val tamperGated = current.uninstallProtectionHoldsChanges
 
             val remoteWithLocalRuntime = remote.copy(
                 blockedAppGroups = remote.blockedAppGroups.map { group ->
@@ -913,9 +887,17 @@ class DataStoreManager(private val context: Context) {
                         )
                     }
                 ),
-                antiUninstallConfig2 = remote.antiUninstallConfig2.copy(
-                    unlockRequestedAtMs = current.antiUninstallConfig2.unlockRequestedAtMs
-                ),
+                // A swapped password or mode lets the other device turn protection off too, and
+                // protection going off releases every change the tamper gate is holding back.
+                antiUninstallConfig2 = if (
+                    (timeGateActive || tamperGated) && current.antiUninstallConfig2.isEnabled
+                ) {
+                    current.antiUninstallConfig2
+                } else {
+                    remote.antiUninstallConfig2.copy(
+                        unlockRequestedAtMs = current.antiUninstallConfig2.unlockRequestedAtMs
+                    )
+                },
                 serviceProtectionConfig = remote.serviceProtectionConfig.copy(
                     appBlockerLastAliveMs = current.serviceProtectionConfig.appBlockerLastAliveMs
                 ),
@@ -1010,11 +992,22 @@ class DataStoreManager(private val context: Context) {
         updateGated(GatedSettingsField.AUTO_DND_GROUPS) { newGroups }
     }
     
-    suspend fun setManualFocusStateToActive(focusGroupId:String, durationInMs: Long){
-        settingsDataStore.updateData { it.copy(activeManualFocusGroupId = Pair(focusGroupId, System.currentTimeMillis() + durationInMs)) }
-    }
-    suspend fun setManualFocusStateToInactive(){
-        settingsDataStore.updateData { it.copy(activeManualFocusGroupId = Pair(null, 0)) }
+    /** Starts a focus session. Returns false and changes nothing while a locked one runs. */
+    suspend fun setManualFocusStateToActive(focusGroupId:String, durationInMs: Long): Boolean =
+        updateFocusSession { now -> Pair(focusGroupId, now + durationInMs) }
+
+    /** Ends the focus session. Returns false and changes nothing while it is locked. */
+    suspend fun setManualFocusStateToInactive(): Boolean =
+        updateFocusSession { Pair(null, 0L) }
+
+    private suspend fun updateFocusSession(session: (nowMs: Long) -> Pair<String?, Long>): Boolean {
+        var accepted = false
+        settingsDataStore.updateData { current ->
+            val now = System.currentTimeMillis()
+            accepted = current.lockedFocusGroup(now) == null
+            current.withFocusSession(session(now), now)
+        }
+        return accepted
     }
 
     suspend fun updateReelBlockerConfig(config: neth.iecal.curbox.data.models.ReelBlocker) {
@@ -1122,36 +1115,12 @@ class DataStoreManager(private val context: Context) {
         }
     }
 
-    suspend fun temporarilyDisableAppGroup(groupId: String, durationMinutes: Long): Boolean {
-        val untilMs = temporaryDisableDeadline(durationMinutes)
-        var changed = false
-        var nextDeadline: Long? = null
-        settingsDataStore.updateData { current ->
-            if (current.settingsChangeDelayConfig2.isEnabled) return@updateData current
-            val groups = current.blockedAppGroups.map { group ->
-                if (group.id == groupId && group.isActive) {
-                    changed = true
-                    group.copy(isActive = false, temporarilyDisabledUntilMs = untilMs)
-                } else {
-                    group
-                }
-            }
-            val updated = current.copy(blockedAppGroups = groups)
-            nextDeadline = earliestTemporaryDisable(updated)
-            updated
-        }
-        if (changed) {
-            neth.iecal.curbox.services.TemporaryGroupDisableJob.schedule(context, nextDeadline)
-        }
-        return changed
-    }
-
     suspend fun temporarilyDisableKeywordGroup(groupId: String, durationMinutes: Long): Boolean {
         val untilMs = temporaryDisableDeadline(durationMinutes)
         var changed = false
         var nextDeadline: Long? = null
         settingsDataStore.updateData { current ->
-            if (current.settingsChangeDelayConfig2.isEnabled) return@updateData current
+            if (!current.temporaryDisableAllowed) return@updateData current
             val config = current.keywordBlockerConfig
             val groups = config.keywordGroups.map { group ->
                 if (group.id == groupId && group.isActive) {
@@ -1172,7 +1141,7 @@ class DataStoreManager(private val context: Context) {
         var changed = false
         var nextDeadline: Long? = null
         settingsDataStore.updateData { current ->
-            if (current.settingsChangeDelayConfig2.isEnabled ||
+            if (!current.temporaryDisableAllowed ||
                 !current.reelBlockerConfig.isActive
             ) return@updateData current
             changed = true
@@ -1269,7 +1238,7 @@ class DataStoreManager(private val context: Context) {
             val delayConfig = current.settingsChangeDelayConfig2
             // Tamper protection being on holds every pending change back, no matter how long
             // its own timer has already run out, until the user turns tamper protection off
-            val tamperBlocked = delayConfig.requireTamperProtectionOff && current.antiUninstallConfig2.isEnabled
+            val tamperBlocked = current.uninstallProtectionHoldsChanges
             val (due, waiting) = delayConfig.pendingChanges
                 .partition { it.appliesAtMs <= now && !tamperBlocked }
             appliedAny = due.isNotEmpty()
@@ -1338,7 +1307,7 @@ class DataStoreManager(private val context: Context) {
                 return@updateData current
             }
             val timeGateActive = delayConfig.isEnabled && delayConfig.delayMinutes > 0
-            tamperGated = delayConfig.requireTamperProtectionOff && current.antiUninstallConfig2.isEnabled
+            tamperGated = current.uninstallProtectionHoldsChanges
             val transactionNowMs = System.currentTimeMillis()
             if ((!timeGateActive && !tamperGated) ||
                 RestrictionComparator.isSameOrStricter(field, current, proposed)
@@ -1807,9 +1776,8 @@ internal object GuardianExtraTimeGrantWrite {
         if (latestBasis != basis) return current
 
         val currentDayState = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.compact(
-            current.appRuleOverrideState,
-            basis.useDayId,
-            current.useDayGenerationStartedAtMs
+            current,
+            basis.useDayId
         )
         val nextState = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.grant(
             state = currentDayState,
@@ -1873,6 +1841,43 @@ internal object GuardianExtraTimeGrantWrite {
         )
     } else {
         result
+    }
+}
+
+/** The transaction transform for a rule skip. */
+internal object GuardianRuleSkipWrite {
+    /** Returns [current] unchanged when the request no longer applies to it. */
+    fun nextSettings(
+        current: Settings,
+        password: String,
+        ruleId: String,
+        useDayId: String,
+        selectedUntilMs: Long,
+        nextResetAtMs: Long,
+        expectedUseDayGenerationStartedAtMs: Long,
+        nowMs: Long,
+        transactionNowMs: Long = nowMs
+    ): Settings {
+        if (current.useDayGenerationStartedAtMs != expectedUseDayGenerationStartedAtMs ||
+            ConfigurableUseDayCalculator(resetTime = current.useDayResetTime)
+                .idAt(transactionNowMs) != useDayId
+        ) return current
+        if (current.guardianAuthConfig.isConfigured &&
+            !GuardianPassword.verify(password, current.guardianAuthConfig)
+        ) return current
+        if (current.appRuleSnapshot.appRules.none { it.id == ruleId && it.isActive }) {
+            return current
+        }
+        val next = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.skipUntil(
+            neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.compact(current, useDayId),
+            ruleId,
+            useDayId,
+            selectedUntilMs,
+            nextResetAtMs,
+            nowMs,
+            current.useDayGenerationStartedAtMs
+        )
+        return current.copy(appRuleOverrideState = next)
     }
 }
 

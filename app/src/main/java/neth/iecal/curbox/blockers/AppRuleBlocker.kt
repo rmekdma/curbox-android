@@ -102,6 +102,8 @@ import neth.iecal.curbox.domain.apprules.GuardianApprovalEvaluationWindow
 import neth.iecal.curbox.domain.apprules.GuardianDismissalRequest
 import neth.iecal.curbox.domain.apprules.GuardianApprovalPolicyFingerprint
 import neth.iecal.curbox.domain.apprules.SettlementRequest
+import neth.iecal.curbox.domain.apprules.settlementRetryDelayMs
+import neth.iecal.curbox.domain.apprules.settlementWakeAtMs
 import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
 import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.domain.apprules.SubmissionResult
@@ -192,6 +194,26 @@ private object GuardianApprovalEvaluationTestGates {
     fun finish(completed: GuardianApprovalEvaluationTestGate) = synchronized(lock) {
         if (gate === completed) gate = null
     }
+}
+
+/**
+ * Stops [worker] when it can no longer take work, so that the caller can replace it. A worker that
+ * nobody stopped is reported once: it is the only trace that it ended on its own.
+ * False when [worker] is still usable, and then nothing happens to it.
+ */
+internal fun retireIfNotReady(
+    worker: SerializedDecisionWorker,
+    stopRequest: () -> RecoveryOnlyStop,
+    report: (Throwable) -> Unit
+): Boolean {
+    if (worker.isReadyForSubmission()) return false
+    // Read before stopping: stop() itself marks the worker as asked to stop.
+    val endedOnItsOwn = !worker.stopRequested
+    worker.stop(stopRequest())
+    if (endedOnItsOwn) {
+        report(IllegalStateException("app-rule decision worker stopped without stop(); replacing it"))
+    }
+    return true
 }
 
 /** Enforces the atomic app rule snapshot. */
@@ -347,6 +369,13 @@ class AppRuleBlocker(
             logNonFatal(error)
         }
     }
+
+    // Main thread. Kept in memory only, because a restart settles again when the blocker is ready.
+    private var settledAtMs: Long? = null
+    private var settlementRetryAtMs = 0L
+
+    /** Attempts since the last stored settlement. It widens the retry interval. */
+    private var settlementAttempts = 0
     private val pluginSettlementWake = Channel<Unit>(Channel.CONFLATED)
     private var pluginSettlementJob: Job? = null
     private var settingsJob: kotlinx.coroutines.Job? = null
@@ -455,6 +484,11 @@ class AppRuleBlocker(
 
     @Volatile private var launchablePackages: Set<String> = emptySet()
     @Volatile private var essentialPackages: Set<String> = emptySet()
+    /**
+     * Main thread. [essentialPackages] as the decision worker last got it. The field above can
+     * already hold a newer read that no publication carried.
+     */
+    private var essentialPackagesSentToWorker: Set<String> = emptySet()
     private var packageScopeReader: AppRulePackageScopeReader? = null
     private var receiverLifecycle: AppRuleReceiverLifecycle? = null
     @Volatile private var setupReady = false
@@ -481,7 +515,6 @@ class AppRuleBlocker(
     private var pendingNotificationPublication: PendingNotificationPublication? = null
     @Volatile private var currentForegroundPackage: String? = null
     @Volatile private var lastNonessentialForegroundPackage: String? = null
-    @Volatile private var currentForegroundEvidenceAtElapsedMs = 0L
     @Volatile private var suspendedForegroundPackage: String? = null
     @Volatile private var foregroundEvidenceSuspended = false
     @Volatile private var screenOnAwaitingUserPresent = false
@@ -926,17 +959,24 @@ class AppRuleBlocker(
         val initialRevision = RuntimeRevision(0L)
         latestRuntimeRevision = initialRevision
         val acceptedRuntime = AcceptedRuleRuntimeSnapshot(
-            runtime = ruleRuntimeSnapshot(),
+            runtime = ruleRuntimeForWorker(),
             runtimeRevision = initialRevision
         )
-        return checkNotNull(installDecisionWorker(connectionGeneration, acceptedRuntime))
+        return checkNotNull(
+            installDecisionWorker(
+                connectionGeneration,
+                acceptedRuntime,
+                firstWorkerOfConnection = true
+            )
+        )
     }
 
     /** Same-lifecycle recovery must inherit host freshness instead of reinitializing it. */
     private fun installDecisionWorker(
         connectionGeneration: Long,
         acceptedRuntime: AcceptedRuleRuntimeSnapshot,
-        requireReadyForSubmission: Boolean = false
+        requireReadyForSubmission: Boolean = false,
+        firstWorkerOfConnection: Boolean
     ): SerializedDecisionWorker? {
         if (requireReadyForSubmission && !isReadyForChecks(connectionGeneration)) {
             return null
@@ -1024,7 +1064,8 @@ class AppRuleBlocker(
             enforcement = enforcement,
             elapsedRealtimeMs = { observationElapsedRealtimeMs() },
             coordinator = rolloverCoordinator,
-            restStore = restCycleStoreProvider(service.filesDir)
+            restStore = restCycleStoreProvider(service.filesDir),
+            firstWorkerOfConnection = firstWorkerOfConnection
         ).also {
 
             currentWorkerInstanceToken = workerInstanceToken
@@ -1037,27 +1078,35 @@ class AppRuleBlocker(
         checkOwner("ensureDecisionWorker")
         if (!isReadyForChecks(connectionGeneration)) return null
         decisionWorker?.let { worker ->
-            if (worker.isReadyForSubmission()) return worker
-            worker.stop(
-                RecoveryOnlyStop(
-                    requestedAtElapsedMs = observationElapsedRealtimeMs(),
-                    reason = StopReason.REPLACEMENT,
-                    lifecycleGeneration = LifecycleGeneration(connectionGeneration)
-                )
+            val retired = retireIfNotReady(
+                worker = worker,
+                stopRequest = {
+                    RecoveryOnlyStop(
+                        requestedAtElapsedMs = observationElapsedRealtimeMs(),
+                        reason = StopReason.REPLACEMENT,
+                        lifecycleGeneration = LifecycleGeneration(connectionGeneration)
+                    )
+                },
+                report = ::logNonFatal
             )
+            if (!retired) return worker
             decisionWorker = null
         }
         check(::sessionRepository.isInitialized) { "app-rule session repository is not ready" }
         val acceptedRuntime = AcceptedRuleRuntimeSnapshot(
-            runtime = ruleRuntimeSnapshot(),
+            runtime = ruleRuntimeForWorker(),
             runtimeRevision = latestRuntimeRevision
         )
         return installDecisionWorker(
             connectionGeneration = connectionGeneration,
             acceptedRuntime = acceptedRuntime,
-            requireReadyForSubmission = true
+            requireReadyForSubmission = true, firstWorkerOfConnection = false
         )
     }
+
+    /** Main thread. Use it for every runtime that is handed to the decision worker. */
+    private fun ruleRuntimeForWorker(): RuleRuntimeSnapshot =
+        ruleRuntimeSnapshot().also { essentialPackagesSentToWorker = essentialPackages }
 
     private fun ruleRuntimeSnapshot(): RuleRuntimeSnapshot =
         RuleRuntimeSnapshot(
@@ -1162,7 +1211,7 @@ class AppRuleBlocker(
             ),
             runtimePublication = RuntimePublication(
                 runtimeRevision = runtimeRevision,
-                candidateRuntime = ruleRuntimeSnapshot()
+                candidateRuntime = ruleRuntimeForWorker()
             )
         )
         submitDecisionRequest(
@@ -1293,18 +1342,13 @@ class AppRuleBlocker(
         packageName: String,
         evaluation: AppRulesEvaluation
     ) {
-        if (!isCurrentWorkerRequest(workerInstanceToken, request, accepted)) return
-        val evidenceAtElapsedMs = observationElapsedRealtimeMs()
         // This check is the one before the observer: recording evidence below calls nothing, so
         // the observer runs in the same main task with nothing between.
         if (!isCurrentWorkerRequest(workerInstanceToken, request, accepted) ||
             foregroundEvidenceSuspended
         ) return
         if (request.reason != ObservationKind.SYNTHETIC_RECHECK) {
-            recordForegroundEvidence(
-                packageName = packageName,
-                evidenceAtElapsedMs = evidenceAtElapsedMs
-            )
+            recordForegroundEvidence(packageName)
         }
         val observer = evaluationResultObserver ?: return
         try {
@@ -1402,7 +1446,6 @@ class AppRuleBlocker(
             // worker still owns the authoritative classification; this is only raw evidence.
             recordForegroundEvidenceIfCurrent(
                 packageName = eventPackageName,
-                evidenceAtElapsedMs = observationElapsedRealtimeMs(),
                 expectedConnectionGeneration = capturedBoundary.connectionGeneration,
                 expectedRecheckGeneration = capturedBoundary.recheckGeneration,
                 requireSuspended = capturedBoundary.foregroundEvidenceSuspended
@@ -1842,7 +1885,6 @@ class AppRuleBlocker(
         serviceConnectionId = ""
         guardianConfirmationTimeoutJob?.cancel()
         guardianConfirmationTimeoutJob = null
-        currentForegroundEvidenceAtElapsedMs = 0L
         suspendedForegroundPackage = null
         foregroundEvidenceSuspended = true
         screenOnAwaitingUserPresent = false
@@ -1954,7 +1996,6 @@ class AppRuleBlocker(
             if (foregroundEvidenceSuspended && resumedPackage != null) {
                 recordForegroundEvidenceIfCurrent(
                     packageName = resumedPackage,
-                    evidenceAtElapsedMs = facts.capturedAtElapsedMs,
                     expectedConnectionGeneration = connectionGeneration,
                     expectedRecheckGeneration = observationGeneration,
                     requireSuspended = true
@@ -1964,7 +2005,6 @@ class AppRuleBlocker(
                     ?.let { packageName ->
                         recordForegroundEvidenceIfCurrent(
                             packageName = packageName,
-                            evidenceAtElapsedMs = facts.capturedAtElapsedMs,
                             expectedConnectionGeneration = connectionGeneration,
                             expectedRecheckGeneration = observationGeneration,
                             requireSuspended = false
@@ -1973,7 +2013,6 @@ class AppRuleBlocker(
                     ?: moduleVisiblePackages.firstOrNull()?.let { packageName ->
                         recordForegroundEvidenceIfCurrent(
                             packageName = packageName,
-                            evidenceAtElapsedMs = facts.capturedAtElapsedMs,
                             expectedConnectionGeneration = connectionGeneration,
                             expectedRecheckGeneration = observationGeneration,
                             requireSuspended = false
@@ -2132,6 +2171,12 @@ class AppRuleBlocker(
 
     internal fun triggerSettlementCatchup(wallClockMs: Long = observationWallClockMs()) {
         checkOwner("triggerSettlementCatchup")
+        // Booked before the attempt, so one that throws or whose result is dropped is tried again.
+        // Attempts are counted rather than failures for the same reason.
+        settlementAttempts++
+        settlementRetryAtMs =
+            observationWallClockMs() + settlementRetryDelayMs(settlementAttempts)
+        containFeatureStep(report = ::logNonFatal) { scheduleNextSettlementAlarm() }
         val request = SettlementRequest(wallClockMs = wallClockMs)
         val result = decisionWorker?.submitSettlement(request)
         if (result == SubmissionResult.ACCEPTED) {
@@ -2149,7 +2194,10 @@ class AppRuleBlocker(
                 logNonFatal(e)
             } finally {
                 postToOwner("settlement catchup") {
-                    if (committed) startPluginSettlement()
+                    if (committed) {
+                        noteSettlementStored(wallClockMs)
+                        startPluginSettlement()
+                    }
                     scheduleNextSettlementAlarm()
                     postVisibleApplicationCheck(observationKind = ObservationKind.REFRESH)
                 }
@@ -2159,14 +2207,25 @@ class AppRuleBlocker(
 
     private fun onSettlementFinished(
         workerInstanceToken: AppRuleWorkerInstanceToken,
-        @Suppress("UNUSED_PARAMETER") outcome: DecisionOutcome.SettlementFinished
+        outcome: DecisionOutcome.SettlementFinished
     ) {
         if (!isReadyForChecks() || !workerInstanceMatches(workerInstanceToken)) {
             return
         }
-        if (outcome.succeeded && outcome.result?.committed == true) startPluginSettlement()
+        if (outcome.succeeded && outcome.result?.committed == true) {
+            noteSettlementStored(outcome.request.wallClockMs)
+            startPluginSettlement()
+        }
         scheduleNextSettlementAlarm()
         postVisibleApplicationCheck(observationKind = ObservationKind.REFRESH)
+    }
+
+    private fun noteSettlementStored(requestedAtMs: Long) {
+        checkOwner("noteSettlementStored")
+        // Results can arrive out of order.
+        settledAtMs = maxOf(requestedAtMs, settledAtMs ?: requestedAtMs)
+        settlementAttempts = 0
+        settlementRetryAtMs = 0L
     }
 
     private fun startPluginSettlement() {
@@ -2192,13 +2251,22 @@ class AppRuleBlocker(
         }
     }
 
+    /**
+     * Books the one settlement wake. A settlement that is still owed is booked for now or for the
+     * end of its retry hold, not for the next reset. See [settlementWakeAtMs].
+     */
     internal fun scheduleNextSettlementAlarm() {
         if (!isReadyForChecks()) return
         val runtime = captureRuleRuntime()
         val nowMs = observationWallClockMs()
-        val nextBoundaryMs = ConfigurableUseDayCalculator(resetTime = runtime.resetTime).nextResetBoundaryAfter(nowMs)
         checkOwner("scheduleNextSettlementAlarm")
-        scheduleWakeAtWallClock(SETTLEMENT_WAKE_KEY, nextBoundaryMs)
+        val wakeAtMs = settlementWakeAtMs(
+            settledAtMs = settledAtMs,
+            retryAtMs = settlementRetryAtMs,
+            nowMs = nowMs,
+            calculator = ConfigurableUseDayCalculator(resetTime = runtime.resetTime)
+        )
+        scheduleWakeAtWallClock(SETTLEMENT_WAKE_KEY, wakeAtMs)
     }
 
     private val schedulerWakeReceiver = object : BroadcastReceiver() {
@@ -3543,7 +3611,6 @@ class AppRuleBlocker(
         recheckGeneration.incrementAndGet()
         suspendedForegroundPackage = screenOffPackage
         currentForegroundPackage = null
-        currentForegroundEvidenceAtElapsedMs = 0L
         foregroundEvidenceSuspended = true
         pendingSchedulerWakeByPackage.clear()
         pendingSchedulerWakeGeneration = null
@@ -3575,7 +3642,14 @@ class AppRuleBlocker(
                             if (isReadyForChecks(connectionGeneration)) {
                                 refreshPackageScope(
                                     connectionGeneration = connectionGeneration,
-                                    writeOnOwner = true
+                                    writeOnOwner = true,
+                                    // A new Home app must be essential for the worker too. It
+                                    // only reads what a publication carries.
+                                    afterSuccessfulWrite = {
+                                        if (essentialPackages != essentialPackagesSentToWorker) {
+                                            publishRefreshTrigger(connectionGeneration)
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -3609,20 +3683,27 @@ class AppRuleBlocker(
      * Reads the package sets where it is called. With [writeOnOwner] the sets are written by a
      * main looper task posted before the caller's later publication, so the post order keeps the
      * write ahead of it. The result is then always false because nothing has changed yet.
+     * [afterSuccessfulWrite] runs in that task, and not after a failed read.
      */
     private fun refreshPackageScope(
         connectionGeneration: Long? = null,
-        writeOnOwner: Boolean = false
+        writeOnOwner: Boolean = false,
+        afterSuccessfulWrite: () -> Unit = {}
     ): Boolean {
         if (!::service.isInitialized) return false
         if (connectionGeneration != null && !isReadyForChecks(connectionGeneration)) return false
         val reader = packageScopeReader ?: return false
-        fun commit(launchable: Set<String>?, essential: Set<String>): Boolean {
+        fun commit(
+            launchable: Set<String>?,
+            essential: Set<String>,
+            afterWrite: () -> Unit = {}
+        ): Boolean {
             if (!writeOnOwner) {
                 return writePackageScope(launchable, essential, connectionGeneration)
             }
             postToOwner("package scope") {
                 writePackageScope(launchable, essential, connectionGeneration)
+                afterWrite()
             }
             return false
         }
@@ -3631,7 +3712,7 @@ class AppRuleBlocker(
             // cannot expose a half-updated all-apps scope.
             val nextLaunchable = reader.readLaunchablePackages()
             val nextEssential = reader.readEssentialPackages()
-            commit(nextLaunchable, nextEssential)
+            commit(nextLaunchable, nextEssential, afterSuccessfulWrite)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
@@ -4184,20 +4265,9 @@ class AppRuleBlocker(
     }
 
     private fun recordForegroundEvidence(packageName: String) {
-        recordForegroundEvidence(
-            packageName = packageName,
-            evidenceAtElapsedMs = observationElapsedRealtimeMs()
-        )
-    }
-
-    private fun recordForegroundEvidence(
-        packageName: String,
-        evidenceAtElapsedMs: Long
-    ) {
         if (!isNonessentialPackage(packageName)) return
         currentForegroundPackage = packageName
         lastNonessentialForegroundPackage = packageName
-        currentForegroundEvidenceAtElapsedMs = evidenceAtElapsedMs
         suspendedForegroundPackage = null
         foregroundEvidenceSuspended = false
     }
@@ -4205,7 +4275,6 @@ class AppRuleBlocker(
     /** Revalidates every lifecycle input captured before a framework/provider read. */
     private fun recordForegroundEvidenceIfCurrent(
         packageName: String,
-        evidenceAtElapsedMs: Long,
         expectedConnectionGeneration: Long,
         expectedRecheckGeneration: Long,
         requireSuspended: Boolean
@@ -4218,7 +4287,6 @@ class AppRuleBlocker(
         ) return false
         currentForegroundPackage = packageName
         lastNonessentialForegroundPackage = packageName
-        currentForegroundEvidenceAtElapsedMs = evidenceAtElapsedMs
         suspendedForegroundPackage = null
         foregroundEvidenceSuspended = false
         foregroundEvidenceRecordObserver?.invoke(packageName)

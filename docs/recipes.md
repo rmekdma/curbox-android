@@ -18,7 +18,7 @@ Recipes and checklists for frequent development workflows in Curbox.
    - `GatedSettingsField`
    - `withFieldValue` branch
    - `utils/RestrictionComparator.kt`
-   - UI label in `ui/fragments/main/reducers/advanced/SettingsChangeDelayFragment.kt`
+   - UI label in `SettingsChangeDelayUtils.fieldLabel` (`utils/SettingsChangeDelayUtils.kt`)
 8. Wire UI and broadcast refresh behavior.
 9. Apply every relevant flavor flag (`SUPPORTS_UI_HIDER`, `SUPPORTS_ANTI_UNINSTALL`, `SUPPORTS_WRITE_SECURE_SETTINGS`, etc.).
 

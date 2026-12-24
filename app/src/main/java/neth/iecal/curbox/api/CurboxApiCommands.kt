@@ -44,8 +44,8 @@ object CurboxApiCommands {
 
         return try {
             when (command) {
-                ApiCommand.START_FOCUS -> startFocus(app, dataStore, target, minutes)
-                ApiCommand.STOP_FOCUS -> stopFocus(app, dataStore)
+                ApiCommand.START_FOCUS -> if (!startFocus(app, dataStore, target, minutes)) return false
+                ApiCommand.STOP_FOCUS -> if (!stopFocus(app, dataStore)) return false
                 ApiCommand.SET_APP_BLOCKER_GROUP -> setAppBlockerGroup(app, dataStore, target, enable)
                 ApiCommand.SET_KEYWORD_BLOCKER -> setKeywordBlocker(app, dataStore, enable)
                 ApiCommand.SET_KEYWORD_GROUP -> setKeywordGroup(app, dataStore, target, enable)
@@ -69,11 +69,13 @@ object CurboxApiCommands {
         context.sendBroadcast(Intent(action).setPackage(context.packageName))
     }
 
-    private suspend fun startFocus(context: Context, dataStore: DataStoreManager, groupId: String, minutes: Int) {
+    /** Returns false when a locked focus session refused the start. */
+    private suspend fun startFocus(context: Context, dataStore: DataStoreManager, groupId: String, minutes: Int): Boolean {
         val settings = dataStore.settings.first()
-        val group = settings.manualFocusGroups.firstOrNull { it.groupId == groupId } ?: return
+        val group = settings.manualFocusGroups.firstOrNull { it.groupId == groupId } ?: return true
         val durationMs = minutes.coerceAtLeast(1) * 60_000L
         val now = System.currentTimeMillis()
+        if (!dataStore.setManualFocusStateToActive(group.groupId, durationMs)) return false
 
         val statsDao = AppDatabase.getInstance(context).focusStatsDao()
         statsDao.insert(
@@ -85,19 +87,21 @@ object CurboxApiCommands {
                 status = 0
             )
         )
-        dataStore.setManualFocusStateToActive(group.groupId, durationMs)
         broadcast(context, FocusModeBlocker.INTENT_ACTION_REFRESH_FOCUS_MODE)
+        return true
     }
 
-    private suspend fun stopFocus(context: Context, dataStore: DataStoreManager) {
+    /** Returns false when the focus session is locked. */
+    private suspend fun stopFocus(context: Context, dataStore: DataStoreManager): Boolean {
+        if (!dataStore.setManualFocusStateToInactive()) return false
         val statsDao = AppDatabase.getInstance(context).focusStatsDao()
         val now = System.currentTimeMillis()
         for (session in statsDao.getRunningSessions()) {
             val actEnd = if (session.estimatedEndTimeInMillis < now) session.estimatedEndTimeInMillis else now
             statsDao.update(session.copy(status = 1, actualEndTimeInMillis = actEnd))
         }
-        dataStore.setManualFocusStateToInactive()
         broadcast(context, FocusModeBlocker.INTENT_ACTION_REFRESH_FOCUS_MODE)
+        return true
     }
 
     private suspend fun setAppBlockerGroup(context: Context, dataStore: DataStoreManager, groupId: String, enable: Boolean) {

@@ -75,14 +75,14 @@ class KeywordBlockerViewModel(application: Application) : AndroidViewModel(appli
         viewModelScope.launch {
             dataStoreManager.settings.collectLatest { settings ->
                 _keywordBlockerConfig.value = settings.keywordBlockerConfig
-                _temporaryDisableAvailable.value = !settings.settingsChangeDelayConfig2.isEnabled
+                _temporaryDisableAvailable.value = settings.temporaryDisableAllowed
             }
         }
     }
 
 
     private fun requestKeywordBlockerRefresh() {
-        val intent = Intent(neth.iecal.curbox.blockers.KeywordBlocker.INTENT_ACTION_REFRESH_CONFIG)
+        val intent = Intent(neth.iecal.curbox.blockers.KeywordBlocker.INTENT_ACTION_REFRESH_CONFIG).setPackage(getApplication<Application>().packageName)
         getApplication<Application>().sendBroadcast(intent)
     }
     private fun updateConfig(transform: (neth.iecal.curbox.data.models.KeywordBlocker) -> neth.iecal.curbox.data.models.KeywordBlocker) {

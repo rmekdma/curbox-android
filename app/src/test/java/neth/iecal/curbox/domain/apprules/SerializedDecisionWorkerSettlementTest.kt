@@ -112,6 +112,7 @@ class SerializedDecisionWorkerSettlementTest {
 
         val worker = SerializedDecisionWorker(
             lifecycleGeneration = LifecycleGeneration(1L),
+            firstWorkerOfConnection = false,
             acceptedRuntime = acceptedRuntime(),
             repository = repository,
             outcomeSink = sink,
@@ -146,6 +147,7 @@ class SerializedDecisionWorkerSettlementTest {
         val repository = FakeRepository()
         val worker = SerializedDecisionWorker(
             lifecycleGeneration = LifecycleGeneration(1L),
+            firstWorkerOfConnection = false,
             acceptedRuntime = acceptedRuntime(),
             repository = repository,
             outcomeSink = sink,
@@ -177,6 +179,7 @@ class SerializedDecisionWorkerSettlementTest {
 
         val worker = SerializedDecisionWorker(
             lifecycleGeneration = LifecycleGeneration(1L),
+            firstWorkerOfConnection = false,
             acceptedRuntime = acceptedRuntime(),
             repository = repository,
             outcomeSink = sink,

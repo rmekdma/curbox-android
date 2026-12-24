@@ -83,7 +83,14 @@ try {
     Start-Sleep -Seconds 1
     $denialSinceMs = Get-TestDeviceEpochTimeMs
     if (-not $denialSinceMs) { throw "Could not read the device clock." }
-    Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
+    # Control for step 7: the same count must see the overlay while the denial shows it.
+    $overlayAtDenial = Start-TestAppSamplingBlockOverlay -PackageName $TargetPackage -ActivityName $TargetActivity
+    if ($overlayAtDenial -ge 1) {
+        Write-Success "Counted $overlayAtDenial block overlay window(s) during the denial."
+    } else {
+        Write-Fail "No sample saw the block overlay during the denial, so a count of 0 later proves nothing."
+        $passedAll = $false
+    }
     $flow = Wait-ForDenialFlow -TargetPackage $TargetPackage -SinceMs $denialSinceMs
     if ($flow.Success) {
         Write-Success "The denied app went Home and the guardian screen opened after $($flow.ElapsedSeconds)s."

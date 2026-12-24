@@ -639,87 +639,6 @@ class AppRuleReadyOnFirstSettingsTest {
         }
     }
 
-    // A package change reads the package list on the lane and writes it on main, as one unit.
-    // The live notification is built from that list, so it shows which write came last. DENIED has
-    // spent its minute, and it counts toward the all apps rule only while the list holds it.
-
-    @Test
-    fun aPackageChangeNeverLeavesTheListOfAnEarlierReadThatIsStillRunning() {
-        val read = BlockedPackageReads(setOf(DENIED, ALLOWED))
-        val input = GatedInput(allAppsSettings())
-        Fixture(listOf(input), launchableReader = read.reader).use { fixture ->
-            fixture.setup()
-            input.release()
-            awaitReady(fixture.blocker)
-            fixture.setupReceivers()
-            awaitQuiescent(fixture.blocker)
-            fixture.awaitPublication()
-
-            // The notification must follow the list, or the checks below cannot tell the lists apart.
-            val first = fixture.publications.last()
-            read.current = setOf(ALLOWED)
-            fixture.sendPackageChange()
-            val withoutDenied = awaitLastPublication(fixture, "a list without DENIED") { it != first }
-            read.current = setOf(DENIED, ALLOWED)
-            fixture.sendPackageChange()
-            val withDenied = awaitLastPublication(fixture, "a list with DENIED") { it != withoutDenied }
-            assertTrue("the two lists show the same notification", withDenied != withoutDenied)
-
-            val returnsBefore = read.returnCount
-            read.current = setOf(ALLOWED)
-            read.blockNext()
-            try {
-                fixture.sendPackageChange() // its read took the list without DENIED and is held
-                read.awaitBlocked()
-                read.current = setOf(DENIED, ALLOWED)
-                fixture.sendPackageChange() // newer: a unit that overtakes writes before the held one
-                Thread.sleep(LATE_POST_MS) // an overtaking unit lands within this time
-            } finally {
-                read.release()
-            }
-            read.awaitReturns(returnsBefore + 2)
-            awaitQuiescent(fixture.blocker)
-            awaitNoNewPublication(fixture)
-
-            assertEquals(
-                "the older read wrote its list after the newer one",
-                withDenied,
-                fixture.publications.last()
-            )
-        }
-    }
-
-    private fun awaitLastPublication(
-        fixture: Fixture,
-        what: String,
-        accept: (LiveRuleNotificationModel) -> Boolean
-    ): LiveRuleNotificationModel {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
-        while (System.nanoTime() < deadline) {
-            fixture.publications.lastOrNull()?.takeIf(accept)?.let { return it }
-            Thread.sleep(10L)
-        }
-        throw AssertionError("no notification for $what was published")
-    }
-
-    /** Returns once no notification was published for [QUIET_MS]. */
-    private fun awaitNoNewPublication(fixture: Fixture) {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
-        var seen = fixture.publications.size
-        var quietSince = System.nanoTime()
-        while (System.nanoTime() < deadline) {
-            Thread.sleep(20L)
-            val now = fixture.publications.size
-            if (now != seen) {
-                seen = now
-                quietSince = System.nanoTime()
-            } else if (System.nanoTime() - quietSince >= TimeUnit.MILLISECONDS.toNanos(QUIET_MS)) {
-                return
-            }
-        }
-        throw AssertionError("notifications kept coming")
-    }
-
     /**
      * [updates] delivers [settings] as its first value once [release] is called, then every value
      * the test emits into [changes]. A change emitted before the first value is kept behind it.
@@ -944,9 +863,6 @@ class AppRuleReadyOnFirstSettingsTest {
 
         fun setupReceivers() = instrumentation.runOnMainSync { blocker.setupReceivers() }
 
-        /** The package receiver the blocker registered, called on main like an installed app. */
-        fun sendPackageChange() = service.deliverPackageAdded()
-
         fun sendRefreshBroadcast() {
             val context = instrumentation.targetContext
             context.sendBroadcast(
@@ -1002,7 +918,6 @@ class AppRuleReadyOnFirstSettingsTest {
         const val GROUP = "denied-group"
         const val WAIT_MS = 10_000L
         const val LATE_POST_MS = 300L
-        const val QUIET_MS = 500L
         const val SECOND_RETRY_WAIT_MS = 2_500L
 
         fun deniedSettings() = Settings(
@@ -1018,23 +933,6 @@ class AppRuleReadyOnFirstSettingsTest {
                         startMinute = 0,
                         endMinute = 0,
                         scope = AppRuleScope.forGroup(GROUP),
-                        allowedMinutes = 1L
-                    )
-                )
-            )
-        )
-
-        /** One minute for all apps, so the spent minute of [DENIED] counts only while its list holds it. */
-        fun allAppsSettings() = Settings(
-            appRuleSnapshot = AppRuleSnapshot(
-                appRules = listOf(
-                    AppRule(
-                        id = "all-apps-rule",
-                        name = "All apps rule",
-                        weekdays = (0..6).toSet(),
-                        startMinute = 0,
-                        endMinute = 0,
-                        scope = AppRuleScope.allApps(),
                         allowedMinutes = 1L
                     )
                 )

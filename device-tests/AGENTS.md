@@ -37,11 +37,11 @@ ADB-based End-to-End (E2E) device testing patterns and nonnegotiable invariants 
 | **Accessibility service** | `am start-service` fails with `BIND_ACCESSIBILITY_SERVICE`. Enable via secure settings and check binding. | `Enable-AccessibilityService`; verify with `Test-AccessibilityServiceBound` |
 | **DataStore permissions** | Multi-process access (`main` vs `:app_blocker_service`) requires 660 permission. Harness mutation helpers enforce this automatically. | Never push raw JSON without harness: use `Restore-DeviceSettings`, `Set-DeviceUsageGeneration`, `Set-DeviceGuardianAuthConfig` |
 | **Settings access** | Never inline raw `run-as ... cat`. Use safe structured getter. | `$obj = Get-DeviceSettings -PackageName $pkg -AsObject` |
-| **Rule injection** | Apply test rule snapshot and atomically initialize clean session generation epoch. | `Inject-TestAppRules -AppRuleSnapshot $snapshot -UsageGenerationStartedAtMs $testStartTimeMs` |
+| **Rule injection** | Apply test rule snapshot and atomically initialize clean session generation epoch. | `Inject-TestAppRules -AppRuleSnapshot $snapshot -UsageGenerationStartedAtMs $testStartTimeMs` (throws when settings.json does not hold the rules) |
 | **Daily usage isolation** | Prior usage recorded today in Room leaks into tests. Reset evaluation epoch without wiping DB. | `Set-DeviceUsageGeneration -PackageName $pkg` |
 | **Guardian credentials** | PBKDF2 hash injection must set 660 permissions and broadcast refresh. | `Set-DeviceGuardianAuthConfig -GuardianAuthConfig (New-GuardianPinAuthConfig -Pin $pin)` |
 | **Override validation** | Validate recorded skips without manual JSON regex. | `Test-AppRuleSkip -Skips $skips -RuleId $id -MinSkipUntilMs $minMs` |
-| **Toast / Logcat** | Modern Android system Toasts do not render in UIAutomator XML dumps. Inspect package-scoped logcat events. | `adb logcat -c \| Out-Null; <action>; $logs = (adb logcat -d -t 200 \| Out-String); ($logs -match "Toast" -and $logs -match $pkg) \| Should Be $true` |
+| **Toast** | Modern Android system Toasts do not render in UIAutomator XML dumps, and a logcat line that only says `Toast` next to a package name elsewhere proves nothing. Read the toast record while it is shown (a few seconds). | `$toasts = Get-TestDeviceShellOutput -Command 'dumpsys notification --noredact \| grep ToastRecord'; Test-ToastFromPackage -Text $toasts -PackageName $pkg -Message $expected` |
 
 ---
 
@@ -65,9 +65,9 @@ An existing blocking activity (`GuardianApprovalActivity` or `WarningActivity`) 
 
 > App rule denials cover the app with the block overlay (`TYPE_ACCESSIBILITY_OVERLAY`, no task), send Home, and open `GuardianApprovalActivity` after a fixed 300ms delay (overlay ticket 13). The denied app is already in the background when the guardian screen is in front, and a Home sent by BACK or by the harness before the launch is not part of the flow.
 >
-> - Wait for a denial with `Wait-ForDenialFlow -TargetPackage $pkg -SinceMs $sinceMs`. Take `$sinceMs = Get-TestDeviceEpochTimeMs` right before the launch. It needs the order target START, Home START, guardian START in `logcat` (`Get-DenialFlowSummary`) and guardian focus, so a guardian screen left over from an earlier step cannot pass. Do not use a fixed `Start-Sleep` plus one `Assert-WindowFocus`.
+> - Wait for a denial with `Wait-ForDenialFlow -TargetPackage $pkg -SinceMs $sinceMs`. Take `$sinceMs = Get-TestDeviceEpochTimeMs` right before the launch. It needs the order target START, Home START, guardian START in `logcat` (`Get-DenialFlowSummary`) and guardian focus, so a guardian screen left over from an earlier step cannot pass. It also fails when `Violations` is not 0, that is, when a guardian screen opened without Home after `SinceMs`. Do not use a fixed `Start-Sleep` plus one `Assert-WindowFocus`.
 > - Never assert that the denied app is in front after a denial. After an approval (`GuardianApprovalOfferLaunchWorkflow`) the app is started again, so waiting for the target focus there is still right.
-> - Block overlay windows are counted with `Get-TestDeviceBlockOverlayCount` (any accessibility overlay counts; the debug device prints `ty=ACCESSIBILITY_OVERLAY`, the test device prints `ty=2032`).
+> - Block overlay windows are counted with `Get-TestDeviceBlockOverlayCount` (any accessibility overlay counts; the debug device prints `ty=ACCESSIBILITY_OVERLAY`, the test device prints `ty=2032`). Quote device shell arguments with single quotes only: PowerShell 5.1 drops double quotes from `adb` arguments. A check that expects 0 overlays needs a sample of 1 or more from the same run (`Start-TestAppSamplingBlockOverlay`).
 > - The two overlay scenarios are `test-device-overlay-repeat-denial.ps1` (repeated launches go Home, one guardian screen per flow, the app does not come back, no reopen after BACK) and `test-device-overlay-approval-return.ps1` (extra time approval returns to the app with no overlay, no new Home or guardian screen).
 > - The scripts that used to assume the denied app stays in front (`test-device-apprules`, `-guardian-*`, `-limit-exhaustion`, `-timerange-interception`, `-deep-sleep`, `-service-recovery`, `-rollover-guardian-extra-time`, `-main-app-extra-time`, `-contributor-flow`) now use `Wait-ForDenialFlow`. All of them except `-deep-sleep` passed on the test device on 2026-12-22 at `22354864`; `-deep-sleep` still needs a run there. A step that sends Home and relaunches right away races the 300ms timer, so those steps wait 1 second after Home.
 
@@ -97,7 +97,7 @@ Wait-DeviceMinute -TargetMinute $targetMinute
 
 ### 5. Process control & SELinux / non-root resilience
 On Android 14+ or non-root devices, executing `kill -9 <PID>` under the adb `shell` user (UID 2000) against an app process running under another UID (`u0_a...`) fails with `Operation not permitted`.
-Use `Restart-TestCurboxCold` for ordinary restarts; it preserves accessibility settings and verifies the service rebinds. The dedicated service recovery test runs last and may opt in to `am crash` only after the validated Debug service PID survives `run-as <package> kill -9`.
+Use `Restart-TestCurboxCold` for ordinary restarts; it preserves accessibility settings and verifies the service rebinds. The dedicated service recovery test, which runs last, and one step of the focus mode test may opt in to `am crash`, only after the validated Debug service PID survives `run-as <package> kill -9`.
 
 ### 6. Clean device baseline
 Run only one device loop at a time. An aborted run can leave test settings on the device, such as a guardian password, and later scripts then fail for reasons unrelated to the code. Run `reset-device-test-baseline.ps1` before you run a single script on its own. The suite runner resets the baseline itself. For known failures caused by device state, see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md).
