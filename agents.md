@@ -102,12 +102,14 @@ Use debug builds for development. Build release APKs only when the user explicit
 
 ```bash
 ./gradlew testFullDebugUnitTest
+./gradlew detekt
 ./gradlew assembleFullDebug
 ./gradlew installAndGrantAccessibilityFullDebug
 ```
 
 - Build full after changing shared source, source sets, manifests, BuildConfig gates, or optional feature wiring.
 - The JVM suite has no Robolectric. Behavior that goes through a main `Handler`, a system service, or the accessibility service needs an instrumented test on a device.
+- `detekt` fails on a new finding. Findings from before it was added are in `config/detekt/baseline.xml`; fix a new one instead of adding it there.
 - `testFullDebugUnitTest` includes `CryptoBoxTest` and UI hider `ScriptLanguageTest`.
 - Use the install task only when an emulator or device is available (installs, grants accessibility through adb, and launches Debug Curbox).
 - Lint does not abort builds; inspect relevant warnings rather than treating a successful build as proof that lint is clean.
