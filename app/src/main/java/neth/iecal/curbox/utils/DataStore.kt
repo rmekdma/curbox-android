@@ -485,12 +485,11 @@ class DataStoreManager(private val context: Context) {
             grantedAtMs = grantedAtMs,
             currentTimeMs = System.currentTimeMillis()
         )
-        return GuardianExtraTimeGrantWrite.withReceipt(
-            result = result,
-            basis = basis,
-            durationMinutes = durationMinutes,
-            grantedAtMs = grantedAtMs
-        )
+        return if (result == GuardianExtraTimeGrantWrite.Result.Stored) {
+            GuardianExtraTimeGrantWrite.Result.StoredWithReceipt(receipt)
+        } else {
+            result
+        }
     }
 
     internal suspend fun readPluginTime(id: String): PluginTimeState =
@@ -620,12 +619,11 @@ class DataStoreManager(private val context: Context) {
             grantedAtMs = grantedAtMs,
             currentTimeMs = System.currentTimeMillis()
         )
-        return GuardianExtraTimeGrantWrite.withReceipt(
-            result = result,
-            basis = basis,
-            durationMinutes = durationMinutes,
-            grantedAtMs = grantedAtMs
-        )
+        return if (result == GuardianExtraTimeGrantWrite.Result.Stored) {
+            GuardianExtraTimeGrantWrite.Result.StoredWithReceipt(receipt)
+        } else {
+            result
+        }
     }
 
     /**
@@ -1824,24 +1822,6 @@ internal object GuardianExtraTimeGrantWrite {
         } else {
             Result.Rejected
         }
-    }
-
-    fun withReceipt(
-        result: Result,
-        basis: GuardianExtraTimeGrantBasis,
-        durationMinutes: Long,
-        grantedAtMs: Long
-    ): Result = if (result == Result.Stored) {
-        Result.StoredWithReceipt(
-            GuardianApprovalGrantReceipt(
-                ruleId = basis.ruleId,
-                useDayId = basis.useDayId,
-                grantedAtMs = grantedAtMs,
-                grantedMillis = durationMinutes * 60_000L
-            )
-        )
-    } else {
-        result
     }
 }
 

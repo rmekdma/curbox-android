@@ -36,6 +36,7 @@ import neth.iecal.curbox.blockers.AppRuleBlocker
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.data.models.GuardianApprovalGrantOrigin
+import neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.databinding.ActivityGuardianApprovalBinding
 import neth.iecal.curbox.databinding.DialogGuardianAccumulatedTimeBinding
@@ -1272,31 +1273,23 @@ class GuardianApprovalActivity : AppCompatActivity() {
             )
             withContext(Dispatchers.Main) {
                 if (!isCurrentScreenRequest(requestId)) return@withContext
+                fun confirmDirectGrant(grant: GuardianApprovalGrantReceipt) {
+                    clearGrantInProgress(requestId)
+                    beginApprovalConfirmation(
+                        operationId,
+                        GuardianApprovalWorkReceipt.Grant(
+                            grant = grant,
+                            origin = GuardianApprovalGrantOrigin.DIRECT,
+                            useDayGenerationStartedAtMs = basis.useDayGenerationStartedAtMs
+                        ),
+                        requestId
+                    )
+                }
                 when (result) {
-                    is GuardianExtraTimeGrantWrite.Result.StoredWithReceipt -> {
-                        clearGrantInProgress(requestId)
-                        beginApprovalConfirmation(
-                            operationId,
-                            GuardianApprovalWorkReceipt.Grant(
-                                grant = result.receipt,
-                                origin = GuardianApprovalGrantOrigin.DIRECT,
-                                useDayGenerationStartedAtMs = basis.useDayGenerationStartedAtMs
-                            ),
-                            requestId
-                        )
-                    }
-                    is GuardianExtraTimeGrantWrite.Result.Uncertain -> {
-                        clearGrantInProgress(requestId)
-                        beginApprovalConfirmation(
-                            operationId,
-                            GuardianApprovalWorkReceipt.Grant(
-                                grant = result.receipt,
-                                origin = GuardianApprovalGrantOrigin.DIRECT,
-                                useDayGenerationStartedAtMs = basis.useDayGenerationStartedAtMs
-                            ),
-                            requestId
-                        )
-                    }
+                    is GuardianExtraTimeGrantWrite.Result.StoredWithReceipt ->
+                        confirmDirectGrant(result.receipt)
+                    is GuardianExtraTimeGrantWrite.Result.Uncertain ->
+                        confirmDirectGrant(result.receipt)
                     GuardianExtraTimeGrantWrite.Result.Stored -> {
                         clearGrantInProgress(requestId)
                         toast(R.string.guardian_write_failed)
