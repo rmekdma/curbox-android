@@ -103,6 +103,7 @@ Use debug builds for development. Build release APKs only when the user explicit
 ```bash
 ./gradlew testFullDebugUnitTest
 ./gradlew detekt
+./gradlew :app:lintFullDebug
 ./gradlew assembleFullDebug
 ./gradlew installAndGrantAccessibilityFullDebug
 ```
@@ -112,7 +113,7 @@ Use debug builds for development. Build release APKs only when the user explicit
 - `detekt` fails on a new finding. Findings from before it was added are in `config/detekt/baseline.xml`; fix a new one instead of adding it there.
 - `testFullDebugUnitTest` includes `CryptoBoxTest` and UI hider `ScriptLanguageTest`.
 - Use the install task only when an emulator or device is available (installs, grants accessibility through adb, and launches Debug Curbox).
-- Lint does not abort builds; inspect relevant warnings rather than treating a successful build as proof that lint is clean.
+- `:app:lintFullDebug` takes about 5 minutes. Run it after changing layouts, strings, manifests, or Android API use. New errors fail it; findings from before are in `app/lint-baseline.xml`.
 - Debug builds use the `.debug` application ID suffix and the name `Debug Curbox`.
 - If a relevant check cannot run, say why in the handoff.
 

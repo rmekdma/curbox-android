@@ -1,0 +1,630 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<issues format="6" by="lint 8.13.2" type="baseline" client="gradle" dependencies="false" name="AGP (8.13.2)" variant="all" version="8.13.2">
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 28 (current min is 26): `CoreComponentFactory`"
+        errorLine1="class Ticket19DebugAppComponentFactory : CoreComponentFactory() {"
+        errorLine2="                                         ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
+            line="9"
+            column="42"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Extending CoreComponentFactory requires API level 28 (current min is 26): `CoreComponentFactory`"
+        errorLine1="class Ticket19DebugAppComponentFactory : CoreComponentFactory() {"
+        errorLine2="                                         ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
+            line="9"
+            column="42"/>
+    </issue>
+
+    <issue
+        id="ForegroundServiceType"
+        message="To call `Service.startForeground()`, the `&lt;service>` element of manifest file must have the `foregroundServiceType` attribute specified"
+        errorLine1="            startForeground(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)"
+        errorLine2="            ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/services/BaseBlockingService.kt"
+            line="112"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="ForegroundServiceType"
+        message="To call `Service.startForeground()`, the `&lt;service>` element of manifest file must have the `foregroundServiceType` attribute specified"
+        errorLine1="            startForeground(notificationId, notification)"
+        errorLine2="            ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/services/BaseBlockingService.kt"
+            line="114"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="ForegroundServiceType"
+        message="To call `Service.startForeground()`, the `&lt;service>` element of manifest file must have the `foregroundServiceType` attribute specified"
+        errorLine1="            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)"
+        errorLine2="            ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/services/NodePickerService.kt"
+            line="93"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="ForegroundServiceType"
+        message="To call `Service.startForeground()`, the `&lt;service>` element of manifest file must have the `foregroundServiceType` attribute specified"
+        errorLine1="            startForeground(NOTIFICATION_ID, notification)"
+        errorLine2="            ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/services/NodePickerService.kt"
+            line="95"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="RestrictedApi"
+        message="CoreComponentFactory can only be called from within the same library group prefix (referenced groupId=`androidx.core` with prefix androidx from groupId=`Curbox`)"
+        errorLine1="class Ticket19DebugAppComponentFactory : CoreComponentFactory() {"
+        errorLine2="                                         ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
+            line="9"
+            column="42"/>
+    </issue>
+
+    <issue
+        id="RestrictedApi"
+        message="CoreComponentFactory.instantiateService can only be called from within the same library group prefix (referenced groupId=`androidx.core` with prefix androidx from groupId=`Curbox`)"
+        errorLine1="    override fun instantiateService("
+        errorLine2="                 ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
+            line="10"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="RestrictedApi"
+        message="CoreComponentFactory.instantiateService can only be called from within the same library group prefix (referenced groupId=`androidx.core` with prefix androidx from groupId=`Curbox`)"
+        errorLine1="        val service = super.instantiateService(classLoader, className, intent)"
+        errorLine2="                            ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
+            line="15"
+            column="29"/>
+    </issue>
+
+    <issue
+        id="RestrictedApi"
+        message="CoreComponentFactory.instantiateService can only be called from within the same library group prefix (referenced groupId=`androidx.core` with prefix androidx from groupId=`Curbox`)"
+        errorLine1="        val service = super.instantiateService(classLoader, className, intent)"
+        errorLine2="                                               ~~~~~~~~~~~">
+        <location
+            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
+            line="15"
+            column="48"/>
+    </issue>
+
+    <issue
+        id="RestrictedApi"
+        message="CoreComponentFactory.instantiateService can only be called from within the same library group prefix (referenced groupId=`androidx.core` with prefix androidx from groupId=`Curbox`)"
+        errorLine1="        val service = super.instantiateService(classLoader, className, intent)"
+        errorLine2="                                                            ~~~~~~~~~">
+        <location
+            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
+            line="15"
+            column="61"/>
+    </issue>
+
+    <issue
+        id="RestrictedApi"
+        message="CoreComponentFactory.instantiateService can only be called from within the same library group prefix (referenced groupId=`androidx.core` with prefix androidx from groupId=`Curbox`)"
+        errorLine1="        val service = super.instantiateService(classLoader, className, intent)"
+        errorLine2="                                                                       ~~~~~~">
+        <location
+            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
+            line="15"
+            column="72"/>
+    </issue>
+
+    <issue
+        id="Orientation"
+        message="No orientation specified, and the default is horizontal. This is a common source of bugs when children are added dynamically."
+        errorLine1="                &lt;LinearLayout"
+        errorLine2="                 ~~~~~~~~~~~~">
+        <location
+            file="src/main/res/layout/element_picker_confirm_dialog.xml"
+            line="96"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="Orientation"
+        message="No orientation specified, and the default is horizontal. This is a common source of bugs when children are added dynamically."
+        errorLine1="                &lt;LinearLayout"
+        errorLine2="                 ~~~~~~~~~~~~">
+        <location
+            file="src/main/res/layout/element_picker_confirm_dialog.xml"
+            line="125"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="Orientation"
+        message="No orientation specified, and the default is horizontal. This is a common source of bugs when children are added dynamically."
+        errorLine1="                &lt;LinearLayout"
+        errorLine2="                 ~~~~~~~~~~~~">
+        <location
+            file="src/main/res/layout/element_picker_confirm_dialog.xml"
+            line="154"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="Orientation"
+        message="No orientation specified, and the default is horizontal. This is a common source of bugs when children are added dynamically."
+        errorLine1="                    &lt;LinearLayout"
+        errorLine2="                     ~~~~~~~~~~~~">
+        <location
+            file="src/main/res/layout/fragment_mindful_messages.xml"
+            line="205"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="Orientation"
+        message="No orientation specified, and the default is horizontal. This is a common source of bugs when children are added dynamically."
+        errorLine1="                &lt;LinearLayout"
+        errorLine2="                 ~~~~~~~~~~~~">
+        <location
+            file="src/main/res/layout/fragment_reel_counter.xml"
+            line="250"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UseAppTint"
+        message="Must use `app:tint` instead of `android:tint`"
+        errorLine1="                android:tint=&quot;?android:attr/colorAccent&quot; />"
+        errorLine2="                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/res/layout/widget_app_stats.xml"
+            line="37"
+            column="17"/>
+    </issue>
+
+    <issue
+        id="UseAppTint"
+        message="Must use `app:tint` instead of `android:tint`"
+        errorLine1="                android:tint=&quot;?android:attr/colorAccent&quot; />"
+        errorLine2="                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/res/layout/widget_reels_count.xml"
+            line="36"
+            column="17"/>
+    </issue>
+
+    <issue
+        id="MissingQuantity"
+        message="For locale &quot;ar&quot; (Arabic) the following quantity should also be defined: `zero` (e.g. &quot;0&quot;)"
+        errorLine1="    &lt;plurals name=&quot;anti_uninstall_summary_timed&quot;>"
+        errorLine2="    ^">
+        <location
+            file="src/main/res/values-ar/strings.xml"
+            line="762"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="MissingQuantity"
+        message="For locale &quot;es&quot; (Spanish) the following quantity should also be defined: `many`"
+        errorLine1="    &lt;plurals name=&quot;anti_uninstall_summary_timed&quot;>"
+        errorLine2="    ^">
+        <location
+            file="src/main/res/values-es/strings.xml"
+            line="762"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="MissingQuantity"
+        message="For locale &quot;pt&quot; (Portuguese) the following quantity should also be defined: `many`"
+        errorLine1="    &lt;plurals name=&quot;anti_uninstall_summary_timed&quot;>"
+        errorLine2="    ^">
+        <location
+            file="src/main/res/values-pt-rBR/strings.xml"
+            line="762"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="MissingQuantity"
+        message="For locale &quot;es&quot; (Spanish) the following quantity should also be defined: `many`"
+        errorLine1="    &lt;plurals name=&quot;anti_uninstall_timed_confirm&quot;>"
+        errorLine2="    ^">
+        <location
+            file="src/main/res/values-es/strings.xml"
+            line="766"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="MissingQuantity"
+        message="For locale &quot;pt&quot; (Portuguese) the following quantity should also be defined: `many`"
+        errorLine1="    &lt;plurals name=&quot;anti_uninstall_timed_confirm&quot;>"
+        errorLine2="    ^">
+        <location
+            file="src/main/res/values-pt-rBR/strings.xml"
+            line="766"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="MissingQuantity"
+        message="For locale &quot;ar&quot; (Arabic) the following quantity should also be defined: `zero` (e.g. &quot;0&quot;)"
+        errorLine1="    &lt;plurals name=&quot;anti_uninstall_timed_confirm&quot;>"
+        errorLine2="    ^">
+        <location
+            file="src/main/res/values-ar/strings.xml"
+            line="769"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    text = &quot;${device.label} · ${device.platform}&quot;"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/sync/AccountController.kt"
+            line="292"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                            text = &quot;$prefix  $domain • ${TimeTools.formatDuration(time)}&quot;"
+        errorLine2="                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/usage/AllAppsUsageFragment.kt"
+            line="707"
+            column="36"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                            text = &quot;$prefix  $row&quot;"
+        errorLine2="                                   ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/usage/AllAppsUsageFragment.kt"
+            line="774"
+            column="36"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="        binding.sessions.text = stat.sessions.toString()"
+        errorLine2="                                ~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/usage/AppUsageBreakdown.kt"
+            line="74"
+            column="33"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="            binding.restUsageLimitInput.setText(config.usageLimitMinutes.toString())"
+        errorLine2="                                                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/blockertools/appRules/CreateAppRuleFragment.kt"
+            line="165"
+            column="49"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="            binding.restWindowInput.setText(config.restWindowMinutes.toString())"
+        errorLine2="                                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/blockertools/appRules/CreateAppRuleFragment.kt"
+            line="166"
+            column="45"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="            binding.requiredRestInput.setText(config.requiredRestMinutes.toString())"
+        errorLine2="                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/blockertools/appRules/CreateAppRuleFragment.kt"
+            line="167"
+            column="47"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="        binding.allowanceInput.setText(rule.allowedMinutes.toString())"
+        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/blockertools/appRules/CreateAppRuleFragment.kt"
+            line="170"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="            binding.usageConditionMinutesInput.setText(rule.usageConditionMinutes.toString())"
+        errorLine2="                                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/blockertools/appRules/CreateAppRuleFragment.kt"
+            line="173"
+            column="56"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="                itemBinding.groupConditionMinutesInput.setText(currentMinutes.toString())"
+        errorLine2="                                                               ~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/blockertools/appRules/CreateAppRuleFragment.kt"
+            line="250"
+            column="64"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="                            b.tvMinutes.text = viewModel.selectedMins.toString()"
+        errorLine2="                                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/focus/FocusFragment.kt"
+            line="81"
+            column="48"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="                            b.tvMinutes.text = minutes.toString()"
+        errorLine2="                                               ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/focus/FocusFragment.kt"
+            line="99"
+            column="48"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="        durationInput.setText(viewModel.selectedMins.coerceAtLeast(1).toString())"
+        errorLine2="                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/focus/FocusFragment.kt"
+            line="204"
+            column="31"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="                durationInput.setText(it.toString())"
+        errorLine2="                                      ~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/focus/FocusFragment.kt"
+            line="230"
+            column="39"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="        b.tvMinutes.text = viewModel.selectedMins.toString()"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/focus/FocusFragment.kt"
+            line="350"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="        binding.tvTotalSessions.text = totalSessions.toString()"
+        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/focus/FocusStatsFragment.kt"
+            line="131"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="        binding.tvStreak.text = computeStreak(completed).toString()"
+        errorLine2="                                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/focus/FocusStatsFragment.kt"
+            line="140"
+            column="33"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                text = &quot;• $name ($count sessions)&quot;"
+        errorLine2="                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/focus/FocusStatsFragment.kt"
+            line="267"
+            column="24"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                text = &quot;• $name ($count sessions)&quot;"
+        errorLine2="                                       ~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/focus/FocusStatsFragment.kt"
+            line="267"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="            binding.totalMinutesInput.setText(offerState.totalMinutes?.toString().orEmpty())"
+        errorLine2="                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/activity/GuardianExtraTimeGrantFormDialog.kt"
+            line="59"
+            column="47"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="            binding.etEverydayLimit.setText(config.uniformLimit.toString())"
+        errorLine2="                                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/blockertools/reelBlocker/ReelBlockerCountSettingsFragment.kt"
+            line="73"
+            column="45"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="                dayBinding.etLimit.setText(limit.toString())"
+        errorLine2="                                           ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/blockertools/reelBlocker/ReelBlockerCountSettingsFragment.kt"
+            line="84"
+            column="44"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="            binding.totalReelsCount.text = count.toString()"
+        errorLine2="                                           ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/anti_stimulants/reel_counter/ReelCounterFragment.kt"
+            line="149"
+            column="44"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                    text = &quot;42&quot;"
+        errorLine2="                            ~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/anti_stimulants/reel_counter/ReelCounterFragment.kt"
+            line="181"
+            column="29"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="                    text = dailyCount.count.toString()"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/trackers/ReelsCountTracker.kt"
+            line="163"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Number formatting does not take into account locale settings. Consider using `String.format` instead."
+        errorLine1="            text = reelsScrolledThisSession.toString()"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/overlay/ReelsOverlayManager.kt"
+            line="41"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                text = &quot;$label - $durationText&quot;"
+        errorLine2="                       ~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/blockertools/shared/WarningUnlockKeyListRenderer.kt"
+            line="37"
+            column="24"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                text = &quot;Remove&quot;"
+        errorLine2="                        ~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/reducers/blockertools/shared/WarningUnlockKeyListRenderer.kt"
+            line="50"
+            column="25"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    text = &quot;$prefix  ${if (path.isEmpty()) &quot;/&quot; else path} • ${TimeTools.formatDuration(stat.totalTime)}&quot;"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/neth/iecal/curbox/ui/fragments/main/usage/WebsiteUsageFragment.kt"
+            line="138"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="RtlCompat"
+        message="Inconsistent alignment specification between `textAlignment` and `gravity` attributes: was `center`, expected `start`"
+        errorLine1="                android:textAlignment=&quot;viewStart&quot;"
+        errorLine2="                                       ~~~~~~~~~">
+        <location
+            file="src/main/res/layout/fragment_empathy.xml"
+            line="71"
+            column="40"/>
+        <location
+            file="src/main/res/layout/fragment_empathy.xml"
+            line="68"
+            column="34"
+            message="Incompatible direction here"/>
+    </issue>
+
+    <issue
+        id="RtlCompat"
+        message="Inconsistent alignment specification between `textAlignment` and `gravity` attributes: was `center`, expected `start`"
+        errorLine1="            android:textAlignment=&quot;textStart&quot;"
+        errorLine2="                                   ~~~~~~~~~">
+        <location
+            file="src/main/res/layout/fragment_screen_time_estimate.xml"
+            line="47"
+            column="36"/>
+        <location
+            file="src/main/res/layout/fragment_screen_time_estimate.xml"
+            line="45"
+            column="30"
+            message="Incompatible direction here"/>
+    </issue>
+
+</issues>
