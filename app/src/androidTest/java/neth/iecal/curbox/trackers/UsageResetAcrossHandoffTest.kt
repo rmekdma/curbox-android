@@ -21,6 +21,7 @@ import neth.iecal.curbox.data.db.ForegroundSessionEntity
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
+import neth.iecal.curbox.testing.AwakeScreenRule
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.UsageResetManager
 import org.junit.After
@@ -28,6 +29,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.LocalDate
@@ -45,6 +47,10 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 @RunWith(AndroidJUnit4::class)
 class UsageResetAcrossHandoffTest {
+    /** The tracker opens no session while the screen is off. */
+    @get:Rule
+    val awakeScreen = AwakeScreenRule()
+
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private val store = DataStoreManager.getSettingsDataStore(context, Gson())
