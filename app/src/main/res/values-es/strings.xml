@@ -511,10 +511,12 @@
     <string name="anti_uninstall_status_unlocking_title">Se apagará pronto</string>
     <string name="anti_uninstall_status_unlocking_body">La protección se apaga en %1$s.</string>
     <string name="anti_uninstall_summary_password">Necesitaré mi contraseña para desactivar esto.</string>
+    <string name="anti_uninstall_summary_password_settings_blocked">La app Ajustes también está bloqueada. Necesitaré mi contraseña para desactivar esto.</string>
     <string name="anti_uninstall_summary_cooldown">Puedo desactivar esto tras una espera de un día, y puedo detener la espera cuando quiera.</string>
     <string name="anti_uninstall_pick_mode">¿Cómo lo desactivo después?</string>
     <string name="anti_uninstall_mode_password_title">Contraseña</string>
     <string name="anti_uninstall_mode_password_desc">Desactivar de inmediato con una contraseña que solo yo conozco.</string>
+    <string name="anti_uninstall_block_settings">Bloquear también la app Ajustes. Ajustes se cerrará mientras la protección esté activa. Esto incluye las pantallas que dan permisos nuevos a Curbox. Desactiva la protección con tu contraseña para volver a abrir Ajustes.</string>
     <string name="anti_uninstall_mode_timed_title">Temporizado</string>
     <string name="anti_uninstall_mode_timed_desc">Se apaga solo tras un número de días definido.</string>
     <string name="anti_uninstall_mode_cooldown_title">Mientras pueda aguantar</string>

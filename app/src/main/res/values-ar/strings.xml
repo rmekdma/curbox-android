@@ -511,10 +511,12 @@
     <string name="anti_uninstall_status_unlocking_title">ستتوقف قريبًا</string>
     <string name="anti_uninstall_status_unlocking_body">ستتوقف الحماية خلال %1$s.</string>
     <string name="anti_uninstall_summary_password">سأحتاج إلى كلمة مروري لإيقاف هذا.</string>
+    <string name="anti_uninstall_summary_password_settings_blocked">تطبيق الإعدادات محظور أيضًا. سأحتاج إلى كلمة مروري لإيقاف هذا.</string>
     <string name="anti_uninstall_summary_cooldown">يمكنني إيقاف هذا بعد انتظار يوم واحد، ويمكنني إيقاف الانتظار في أي وقت.</string>
     <string name="anti_uninstall_pick_mode">كيف أوقفه لاحقًا؟</string>
     <string name="anti_uninstall_mode_password_title">كلمة المرور</string>
     <string name="anti_uninstall_mode_password_desc">إيقاف فوري بكلمة مرور لا يعرفها سواي.</string>
+    <string name="anti_uninstall_block_settings">احظر أيضًا تطبيق الإعدادات. سيُغلق تطبيق الإعدادات ما دامت الحماية مفعّلة، ويشمل ذلك الشاشات التي تمنح Curbox أذونات جديدة. أوقف الحماية بكلمة المرور لفتح الإعدادات من جديد.</string>
     <string name="anti_uninstall_mode_timed_title">مؤقّت</string>
     <string name="anti_uninstall_mode_timed_desc">يتوقف تلقائيًا بعد عدد أيام محدد.</string>
     <string name="anti_uninstall_mode_cooldown_title">طالما أستطيع</string>

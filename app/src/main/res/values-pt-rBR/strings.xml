@@ -511,10 +511,12 @@
     <string name="anti_uninstall_status_unlocking_title">Vai desligar em breve</string>
     <string name="anti_uninstall_status_unlocking_body">A proteção desliga em %1$s.</string>
     <string name="anti_uninstall_summary_password">Vou precisar da minha senha para desativar isso.</string>
+    <string name="anti_uninstall_summary_password_settings_blocked">O app Configurações também está bloqueado. Vou precisar da minha senha para desativar isso.</string>
     <string name="anti_uninstall_summary_cooldown">Posso desativar isso depois de uma espera de um dia, e posso interromper a espera a qualquer momento.</string>
     <string name="anti_uninstall_pick_mode">Como eu desativo isso depois?</string>
     <string name="anti_uninstall_mode_password_title">Senha</string>
     <string name="anti_uninstall_mode_password_desc">Desativar na hora com uma senha que só eu sei.</string>
+    <string name="anti_uninstall_block_settings">Bloquear também o app Configurações. As Configurações vão fechar enquanto a proteção estiver ativa. Isso inclui as telas que dão novas permissões ao Curbox. Desative a proteção com sua senha para abrir as Configurações de novo.</string>
     <string name="anti_uninstall_mode_timed_title">Temporizado</string>
     <string name="anti_uninstall_mode_timed_desc">Desliga sozinho depois de um número definido de dias.</string>
     <string name="anti_uninstall_mode_cooldown_title">Enquanto eu conseguir</string>

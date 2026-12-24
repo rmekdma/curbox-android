@@ -196,12 +196,12 @@ open class BaseBlockingService : AccessibilityService() {
         return currentTime - lastBackPressTimeStamp > delay
     }
 
-    fun pressHome() {
+    open fun pressHome() {
         performGlobalAction(GLOBAL_ACTION_HOME)
         lastBackPressTimeStamp = SystemClock.uptimeMillis()
     }
 
-    fun pressBack() {
+    open fun pressBack() {
             performGlobalAction(GLOBAL_ACTION_BACK)
             lastBackPressTimeStamp = SystemClock.uptimeMillis()
 
