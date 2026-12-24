@@ -594,12 +594,15 @@ class GuardianApprovalActivity : AppCompatActivity() {
         if (BuildConfig.DEBUG) {
             outState.putString(STATE_APPROVAL_TEST_RUN_ID, approvalTestRunId)
         }
+        outState.putString(
+            STATE_REQUESTED_CONNECTION_ID,
+            requestedServiceConnectionId ?: registeredServiceConnectionId
+        )
         if (confirmationChecking || confirmationFailed) {
             outState.putString(STATE_CONFIRMATION_OPERATION_ID, confirmationOperationId)
             outState.putString(STATE_CONFIRMATION_CHECK_ID, confirmationCheckId)
             outState.putBoolean(STATE_CONFIRMATION_CHECKING, confirmationChecking)
             outState.putBoolean(STATE_CONFIRMATION_FAILED, confirmationFailed)
-            outState.putString(STATE_REQUESTED_CONNECTION_ID, requestedServiceConnectionId)
             outState.putString(STATE_CONFIRMATION_CONNECTION_ID, confirmationServiceConnectionId)
             outState.putString(STATE_PENDING_CHECK_ACTION, pendingApprovalCheckAction)
             outState.putString(STATE_PENDING_CHECK_ID, pendingApprovalCheckId)
@@ -631,6 +634,10 @@ class GuardianApprovalActivity : AppCompatActivity() {
             approvalTestRunId = state.getString(STATE_APPROVAL_TEST_RUN_ID)
         }
 
+        // Restored as requested only, so the screen still registers again. Without it a replacement
+        // denial cannot name itself to a service that still owns the previous request.
+        requestedServiceConnectionId = state.getString(STATE_REQUESTED_CONNECTION_ID)
+
         val operationId = state.getString(STATE_CONFIRMATION_OPERATION_ID)
         val checkId = state.getString(STATE_CONFIRMATION_CHECK_ID)
         val receipt = restoreConfirmationReceipt(state)
@@ -649,7 +656,6 @@ class GuardianApprovalActivity : AppCompatActivity() {
             confirmationChecking = false
             confirmationFailed = failed
         }
-        requestedServiceConnectionId = state.getString(STATE_REQUESTED_CONNECTION_ID)
         confirmationServiceConnectionId = state.getString(STATE_CONFIRMATION_CONNECTION_ID)
         if (checking) {
             pendingApprovalCheckAction = INTENT_ACTION_APPROVAL_RECOVER
