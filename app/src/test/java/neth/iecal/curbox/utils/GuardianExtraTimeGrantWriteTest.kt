@@ -9,7 +9,6 @@ import neth.iecal.curbox.data.models.RuleRolloverPool
 import neth.iecal.curbox.data.models.AppRuleRolloverState
 import neth.iecal.curbox.data.models.AppRuleTimeRange
 import neth.iecal.curbox.data.models.GuardianAuthConfig
-import neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.AppRuleEvaluator
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
@@ -25,7 +24,7 @@ import org.junit.Test
 
 class GuardianExtraTimeGrantWriteTest {
     @Test
-    fun directGrantReceiptIdentifiesOnlyTheExactCommittedWrite() {
+    fun directGrantResultRecognizesTheCommittedWrite() {
         val current = settingsWithRuleAndGrants()
         val basis = GuardianExtraTimeGrantBasis.capture(current, "rule", nowMs)!!
         val grantedAtMs = nowMs + 1L
@@ -45,31 +44,7 @@ class GuardianExtraTimeGrantWriteTest {
             grantedAtMs
         )
 
-        assertEquals(
-            GuardianExtraTimeGrantWrite.Result.StoredWithReceipt(
-                GuardianApprovalGrantReceipt(
-                    ruleId = basis.ruleId,
-                    useDayId = basis.useDayId,
-                    grantedAtMs = grantedAtMs,
-                    grantedMillis = 15L * MINUTE
-                )
-            ),
-            GuardianExtraTimeGrantWrite.withReceipt(
-                stored,
-                basis,
-                15L,
-                grantedAtMs
-            )
-        )
-        assertEquals(
-            GuardianExtraTimeGrantWrite.Result.Rejected,
-            GuardianExtraTimeGrantWrite.withReceipt(
-                GuardianExtraTimeGrantWrite.Result.Rejected,
-                basis,
-                15L,
-                grantedAtMs
-            )
-        )
+        assertEquals(GuardianExtraTimeGrantWrite.Result.Stored, stored)
     }
 
     @Test

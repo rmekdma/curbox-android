@@ -9,8 +9,8 @@ import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.GatedSettingsField
 
 /**
- * Small helpers around the settings change delay. The gate itself lives in
- * [DataStoreManager.applyDuePendingChanges] and DataStoreManager's updateGated.
+ * Small helpers around the settings change delay. The gate itself is [SettingsChangeGate], and held
+ * changes are applied by [DataStoreManager.applyDuePendingChanges].
  */
 object SettingsChangeDelayUtils {
 

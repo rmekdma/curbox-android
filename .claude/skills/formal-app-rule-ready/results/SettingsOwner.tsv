@@ -24,3 +24,4 @@ SettingsOwner	witness-timeout-after-mismatch	MaxVer=3;Bs={1};Gs={1,2};DropGuard=
 SettingsOwner	witness-converged	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT WitnessConverged	violated	violated	PASS	27	6
 SettingsOwner	design-currentrev	MaxVer=3;Bs={1};Gs={1,2};DropGuard="none"	INVARIANT AllowedCurrentRevision	holds	holds	PASS	152154	30
 SettingsOwner	vacuity-norevgate-currentrev	MaxVer=3;Bs={1};Gs={1,2};DropGuard="noRevGate"	INVARIANT AllowedCurrentRevision	violated	violated	PASS	1730	12
+SettingsOwner	vacuity-acceptbyready-converge	MaxVer=3;Bs={1};Gs={1,2};DropGuard="acceptByReady"	INVARIANT SettingsConverge	violated	violated	PASS	56	7

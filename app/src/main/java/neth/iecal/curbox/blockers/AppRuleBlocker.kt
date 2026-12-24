@@ -7,19 +7,18 @@ import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
 import neth.iecal.curbox.domain.apprules.ForegroundPresenceEvidence
 import neth.iecal.curbox.domain.apprules.dropDeniedVerdictsForGonePackages
 import neth.iecal.curbox.domain.apprules.overlayVerdicts
-import neth.iecal.curbox.ui.overlay.BlockOverlayWindowManager
 
-import android.app.AlarmManager
 import android.app.KeyguardManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Rect
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
@@ -28,7 +27,6 @@ import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -37,7 +35,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -49,7 +46,6 @@ import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.R
 import neth.iecal.curbox.domain.apprules.UsageResetRepository
 import neth.iecal.curbox.domain.apprules.ForegroundObservationSource
-import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.AppRuleSnapshot
@@ -66,7 +62,6 @@ import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.AppRuleReceiverLifecycle
 import neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
-import neth.iecal.curbox.domain.apprules.AppRuleWallClockScheduler
 import neth.iecal.curbox.domain.apprules.AppRuleWakeScheduler
 import neth.iecal.curbox.domain.apprules.ActiveRootFact
 import neth.iecal.curbox.domain.apprules.AppUsageTrackingDecision
@@ -109,7 +104,6 @@ import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.domain.apprules.SubmissionResult
 import neth.iecal.curbox.domain.apprules.StopReason
 import neth.iecal.curbox.domain.apprules.SourceOrderIdentity
-import neth.iecal.curbox.domain.apprules.UsageResetCommandPolicy
 import neth.iecal.curbox.domain.apprules.UsageResetRequest
 import neth.iecal.curbox.domain.apprules.LiveRuleNotificationFormatter
 import neth.iecal.curbox.domain.apprules.LiveRuleNotificationModel
@@ -128,73 +122,6 @@ import java.util.UUID
 /** Adapter-local identity for one installed worker instance. */
 @JvmInline
 private value class AppRuleWorkerInstanceToken(val value: Long)
-
-private class GuardianApprovalEvaluationTestGate(
-    val id: String,
-    val acknowledgementPackage: String,
-    val expiresAtElapsedMs: Long
-) {
-    val released = CompletableDeferred<Unit>()
-    var consumed = false
-    var operationId: String? = null
-    var checkId: String? = null
-}
-
-/** Shares the DEBUG test gate across overlapping AppBlockerService feature instances. */
-private object GuardianApprovalEvaluationTestGates {
-    const val TIMEOUT_MS = 60_000L
-
-    private val lock = Any()
-    private var gate: GuardianApprovalEvaluationTestGate? = null
-
-    fun arm(id: String, acknowledgementPackage: String): Boolean = synchronized(lock) {
-        if (gate?.expiresAtElapsedMs?.let { it > SystemClock.elapsedRealtime() } == true) {
-            return@synchronized false
-        }
-        gate = GuardianApprovalEvaluationTestGate(
-            id = id,
-            acknowledgementPackage = acknowledgementPackage,
-            expiresAtElapsedMs = SystemClock.elapsedRealtime() + TIMEOUT_MS
-        )
-        true
-    }
-
-    fun release(id: String): GuardianApprovalEvaluationTestGate? = synchronized(lock) {
-        val current = gate?.takeIf {
-            it.id == id && it.expiresAtElapsedMs > SystemClock.elapsedRealtime()
-        } ?: return@synchronized null
-        if (!current.consumed) gate = null
-        current
-    }
-
-    fun takePending(
-        operationId: String,
-        checkId: String
-    ): GuardianApprovalEvaluationTestGate? = synchronized(lock) {
-        val current = gate?.takeIf {
-            !it.consumed && it.expiresAtElapsedMs > SystemClock.elapsedRealtime()
-        } ?: gate?.takeIf {
-            it.consumed && it.expiresAtElapsedMs > SystemClock.elapsedRealtime() &&
-                it.operationId == operationId && it.checkId == checkId
-        }
-        if (current == null) {
-            if (gate?.expiresAtElapsedMs?.let { it <= SystemClock.elapsedRealtime() } == true) {
-                gate = null
-            }
-            return@synchronized null
-        }
-        if (!current.consumed) {
-            current.consumed = true
-            current.operationId = operationId
-            current.checkId = checkId
-        }
-        current
-    }
-
-    fun finish(completed: GuardianApprovalEvaluationTestGate) = synchronized(lock) {
-        if (gate === completed) gate = null
-    }
-}
 
 /**
  * Stops [worker] when it can no longer take work, so that the caller can replace it. A worker that
@@ -234,7 +161,6 @@ class AppRuleBlocker(
         private const val MAX_SCHEDULER_POST_ATTEMPTS = 3
         private const val VISIBILITY_RETRY_DELAY_MS = 250L
         private const val UNKNOWN_VISIBILITY_RECOVERY_DELAY_MS = 20_000L
-        private const val OBSERVATION_RECHECK_KEY = "\u0000foreground-observation"
         const val SETTLEMENT_WAKE_KEY = "\u0000app-rule-rollover-settlement"
         private const val REST_WAKE_KEY = "\u0000app-rule-rest"
         private const val GUARDIAN_DISMISSAL_WAKE_KEY = "\u0000app-rule-guardian-dismissal"
@@ -261,7 +187,7 @@ class AppRuleBlocker(
         internal const val EXTRA_TEST_REASON = "guardian_test_reason"
         internal const val EXTRA_TEST_OPERATION_ID = "guardian_test_operation_id"
         internal const val EXTRA_TEST_CHECK_ID = "guardian_test_check_id"
-        private const val GUARDIAN_APPROVAL_TEST_LOG_TAG = "GuardianApprovalE2E"
+        internal const val GUARDIAN_APPROVAL_TEST_LOG_TAG = "GuardianApprovalE2E"
 
         /** Separate from [OWNER_VIOLATION_TAG]: owner log counts cited elsewhere must not move. */
         private const val SETUP_REJECTED_TAG = "AppRuleSetup"
@@ -387,100 +313,13 @@ class AppRuleBlocker(
     /** Counts notification launches. The publish task on main drops a launch that is no longer the newest. */
     private val liveNotificationLaunchSequence = AtomicLong(0L)
     private val guardianApprovalCoordinator = GuardianApprovalCoordinator()
+    /** Main thread only. The death link to the process of the current guardian screen. */
+    private var guardianScreenLink: GuardianScreenLink? = null
     @Volatile private var guardianConfirmationTimeoutJob: Job? = null
     @Volatile private var guardianConfirmationDeadlineElapsedRealtimeMs = 0L
 
-    private val guardianEvaluationTestGateReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            containFeatureStep(report = ::logNonFatal) {
-                if (!BuildConfig.DEBUG) return
-                if (intent?.action == INTENT_ACTION_TEST_START_GUARDIAN_APPROVAL) {
-                    val targetPackage = intent.getStringExtra(EXTRA_TEST_GUARDIAN_PACKAGE)
-                        ?.trim()
-                        ?.takeIf(String::isNotEmpty)
-                        ?: return
-                    val screenRequestId = intent.getStringExtra(EXTRA_TEST_SCREEN_REQUEST_ID)
-                        ?.trim()
-                        ?.takeIf(String::isNotEmpty)
-                        ?: return
-                    val ruleId = intent.getStringExtra(EXTRA_TEST_RULE_ID)
-                        ?.trim()
-                        ?.takeIf(String::isNotEmpty)
-                        ?: return
-                    val ruleName = intent.getStringExtra(EXTRA_TEST_RULE_NAME)
-                        ?.trim()
-                        ?.takeIf(String::isNotEmpty)
-                        ?: return
-                    val reason = intent.getStringExtra(EXTRA_TEST_REASON)
-                        ?.trim()
-                        ?.takeIf(String::isNotEmpty)
-                        ?: return
-                    runCatching {
-                        service.startActivity(
-                            createGuardianApprovalIntent(
-                                context = service,
-                                packageName = targetPackage,
-                                denials = listOf(
-                                    AppRuleGuardianDenial(
-                                        ruleId = ruleId,
-                                        ruleName = ruleName,
-                                        reason = reason
-                                    )
-                                ),
-                                screenRequestId = screenRequestId
-                            )
-                        )
-                    }.onSuccess {
-                        AppLog.i(
-                            GUARDIAN_APPROVAL_TEST_LOG_TAG,
-                            "test_live_screen_started screen=$screenRequestId package=$targetPackage"
-                        )
-                    }.onFailure(::logNonFatal)
-                    return
-                }
-                val gateId = intent?.getStringExtra(EXTRA_TEST_GATE_ID)
-                    ?.trim()
-                    ?.takeIf(String::isNotEmpty)
-                    ?: return
-                when (intent.action) {
-                    INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE -> {
-                        val acknowledgementPackage = intent.getStringExtra(EXTRA_TEST_ACK_PACKAGE)
-                            ?.trim()
-                            ?.takeIf(String::isNotEmpty)
-                            ?: return
-                        val armed = GuardianApprovalEvaluationTestGates.arm(
-                            id = gateId,
-                            acknowledgementPackage = acknowledgementPackage
-                        )
-                        AppLog.i(
-                            GUARDIAN_APPROVAL_TEST_LOG_TAG,
-                            "service_gate_armed id=$gateId accepted=$armed pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this@AppRuleBlocker)}"
-                        )
-                        sendGuardianEvaluationTestGateAcknowledgement(
-                            action = INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE,
-                            gateId = gateId,
-                            acknowledgementPackage = acknowledgementPackage,
-                            accepted = armed
-                        )
-                    }
-                    INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE -> {
-                        val gate = GuardianApprovalEvaluationTestGates.release(gateId) ?: return
-                        gate.released.complete(Unit)
-                        AppLog.i(
-                            GUARDIAN_APPROVAL_TEST_LOG_TAG,
-                            "service_gate_released id=$gateId accepted=true consumed=${gate.consumed} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this@AppRuleBlocker)}"
-                        )
-                        sendGuardianEvaluationTestGateAcknowledgement(
-                            action = INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE,
-                            gateId = gateId,
-                            acknowledgementPackage = gate.acknowledgementPackage,
-                            accepted = true
-                        )
-                    }
-                }
-            }
-        }
-    }
+    private val guardianEvaluationTestGate =
+        GuardianEvaluationTestGate(this, { service }, ::logNonFatal)
 
     @Volatile private var launchablePackages: Set<String> = emptySet()
     @Volatile private var essentialPackages: Set<String> = emptySet()
@@ -774,10 +613,13 @@ class AppRuleBlocker(
         runCatching { effects.setRulesOffNotice(shown) }.onFailure(::logNonFatal)
     }
 
-    /** True while [connectionGeneration] is the live connection and can still take settings. */
+    /**
+     * True while [connectionGeneration] is the live connection. Readiness is left to the main task
+     * that applies the value: this runs on IO while the main looper moves the connection from
+     * waiting to ready, so reads of the two readiness fields can both miss a live connection.
+     */
     private fun acceptsSettings(connectionGeneration: Long): Boolean =
-        !destroyed && lifecycleGeneration.get() == connectionGeneration &&
-            (setupReady || awaitingSettingsGeneration == connectionGeneration)
+        !destroyed && lifecycleGeneration.get() == connectionGeneration
 
     /**
      * Main thread. Returns false when this connection is not waiting for settings: it is already
@@ -916,17 +758,15 @@ class AppRuleBlocker(
                         register = {
                             ContextCompat.registerReceiver(
                                 service,
-                                guardianEvaluationTestGateReceiver,
+                                guardianEvaluationTestGate.receiver,
                                 IntentFilter().apply {
-                                    addAction(INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE)
-                                    addAction(INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE)
-                                    addAction(INTENT_ACTION_TEST_START_GUARDIAN_APPROVAL)
+                                    guardianEvaluationTestGate.actions.forEach(::addAction)
                                 },
                                 ContextCompat.RECEIVER_EXPORTED
                             )
                         },
                         unregister = {
-                            service.unregisterReceiver(guardianEvaluationTestGateReceiver)
+                            service.unregisterReceiver(guardianEvaluationTestGate.receiver)
                         }
                     )
                 )
@@ -1882,6 +1722,7 @@ class AppRuleBlocker(
         guardianApprovalCoordinator.currentOwner()?.let {
             guardianApprovalCoordinator.closeScreen(it.screenRequestId)
         }
+        unlinkGuardianScreenProcess()
         serviceConnectionId = ""
         guardianConfirmationTimeoutJob?.cancel()
         guardianConfirmationTimeoutJob = null
@@ -2425,6 +2266,7 @@ class AppRuleBlocker(
             return
         }
         if (!registered) return
+        if (!linkGuardianScreenProcess(intent, requestId, packageName)) return
         if (BuildConfig.DEBUG) {
             replacedOwnerRequestId?.let { previousRequestId ->
                 AppLog.i(
@@ -2491,7 +2333,13 @@ class AppRuleBlocker(
             )
             return
         }
+        closeGuardianScreen(requestId, packageName, closeReason)
+    }
+
+    /** Ends the current guardian screen, whether it said so or its process died. */
+    private fun closeGuardianScreen(requestId: String, packageName: String, closeReason: String) {
         guardianApprovalCoordinator.closeScreen(requestId)
+        unlinkGuardianScreenProcess()
         cancelScheduledRecheck(GUARDIAN_DISMISSAL_WAKE_KEY)
         guardianConfirmationTimeoutJob?.cancel()
         guardianConfirmationTimeoutJob = null
@@ -2512,6 +2360,65 @@ class AppRuleBlocker(
                 observationKind = ObservationKind.REFRESH
             )
         }
+    }
+
+    /**
+     * A dead process sends no CLOSED, so the service watches the process of the registered screen.
+     * Returns false when that process is already dead. The screen is closed then.
+     */
+    private fun linkGuardianScreenProcess(
+        intent: Intent,
+        requestId: String,
+        packageName: String
+    ): Boolean {
+        val process = intent.extras?.getBinder(GuardianApprovalActivity.EXTRA_SCREEN_PROCESS)
+        val current = guardianScreenLink
+        if (current?.screenRequestId == requestId && current.process == process) return true
+        unlinkGuardianScreenProcess()
+        if (process == null) return true
+        val link = GuardianScreenLink(requestId, packageName, process)
+        try {
+            process.linkToDeath(link, 0)
+        } catch (processAlreadyDead: RemoteException) {
+            // A late OPENED from a dead process is normal, so it is not reported as a failure.
+            closeGuardianScreen(requestId, packageName, GuardianApprovalActivity.REASON_INTERRUPTED)
+            return false
+        }
+        guardianScreenLink = link
+        return true
+    }
+
+    private fun unlinkGuardianScreenProcess() {
+        val link = guardianScreenLink ?: return
+        guardianScreenLink = null
+        try {
+            link.process.unlinkToDeath(link, 0)
+        } catch (error: Throwable) {
+            logNonFatal(error)
+        }
+    }
+
+    private inner class GuardianScreenLink(
+        val screenRequestId: String,
+        val packageName: String,
+        val process: IBinder
+    ) : IBinder.DeathRecipient {
+        /** Runs on a binder thread. */
+        override fun binderDied() {
+            postToOwner("guardian screen process death") { onGuardianScreenProcessDied(this) }
+        }
+    }
+
+    private fun onGuardianScreenProcessDied(link: GuardianScreenLink) {
+        if (guardianScreenLink !== link) return
+        // A death spends the link. Unlinking it afterwards would only throw.
+        guardianScreenLink = null
+        if (guardianApprovalCoordinator.currentOwner()?.screenRequestId != link.screenRequestId) return
+        closeGuardianScreen(
+            link.screenRequestId,
+            link.packageName,
+            GuardianApprovalActivity.REASON_INTERRUPTED
+        )
     }
 
     private fun logGuardianScreenCloseIgnored(
@@ -3005,7 +2912,10 @@ class AppRuleBlocker(
         // owner task, so the gate and the offer are never split by a post that destroy drops.
         scope.launch {
             try {
-                awaitGuardianEvaluationTestGate(outcome)
+                guardianEvaluationTestGate.await(
+                    outcome.request.operationId,
+                    outcome.request.checkId
+                )
                 val latestSettings = settingsInput.readCurrent()
                 postToOwner("guardian outcome") {
                     try {
@@ -3028,66 +2938,6 @@ class AppRuleBlocker(
                 logNonFatal(error)
                 postToOwner("guardian check failure") { failGuardianCheckIfCurrent(identity) }
             }
-        }
-    }
-
-    private suspend fun awaitGuardianEvaluationTestGate(
-        outcome: DecisionOutcome.GuardianApprovalEvaluationReady
-    ) {
-        if (!BuildConfig.DEBUG) return
-        val gate = GuardianApprovalEvaluationTestGates.takePending(
-            outcome.request.operationId,
-            outcome.request.checkId
-        )
-        if (gate == null) {
-            AppLog.i(
-                GUARDIAN_APPROVAL_TEST_LOG_TAG,
-                "service_outcome_gate id=none operation=${outcome.request.operationId} check=${outcome.request.checkId} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this)}"
-            )
-            return
-        }
-        AppLog.i(
-            GUARDIAN_APPROVAL_TEST_LOG_TAG,
-            "service_gate_waiting id=${gate.id} operation=${outcome.request.operationId} check=${outcome.request.checkId} pid=${android.os.Process.myPid()} instance=${System.identityHashCode(this)}"
-        )
-        sendGuardianEvaluationTestGateAcknowledgement(
-            action = INTENT_ACTION_TEST_GUARDIAN_EVALUATION_GATE_REACHED,
-            gateId = gate.id,
-            acknowledgementPackage = gate.acknowledgementPackage,
-            accepted = true,
-            operationId = outcome.request.operationId,
-            checkId = outcome.request.checkId
-        )
-        try {
-            withTimeoutOrNull(GuardianApprovalEvaluationTestGates.TIMEOUT_MS) {
-                gate.released.await()
-            }
-        } finally {
-            GuardianApprovalEvaluationTestGates.finish(gate)
-        }
-    }
-
-    private fun sendGuardianEvaluationTestGateAcknowledgement(
-        action: String,
-        gateId: String,
-        acknowledgementPackage: String,
-        accepted: Boolean,
-        operationId: String? = null,
-        checkId: String? = null
-    ) {
-        if (!BuildConfig.DEBUG) return
-        val acknowledgement = Intent(action)
-            .setPackage(acknowledgementPackage)
-            .putExtra(EXTRA_TEST_GATE_ID, gateId)
-            .putExtra("guardian_test_gate_accepted", accepted)
-        operationId?.let { acknowledgement.putExtra(EXTRA_TEST_OPERATION_ID, it) }
-        checkId?.let { acknowledgement.putExtra(EXTRA_TEST_CHECK_ID, it) }
-        try {
-            service.sendBroadcast(acknowledgement)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            logNonFatal(error)
         }
     }
 
@@ -3596,7 +3446,10 @@ class AppRuleBlocker(
         checkOwner("closeGuardianForInstrumentation")
         guardianApprovalCoordinator.currentOwner()
             ?.takeIf { it.packageName == packageName }
-            ?.let { guardianApprovalCoordinator.closeScreen(it.screenRequestId) }
+            ?.let {
+                guardianApprovalCoordinator.closeScreen(it.screenRequestId)
+                unlinkGuardianScreenProcess()
+            }
         return guardianApprovalCoordinator.currentOwner() == null
     }
 

@@ -4,7 +4,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Binder
+import android.os.Bundle
+import android.os.DeadObjectException
 import android.os.Handler
+import android.os.IBinder
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.first
@@ -28,7 +32,6 @@ import neth.iecal.curbox.domain.apprules.AppRuleReceiverLifecycle
 import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
 import neth.iecal.curbox.domain.apprules.BlockOverlayWindows
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
-import neth.iecal.curbox.domain.apprules.GuardianApprovalCoordinator
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
@@ -360,7 +363,8 @@ internal fun guardianLifecycleIntent(
     packageName: String,
     screenRequestId: String,
     connectionId: String,
-    previousScreenRequestId: String? = null
+    previousScreenRequestId: String? = null,
+    screenProcess: IBinder? = null
 ): Intent = Intent(action)
     .putExtra(GuardianApprovalActivity.EXTRA_GUARDIAN_PACKAGE, packageName)
     .putExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID, screenRequestId)
@@ -369,7 +373,30 @@ internal fun guardianLifecycleIntent(
         previousScreenRequestId?.let {
             putExtra(GuardianApprovalActivity.EXTRA_PREVIOUS_SCREEN_REQUEST_ID, it)
         }
+        screenProcess?.let {
+            putExtras(Bundle().apply { putBinder(GuardianApprovalActivity.EXTRA_SCREEN_PROCESS, it) })
+        }
     }
+
+/**
+ * Stands for the process of a guardian screen. [die] runs every death recipient that was ever
+ * linked, also an unlinked one, because a real death can already be on its way when the link goes.
+ */
+internal class FakeScreenProcess(private var alive: Boolean = true) : Binder() {
+    private val recipients = CopyOnWriteArrayList<IBinder.DeathRecipient>()
+
+    override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) {
+        if (!alive) throw DeadObjectException()
+        recipients += recipient
+    }
+
+    override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int): Boolean = true
+
+    fun die() {
+        alive = false
+        recipients.forEach { it.binderDied() }
+    }
+}
 
 /**
  * Stands in for the Android windows of the block overlay. [shown] gets one entry per cover that

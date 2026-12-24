@@ -40,16 +40,15 @@ import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.GatedSettingsField
-import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.data.models.RuleRolloverPool
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantCandidate
 import neth.iecal.curbox.domain.apprules.GuardianApprovalConfirmationState
 import neth.iecal.curbox.domain.apprules.GuardianApprovalPolicyFingerprint
-import neth.iecal.curbox.domain.apprules.LifecycleGeneration
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.services.BaseBlockingService
+import neth.iecal.curbox.testing.tapWhenTouchable
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.GuardianOwnedDialog
@@ -286,6 +285,59 @@ class GuardianApprovalActivityLifecycleTest {
         }
     }
 
+    @Test
+    fun openedCarriesTheSameLivingProcessTokenAfterARecreate() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val request = approvalIntent()
+        val requestId = requireNotNull(
+            request.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)
+        )
+        fun processToken() = pollOpenedRequest(openedBroadcasts, requestId)
+            .extras?.getBinder(GuardianApprovalActivity.EXTRA_SCREEN_PROCESS)
+        ActivityScenario.launch<GuardianApprovalActivity>(request).use { scenario ->
+            val token = processToken()
+            assertTrue("OPENED must carry a living Binder", token?.isBinderAlive == true)
+            awaitEarlierBroadcastsHandled(context)
+            openedBroadcasts.clear()
+
+            scenario.recreate()
+
+            assertSame(token, processToken())
+        }
+    }
+
+    @Test
+    fun replacementAfterARecreateStillNamesTheConnectionAndThePreviousScreen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val request = approvalIntent(reason = "Before recreate")
+        val firstId = requireNotNull(
+            request.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)
+        )
+        val replacement = approvalIntent(reason = "After recreate")
+        val replacementId = requireNotNull(
+            replacement.getStringExtra(GuardianApprovalActivity.EXTRA_SCREEN_REQUEST_ID)
+        )
+        ActivityScenario.launch<GuardianApprovalActivity>(request).use { scenario ->
+            pollOpenedRequest(openedBroadcasts, firstId)
+            awaitEarlierBroadcastsHandled(context)
+            // The recreated screen gets the new denial before the service answers it again.
+            fakeServiceAnswers.set(false)
+            scenario.recreate()
+            context.startActivity(replacement)
+
+            val opened = pollOpenedRequest(openedBroadcasts, replacementId)
+
+            assertEquals(
+                fakeServiceConnectionId.get(),
+                opened.getStringExtra(GuardianApprovalActivity.EXTRA_SERVICE_CONNECTION_ID)
+            )
+            assertEquals(
+                firstId,
+                opened.getStringExtra(GuardianApprovalActivity.EXTRA_PREVIOUS_SCREEN_REQUEST_ID)
+            )
+        }
+    }
+
     private fun pollOpenedRequest(
         openedRequests: LinkedBlockingQueue<Intent>,
         screenRequestId: String
@@ -457,10 +509,10 @@ class GuardianApprovalActivityLifecycleTest {
                 awaitDisplayed(R.id.approval_add_time)
                 onView(withId(R.id.approval_add_time)).perform(click())
                 awaitDisplayed(R.id.rule_picker, inDialog = true)
-                onView(withId(R.id.rule_picker)).inRoot(isDialog()).perform(click())
+                onView(withId(R.id.rule_picker)).inRoot(isDialog()).tapWhenTouchable()
                 onView(withText(ruleName)).inRoot(isPlatformPopup()).perform(click())
                 onView(withId(R.id.additional_minutes_input)).inRoot(isDialog()).perform(replaceText("5"))
-                onView(withText(R.string.guardian_apply)).inRoot(isDialog()).perform(click())
+                onView(withText(R.string.guardian_apply)).inRoot(isDialog()).tapWhenTouchable()
                 assertTrue("the original grant must commit before replacement", committed.await(5, TimeUnit.SECONDS))
                 val committedState = awaitOverrideState(context) { state -> state.grants.any { it.ruleId == ruleA } }
                 assertEquals(1, committedState.grants.count { it.ruleId == ruleA })
@@ -534,7 +586,7 @@ class GuardianApprovalActivityLifecycleTest {
                 awaitDisplayed(R.id.rule_picker, inDialog = true)
                 onView(withText(R.string.cancel))
                     .inRoot(isDialog())
-                    .perform(click())
+                    .tapWhenTouchable()
                 awaitDialogViewDismissed(R.id.rule_picker)
 
                 awaitDisplayed(R.id.approval_add_time)
@@ -662,7 +714,7 @@ class GuardianApprovalActivityLifecycleTest {
             ).use { scenario ->
                 awaitDisplayed(R.id.approval_skip_rule)
                 onView(withId(R.id.approval_skip_rule)).perform(click())
-                onView(withText(R.string.guardian_skip_15_minutes)).inRoot(isDialog()).perform(click())
+                onView(withText(R.string.guardian_skip_15_minutes)).inRoot(isDialog()).tapWhenTouchable()
                 assertTrue("the original skip must commit before replacement", committed.await(5, TimeUnit.SECONDS))
                 val committedState = awaitOverrideState(context) { state -> state.skips.any { it.ruleId == ruleA } }
                 assertEquals(1, committedState.skips.count { it.ruleId == ruleA })
@@ -1447,7 +1499,7 @@ class GuardianApprovalActivityLifecycleTest {
                 }
                 onView(withText(R.string.guardian_apply))
                     .inRoot(isDialog())
-                    .perform(click())
+                    .tapWhenTouchable()
 
                 val storedSettings = runBlocking {
                     withTimeout(5_000L) {
@@ -2665,8 +2717,8 @@ class GuardianApprovalActivityLifecycleTest {
         }.fold({ it.toString() }, { "unreadable(${it.javaClass.simpleName})" })
         val skip = activity.findViewById<android.view.View>(R.id.approval_skip_rule)
         return "isFinishing=${activity.isFinishing}, isDestroyed=${activity.isDestroyed}, " +
-            "isDestroying=${field("isDestroying")}, confirmationChecking=${field("confirmationChecking")}, " +
-            "confirmationFailed=${field("confirmationFailed")}, grantInProgress=${field("grantInProgress")}, " +
+            "isDestroying=${field("isDestroying")}, confirmation=${field("confirmation")}, " +
+            "grantInProgress=${field("grantInProgress")}, " +
             "selectedRuleId=${field("selectedRuleId")}, skipVisibility=${skip?.visibility}, " +
             "skipHasOnClickListeners=${skip?.hasOnClickListeners()}"
     }

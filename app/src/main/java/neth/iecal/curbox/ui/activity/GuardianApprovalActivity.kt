@@ -10,9 +10,9 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import android.os.Binder
 import android.os.Bundle
 import android.os.SystemClock
-import android.util.Log
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -35,6 +35,7 @@ import neth.iecal.curbox.blockers.AppRuleBlocker
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.data.models.GuardianApprovalGrantOrigin
+import neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.databinding.ActivityGuardianApprovalBinding
 import neth.iecal.curbox.databinding.DialogGuardianAccumulatedTimeBinding
@@ -47,6 +48,8 @@ import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantCandidate
 import neth.iecal.curbox.domain.apprules.GuardianApprovalPolicyFingerprint
 import neth.iecal.curbox.domain.apprules.GuardianApprovalEvaluationWindow
+import neth.iecal.curbox.domain.apprules.GuardianScreenConfirmation
+import neth.iecal.curbox.domain.apprules.GuardianScreenConfirmation.Phase
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.GuardianOwnedDialog
@@ -100,18 +103,13 @@ class GuardianApprovalActivity : AppCompatActivity() {
     private var guardianServiceRegisteredReceiverRegistered = false
     private var closeReason: String = REASON_INTERRUPTED
     private var screenRequestId: String = ""
-    private var confirmationOperationId: String? = null
-    private var confirmationCheckId: String? = null
-    private var confirmationReceipt: GuardianApprovalWorkReceipt? = null
-    private var confirmationChecking = false
-    private var confirmationFailed = false
+    private var confirmation: GuardianScreenConfirmation? = null
     private var confirmationAnswerWait: Job? = null
     private var grantInProgressRequestId: String? = null
     private var requestedServiceConnectionId: String? = null
     private var registeredServiceConnectionId: String? = null
     private var pendingApprovalCheckAction: String? = null
     private var pendingApprovalCheckId: String? = null
-    private var confirmationServiceConnectionId: String? = null
     private var approvalTestReceiverRegistered = false
     @Volatile private var policyReadFailureForTest = false
 
@@ -376,24 +374,19 @@ class GuardianApprovalActivity : AppCompatActivity() {
                 requestedServiceConnectionId = connectionId
                 pendingApprovalCheckAction = null
                 pendingApprovalCheckId = null
-                if (confirmationChecking && confirmationOperationId != null &&
-                    confirmationReceipt != null
-                ) {
-                    val checkId = startConfirmationCheck()
+                val current = confirmation
+                if (current?.phase == Phase.CHECKING) {
+                    val checking = current.checkingAgain(newCheckId())
+                    startConfirmationCheck(checking)
                     pendingApprovalCheckAction = INTENT_ACTION_APPROVAL_RECOVER
-                    pendingApprovalCheckId = checkId
+                    pendingApprovalCheckId = checking.checkId
                     renderConfirmationState()
-                    testLogConfirmationRequest(
-                        INTENT_ACTION_APPROVAL_RECOVER,
-                        requireNotNull(confirmationOperationId),
-                        confirmationCheckId!!,
-                        requireNotNull(confirmationReceipt)
-                    )
+                    testLogConfirmationRequest(INTENT_ACTION_APPROVAL_RECOVER, checking)
                 }
             }
             testLog(
                 "service_connection_requested id=$connectionId screen=$screenRequestId " +
-                    "checking=$confirmationChecking"
+                    "checking=${confirmation?.phase == Phase.CHECKING}"
             )
             sendGuardianScreenOpened(connectionId)
         }
@@ -420,7 +413,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
                     EXTRA_CONFIRMATION_VALID_UNTIL_WALL_CLOCK_MS, 0L
                 )
                 if (connectionId == registeredServiceConnectionId &&
-                    !confirmationChecking && grantInProgressRequestId == null &&
+                    confirmation?.phase != Phase.CHECKING && grantInProgressRequestId == null &&
                     System.currentTimeMillis() < validUntilMs
                 ) {
                     closeReason = REASON_AUTO_DISMISSED
@@ -437,13 +430,12 @@ class GuardianApprovalActivity : AppCompatActivity() {
             )
             val action = pendingApprovalCheckAction ?: return
             val checkId = pendingApprovalCheckId ?: return
-            val operationId = confirmationOperationId ?: return
-            val receipt = confirmationReceipt ?: return
-            if (!confirmationChecking || confirmationCheckId != checkId) return
+            val current = confirmation ?: return
+            if (!current.isChecking(checkId)) return
 
             pendingApprovalCheckAction = null
             pendingApprovalCheckId = null
-            sendApprovalConfirmationRequest(action, operationId, checkId, receipt, connectionId)
+            sendApprovalConfirmationRequest(action, current, connectionId)
         }
     }
 
@@ -552,13 +544,13 @@ class GuardianApprovalActivity : AppCompatActivity() {
                 "denial_ids=${denials.joinToString("|") { it.ruleId }} " +
                 "selected_rule=${selectedRuleId.orEmpty()}"
         )
-        if (confirmationChecking || confirmationFailed) {
+        confirmation?.takeIf { it.isUnanswered }?.let { restored ->
             renderConfirmationState()
             testLog(
                 "confirmation_restored screen=$screenRequestId " +
-                    "operation=${confirmationOperationId.orEmpty()} " +
-                    "check=${confirmationCheckId.orEmpty()} checking=$confirmationChecking " +
-                    "failed=$confirmationFailed"
+                    "operation=${restored.operationId} " +
+                    "check=${restored.checkId} checking=${restored.phase == Phase.CHECKING} " +
+                    "failed=${restored.phase == Phase.FAILED}"
             )
         }
         sendGuardianScreenOpened()
@@ -593,16 +585,19 @@ class GuardianApprovalActivity : AppCompatActivity() {
         if (BuildConfig.DEBUG) {
             outState.putString(STATE_APPROVAL_TEST_RUN_ID, approvalTestRunId)
         }
-        if (confirmationChecking || confirmationFailed) {
-            outState.putString(STATE_CONFIRMATION_OPERATION_ID, confirmationOperationId)
-            outState.putString(STATE_CONFIRMATION_CHECK_ID, confirmationCheckId)
-            outState.putBoolean(STATE_CONFIRMATION_CHECKING, confirmationChecking)
-            outState.putBoolean(STATE_CONFIRMATION_FAILED, confirmationFailed)
-            outState.putString(STATE_REQUESTED_CONNECTION_ID, requestedServiceConnectionId)
-            outState.putString(STATE_CONFIRMATION_CONNECTION_ID, confirmationServiceConnectionId)
+        outState.putString(
+            STATE_REQUESTED_CONNECTION_ID,
+            requestedServiceConnectionId ?: registeredServiceConnectionId
+        )
+        confirmation?.takeIf { it.isUnanswered }?.let { saved ->
+            outState.putString(STATE_CONFIRMATION_OPERATION_ID, saved.operationId)
+            outState.putString(STATE_CONFIRMATION_CHECK_ID, saved.checkId)
+            outState.putBoolean(STATE_CONFIRMATION_CHECKING, saved.phase == Phase.CHECKING)
+            outState.putBoolean(STATE_CONFIRMATION_FAILED, saved.phase == Phase.FAILED)
+            outState.putString(STATE_CONFIRMATION_CONNECTION_ID, saved.askedConnectionId)
             outState.putString(STATE_PENDING_CHECK_ACTION, pendingApprovalCheckAction)
             outState.putString(STATE_PENDING_CHECK_ID, pendingApprovalCheckId)
-            confirmationReceipt?.let { saveConfirmationReceipt(outState, it) }
+            saveConfirmationReceipt(outState, saved.receipt)
         }
         super.onSaveInstanceState(outState)
     }
@@ -630,6 +625,10 @@ class GuardianApprovalActivity : AppCompatActivity() {
             approvalTestRunId = state.getString(STATE_APPROVAL_TEST_RUN_ID)
         }
 
+        // Restored as requested only, so the screen still registers again. Without it a replacement
+        // denial cannot name itself to a service that still owns the previous request.
+        requestedServiceConnectionId = state.getString(STATE_REQUESTED_CONNECTION_ID)
+
         val operationId = state.getString(STATE_CONFIRMATION_OPERATION_ID)
         val checkId = state.getString(STATE_CONFIRMATION_CHECK_ID)
         val receipt = restoreConfirmationReceipt(state)
@@ -639,27 +638,20 @@ class GuardianApprovalActivity : AppCompatActivity() {
             checkId.isNullOrBlank() || receipt == null
         ) return
 
-        confirmationOperationId = operationId
-        confirmationReceipt = receipt
+        val restored = GuardianScreenConfirmation(
+            operationId = operationId,
+            receipt = receipt,
+            checkId = if (checking) newCheckId() else checkId,
+            phase = if (checking) Phase.CHECKING else Phase.FAILED,
+            askedConnectionId = state.getString(STATE_CONFIRMATION_CONNECTION_ID)
+        )
         if (checking) {
-            startConfirmationCheck()
-        } else {
-            confirmationCheckId = checkId
-            confirmationChecking = false
-            confirmationFailed = failed
-        }
-        requestedServiceConnectionId = state.getString(STATE_REQUESTED_CONNECTION_ID)
-        confirmationServiceConnectionId = state.getString(STATE_CONFIRMATION_CONNECTION_ID)
-        if (checking) {
+            startConfirmationCheck(restored)
             pendingApprovalCheckAction = INTENT_ACTION_APPROVAL_RECOVER
-            pendingApprovalCheckId = confirmationCheckId
-            testLogConfirmationRequest(
-                INTENT_ACTION_APPROVAL_RECOVER,
-                operationId,
-                confirmationCheckId!!,
-                receipt
-            )
+            pendingApprovalCheckId = restored.checkId
+            testLogConfirmationRequest(INTENT_ACTION_APPROVAL_RECOVER, restored)
         } else {
+            confirmation = restored
             pendingApprovalCheckAction = state.getString(STATE_PENDING_CHECK_ACTION)
             pendingApprovalCheckId = state.getString(STATE_PENDING_CHECK_ID)
         }
@@ -731,14 +723,9 @@ class GuardianApprovalActivity : AppCompatActivity() {
         screenRequestId = intent.getStringExtra(EXTRA_SCREEN_REQUEST_ID)
             ?.takeIf(String::isNotBlank)
             ?: UUID.randomUUID().toString()
-        confirmationOperationId = null
-        confirmationCheckId = null
-        confirmationReceipt = null
-        confirmationChecking = false
-        confirmationFailed = false
+        confirmation = null
         pendingApprovalCheckAction = null
         pendingApprovalCheckId = null
-        confirmationServiceConnectionId = null
         grantInProgress = false
         grantInProgressRequestId = null
         grantPickerLoading = false
@@ -769,6 +756,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
         if (!canHandleCallbacks() || screenRequestId.isBlank() || targetPackageName.isBlank()) return
         val opened = Intent(INTENT_ACTION_OPENED)
             .setPackage(packageName)
+            .putExtras(Bundle().apply { putBinder(EXTRA_SCREEN_PROCESS, screenProcess) })
             .putExtra(EXTRA_GUARDIAN_PACKAGE, targetPackageName)
             .putExtra(EXTRA_SCREEN_REQUEST_ID, screenRequestId)
         replacedScreenRequestId?.takeIf(String::isNotBlank)?.let {
@@ -1264,31 +1252,23 @@ class GuardianApprovalActivity : AppCompatActivity() {
             )
             withContext(Dispatchers.Main) {
                 if (!isCurrentScreenRequest(requestId)) return@withContext
+                fun confirmDirectGrant(grant: GuardianApprovalGrantReceipt) {
+                    clearGrantInProgress(requestId)
+                    beginApprovalConfirmation(
+                        operationId,
+                        GuardianApprovalWorkReceipt.Grant(
+                            grant = grant,
+                            origin = GuardianApprovalGrantOrigin.DIRECT,
+                            useDayGenerationStartedAtMs = basis.useDayGenerationStartedAtMs
+                        ),
+                        requestId
+                    )
+                }
                 when (result) {
-                    is GuardianExtraTimeGrantWrite.Result.StoredWithReceipt -> {
-                        clearGrantInProgress(requestId)
-                        beginApprovalConfirmation(
-                            operationId,
-                            GuardianApprovalWorkReceipt.Grant(
-                                grant = result.receipt,
-                                origin = GuardianApprovalGrantOrigin.DIRECT,
-                                useDayGenerationStartedAtMs = basis.useDayGenerationStartedAtMs
-                            ),
-                            requestId
-                        )
-                    }
-                    is GuardianExtraTimeGrantWrite.Result.Uncertain -> {
-                        clearGrantInProgress(requestId)
-                        beginApprovalConfirmation(
-                            operationId,
-                            GuardianApprovalWorkReceipt.Grant(
-                                grant = result.receipt,
-                                origin = GuardianApprovalGrantOrigin.DIRECT,
-                                useDayGenerationStartedAtMs = basis.useDayGenerationStartedAtMs
-                            ),
-                            requestId
-                        )
-                    }
+                    is GuardianExtraTimeGrantWrite.Result.StoredWithReceipt ->
+                        confirmDirectGrant(result.receipt)
+                    is GuardianExtraTimeGrantWrite.Result.Uncertain ->
+                        confirmDirectGrant(result.receipt)
                     GuardianExtraTimeGrantWrite.Result.Stored -> {
                         clearGrantInProgress(requestId)
                         toast(R.string.guardian_write_failed)
@@ -1320,22 +1300,11 @@ class GuardianApprovalActivity : AppCompatActivity() {
     ) {
         val operationId = UUID.randomUUID().toString()
         lifecycleScope.launch(Dispatchers.IO) {
-            var receiptForRecovery: GuardianApprovalWorkReceipt.Grant? = null
             val receipt = try {
                 val settings = dataStore.settings.first()
                 val now = System.currentTimeMillis()
                 val calculator = ConfigurableUseDayCalculator(resetTime = settings.useDayResetTime)
                 val useDayId = calculator.idAt(now)
-                receiptForRecovery = GuardianApprovalWorkReceipt.Grant(
-                    grant = neth.iecal.curbox.data.models.GuardianApprovalGrantReceipt(
-                        ruleId = ruleId,
-                        useDayId = useDayId,
-                        grantedAtMs = now,
-                        grantedMillis = minutes * 60_000L
-                    ),
-                    origin = GuardianApprovalGrantOrigin.ACCUMULATED_POOL,
-                    useDayGenerationStartedAtMs = settings.useDayGenerationStartedAtMs
-                )
                 dataStore.approveAccumulatedTimeWithReceipt(
                     password = password,
                     ruleId = ruleId,
@@ -1348,7 +1317,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
                 throw error
             } catch (error: Exception) {
                 logApprovalWriteFailure(error)
-                receiptForRecovery
+                null
             }
             withContext(Dispatchers.Main) {
                 if (!isCurrentScreenRequest(requestId)) return@withContext
@@ -1366,7 +1335,6 @@ class GuardianApprovalActivity : AppCompatActivity() {
     private fun writeSkip(ruleId: String, password: String, option: Int, requestId: String) {
         val operationId = UUID.randomUUID().toString()
         lifecycleScope.launch(Dispatchers.IO) {
-            var receiptForRecovery: GuardianApprovalWorkReceipt.RuleSkip? = null
             val receipt = try {
                 val settings = dataStore.settings.first()
                 val now = System.currentTimeMillis()
@@ -1378,13 +1346,6 @@ class GuardianApprovalActivity : AppCompatActivity() {
                     1 -> now + Duration.ofMinutes(30).toMillis()
                     else -> nextReset
                 }
-                receiptForRecovery = GuardianApprovalWorkReceipt.RuleSkip(
-                    ruleId = ruleId,
-                    useDayId = useDayId,
-                    skipFromMs = now.coerceAtLeast(0L),
-                    skipUntilMs = selected.coerceIn(now, nextReset),
-                    useDayGenerationStartedAtMs = settings.useDayGenerationStartedAtMs
-                )
                 dataStore.skipAppRuleUntilWithReceipt(
                     password = password,
                     ruleId = ruleId,
@@ -1398,7 +1359,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
                 throw error
             } catch (error: Exception) {
                 logApprovalWriteFailure(error)
-                receiptForRecovery
+                null
             }
             withContext(Dispatchers.Main) {
                 if (!isCurrentScreenRequest(requestId)) return@withContext
@@ -1419,12 +1380,13 @@ class GuardianApprovalActivity : AppCompatActivity() {
         requestId: String = screenRequestId
     ) {
         if (!isCurrentScreenRequest(requestId)) return
-        confirmationOperationId = operationId
-        confirmationReceipt = receipt
-        val checkId = startConfirmationCheck()
+        val checking = GuardianScreenConfirmation.started(
+            confirmation, operationId, receipt, newCheckId()
+        )
+        startConfirmationCheck(checking)
         renderConfirmationState()
-        testLogConfirmationRequest(INTENT_ACTION_APPROVAL_STORED, operationId, checkId, receipt)
-        queueOrSendApprovalCheck(INTENT_ACTION_APPROVAL_STORED, operationId, checkId, receipt)
+        testLogConfirmationRequest(INTENT_ACTION_APPROVAL_STORED, checking)
+        queueOrSendApprovalCheck(INTENT_ACTION_APPROVAL_STORED, checking)
     }
 
     private fun logApprovalWriteFailure(error: Exception) {
@@ -1432,28 +1394,26 @@ class GuardianApprovalActivity : AppCompatActivity() {
     }
 
     private fun retryApprovalConfirmation() {
-        if (!canHandleCallbacks() || confirmationChecking) return
-        val operationId = confirmationOperationId ?: return
-        val receipt = confirmationReceipt ?: return
-        val checkId = startConfirmationCheck()
+        if (!canHandleCallbacks()) return
+        val current = confirmation?.takeIf { it.phase != Phase.CHECKING } ?: return
+        val checking = current.checkingAgain(newCheckId())
+        startConfirmationCheck(checking)
         renderConfirmationState()
-        val action = if (confirmationServiceConnectionId != registeredServiceConnectionId) {
+        val action = if (checking.askedConnectionId != registeredServiceConnectionId) {
             INTENT_ACTION_APPROVAL_RECOVER
         } else {
             INTENT_ACTION_APPROVAL_CHECK_RETRY
         }
-        testLogConfirmationRequest(action, operationId, checkId, receipt)
-        queueOrSendApprovalCheck(action, operationId, checkId, receipt)
+        testLogConfirmationRequest(action, checking)
+        queueOrSendApprovalCheck(action, checking)
     }
 
-    /** Starts checking under a new check id and returns that id. */
-    private fun startConfirmationCheck(): String {
-        val checkId = UUID.randomUUID().toString()
-        confirmationCheckId = checkId
-        confirmationChecking = true
-        confirmationFailed = false
-        awaitConfirmationAnswer(checkId)
-        return checkId
+    private fun newCheckId(): String = UUID.randomUUID().toString()
+
+    /** Holds [checking] as the confirmation and starts the answer limit of its check. */
+    private fun startConfirmationCheck(checking: GuardianScreenConfirmation) {
+        confirmation = checking
+        awaitConfirmationAnswer(checking.checkId)
     }
 
     /**
@@ -1464,23 +1424,20 @@ class GuardianApprovalActivity : AppCompatActivity() {
         confirmationAnswerWait?.cancel()
         confirmationAnswerWait = lifecycleScope.launch {
             delay(CONFIRMATION_ANSWER_LIMIT_MS)
-            if (!canHandleCallbacks() || !confirmationChecking || confirmationCheckId != checkId) {
+            val current = confirmation
+            if (!canHandleCallbacks() || current == null || !current.isChecking(checkId)) {
                 return@launch
             }
-            confirmationChecking = false
-            confirmationFailed = true
+            confirmation = current.failed()
             renderConfirmationState()
             logConfirmationUiState("no_answer")
         }
     }
 
-    private fun queueOrSendApprovalCheck(
-        action: String,
-        operationId: String,
-        checkId: String,
-        receipt: GuardianApprovalWorkReceipt
-    ) {
-        if (!canHandleCallbacks() || !confirmationChecking || confirmationCheckId != checkId) return
+    private fun queueOrSendApprovalCheck(action: String, checking: GuardianScreenConfirmation) {
+        val checkId = checking.checkId
+        val current = confirmation
+        if (!canHandleCallbacks() || current == null || !current.isChecking(checkId)) return
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             pendingApprovalCheckAction = action
             pendingApprovalCheckId = checkId
@@ -1495,27 +1452,26 @@ class GuardianApprovalActivity : AppCompatActivity() {
         }
         pendingApprovalCheckAction = null
         pendingApprovalCheckId = null
-        confirmationServiceConnectionId = connectionId
-        sendApprovalConfirmationRequest(action, operationId, checkId, receipt, connectionId)
+        confirmation = current.askedOn(connectionId)
+        sendApprovalConfirmationRequest(action, checking, connectionId)
     }
 
     private fun sendApprovalConfirmationRequest(
         action: String,
-        operationId: String,
-        checkId: String,
-        receipt: GuardianApprovalWorkReceipt,
+        checking: GuardianScreenConfirmation,
         connectionId: String
     ) {
         // The service counts its limit from when it gets the request, which can be long after
         // the check started if this screen had to register first.
-        awaitConfirmationAnswer(checkId)
+        awaitConfirmationAnswer(checking.checkId)
+        val receipt = checking.receipt
         val request = Intent(action)
             .setPackage(packageName)
             .putExtra(EXTRA_GUARDIAN_PACKAGE, targetPackageName)
             .putExtra(EXTRA_SCREEN_REQUEST_ID, screenRequestId)
             .putExtra(EXTRA_SERVICE_CONNECTION_ID, connectionId)
-            .putExtra(EXTRA_OPERATION_ID, operationId)
-            .putExtra(EXTRA_CHECK_ID, checkId)
+            .putExtra(EXTRA_OPERATION_ID, checking.operationId)
+            .putExtra(EXTRA_CHECK_ID, checking.checkId)
             .putExtra(EXTRA_RECEIPT_USE_DAY_GENERATION, receipt.useDayGenerationStartedAtMs)
         when (receipt) {
             is GuardianApprovalWorkReceipt.Grant -> request
@@ -1540,14 +1496,9 @@ class GuardianApprovalActivity : AppCompatActivity() {
         sendBroadcast(request)
     }
 
-    private fun testLogConfirmationRequest(
-        action: String,
-        operationId: String,
-        checkId: String,
-        receipt: GuardianApprovalWorkReceipt
-    ) {
+    private fun testLogConfirmationRequest(action: String, checking: GuardianScreenConfirmation) {
         if (!BuildConfig.DEBUG) return
-        val details = when (receipt) {
+        val details = when (val receipt = checking.receipt) {
             is GuardianApprovalWorkReceipt.Grant ->
                 "kind=${if (receipt.origin == GuardianApprovalGrantOrigin.DIRECT) APPROVAL_KIND_DIRECT else APPROVAL_KIND_ACCUMULATED} " +
                     "rule=${receipt.grant.ruleId} use_day=${receipt.grant.useDayId} " +
@@ -1561,7 +1512,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
         testLog(
             "check_request test=${approvalTestRunId ?: "-"} action=$action " +
                 "screen=$screenRequestId connection=${requestedServiceConnectionId ?: registeredServiceConnectionId ?: "-"} " +
-                "operation=$operationId check=$checkId $details"
+                "operation=${checking.operationId} check=${checking.checkId} $details"
         )
     }
 
@@ -1573,17 +1524,19 @@ class GuardianApprovalActivity : AppCompatActivity() {
         val status = result.getStringExtra(EXTRA_CONFIRMATION_STATUS) ?: return
         val operationId = result.getStringExtra(EXTRA_OPERATION_ID).orEmpty()
         val checkId = result.getStringExtra(EXTRA_CHECK_ID).orEmpty()
+        val current = confirmation
         if (!canHandleCallbacks() ||
             result.getStringExtra(EXTRA_SCREEN_REQUEST_ID) != screenRequestId ||
-            operationId != confirmationOperationId ||
-            checkId != confirmationCheckId ||
+            current == null ||
+            operationId != current.operationId ||
+            checkId != current.checkId ||
             result.getStringExtra(EXTRA_SERVICE_CONNECTION_ID) != registeredServiceConnectionId ||
             requestedServiceConnectionId != registeredServiceConnectionId
         ) {
             if (BuildConfig.DEBUG) {
                 testLog(
                     "ui_result_ignored status=$status operation=$operationId check=$checkId " +
-                        "current_check=${confirmationCheckId.orEmpty()} " +
+                        "current_check=${current?.checkId.orEmpty()} " +
                         "current_denials=${denials.joinToString("|") { it.ruleName }} " +
                         "finishing=$isFinishing"
                 )
@@ -1592,13 +1545,11 @@ class GuardianApprovalActivity : AppCompatActivity() {
         }
         when (status) {
             CONFIRMATION_STATUS_FAILED, CONFIRMATION_STATUS_TIMEOUT -> {
-                confirmationChecking = false
-                confirmationFailed = true
+                confirmation = current.failed()
                 renderConfirmationState()
                 logConfirmationUiState(status)
             }
             CONFIRMATION_STATUS_REMAINING -> {
-                confirmationChecking = false
                 val latestDenials = runCatching {
                     Gson().fromJson<List<AppRuleGuardianDenial?>>(
                         result.getStringExtra(EXTRA_CONFIRMATION_DENIALS).orEmpty(),
@@ -1606,12 +1557,12 @@ class GuardianApprovalActivity : AppCompatActivity() {
                     )
                 }.getOrNull()?.filterNotNull().orEmpty()
                 if (latestDenials.isEmpty()) {
-                    confirmationFailed = true
+                    confirmation = current.failed()
                     renderConfirmationState()
                     logConfirmationUiState(status)
                     return
                 }
-                confirmationFailed = false
+                confirmation = current.answered()
                 denials = latestDenials
                 selectedRuleId = latestDenials.first().ruleId
                 grantInProgress = false
@@ -1698,13 +1649,13 @@ class GuardianApprovalActivity : AppCompatActivity() {
             targetPackageName = targetPackageName,
             identity = GuardianApprovalExecutionIdentity(
                 screenRequestId = screenRequestId,
-                operationId = confirmationOperationId.orEmpty(),
-                checkId = confirmationCheckId.orEmpty(),
+                operationId = confirmation?.operationId.orEmpty(),
+                checkId = confirmation?.checkId.orEmpty(),
                 serviceConnectionId = registeredServiceConnectionId.orEmpty()
             ),
             callbacksAllowed = canHandleCallbacks() &&
                 requestedServiceConnectionId == registeredServiceConnectionId,
-            confirmationPending = confirmationChecking
+            confirmationPending = confirmation?.phase == Phase.CHECKING
         )
 
     private fun currentGuardianApprovalLaunchSnapshot(): GuardianApprovalLaunchSnapshot =
@@ -1749,8 +1700,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
                 notifyGuardianLaunchFailed(request.offer.identity)
             }
             GuardianApprovalLaunchOutcome.SettingsReadFailed -> {
-                confirmationChecking = false
-                confirmationFailed = true
+                confirmation = confirmation?.failed()
                 renderConfirmationState()
                 logConfirmationUiState(CONFIRMATION_STATUS_FAILED)
                 notifyGuardianLaunchFailed(request.offer.identity)
@@ -1759,14 +1709,12 @@ class GuardianApprovalActivity : AppCompatActivity() {
                 notifyGuardianOfferInvalidated(request.offer)
             }
             GuardianApprovalLaunchOutcome.DeadlineExpired -> {
-                confirmationChecking = false
-                confirmationFailed = true
+                confirmation = confirmation?.failed()
                 renderConfirmationState()
                 logConfirmationUiState(CONFIRMATION_STATUS_TIMEOUT)
             }
             GuardianApprovalLaunchOutcome.LaunchStarted -> {
-                confirmationChecking = false
-                confirmationFailed = false
+                confirmation = confirmation?.answered()
                 closeReason = REASON_CONFIRMED
                 testLog(
                     "confirmed_target_launch_started screen=${screenRequestId} " +
@@ -1811,17 +1759,17 @@ class GuardianApprovalActivity : AppCompatActivity() {
         if (!BuildConfig.DEBUG || !this::binding.isInitialized) return
         val retry = binding.approvalConfirmationRetry
         testLog(
-            "ui_state status=$status operation=${confirmationOperationId.orEmpty()} " +
-                "check=${confirmationCheckId.orEmpty()} retry_visible=${retry.visibility == View.VISIBLE} " +
-                "failed=$confirmationFailed finishing=$isFinishing " +
+            "ui_state status=$status operation=${confirmation?.operationId.orEmpty()} " +
+                "check=${confirmation?.checkId.orEmpty()} retry_visible=${retry.visibility == View.VISIBLE} " +
+                "failed=${confirmation?.phase == Phase.FAILED} finishing=$isFinishing " +
                 "denials=${denials.joinToString("|") { it.ruleName }}"
         )
         retry.post {
             val location = IntArray(2)
             retry.getLocationOnScreen(location)
             testLog(
-                "ui_geometry operation=${confirmationOperationId.orEmpty()} " +
-                    "check=${confirmationCheckId.orEmpty()} retry_left=${location[0]} " +
+                "ui_geometry operation=${confirmation?.operationId.orEmpty()} " +
+                    "check=${confirmation?.checkId.orEmpty()} retry_left=${location[0]} " +
                     "retry_top=${location[1]} retry_width=${retry.width} " +
                     "retry_height=${retry.height} visible=${retry.visibility == View.VISIBLE}"
             )
@@ -1830,7 +1778,8 @@ class GuardianApprovalActivity : AppCompatActivity() {
 
     private fun renderConfirmationState() {
         val blocked = isConfirmationUiBlocking()
-        binding.approvalConfirmationProgress.visibility = if (confirmationChecking && !settingsUnreadable) {
+        val phase = confirmation?.phase
+        binding.approvalConfirmationProgress.visibility = if (phase == Phase.CHECKING && !settingsUnreadable) {
             View.VISIBLE
         } else {
             View.GONE
@@ -1839,11 +1788,11 @@ class GuardianApprovalActivity : AppCompatActivity() {
         binding.approvalConfirmationMessage.setText(
             when {
                 settingsUnreadable -> R.string.settings_unreadable_title
-                confirmationChecking -> R.string.guardian_confirmation_checking
+                phase == Phase.CHECKING -> R.string.guardian_confirmation_checking
                 else -> R.string.guardian_confirmation_failed
             }
         )
-        binding.approvalConfirmationRetry.visibility = if (confirmationFailed && !settingsUnreadable) {
+        binding.approvalConfirmationRetry.visibility = if (phase == Phase.FAILED && !settingsUnreadable) {
             View.VISIBLE
         } else {
             View.GONE
@@ -1860,7 +1809,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
     }
 
     private fun isConfirmationUiBlocking(): Boolean =
-        settingsUnreadable || confirmationChecking || confirmationFailed
+        settingsUnreadable || confirmation?.isUnanswered == true
 
     override fun onStop() {
         super.onStop()
@@ -1960,6 +1909,9 @@ class GuardianApprovalActivity : AppCompatActivity() {
     companion object {
         @Volatile internal var launchIntentLookupForTest: ((String) -> Intent?)? = null
 
+        /** One token for each process, so a recreated screen sends the same one. */
+        private val screenProcess = Binder()
+
         /**
          * How long the screen waits for the service to answer a check before it offers to check
          * again. It is longer than the service's own limit so that the service's timeout answer
@@ -2019,6 +1971,8 @@ class GuardianApprovalActivity : AppCompatActivity() {
 
         const val EXTRA_DENIALS = "app_rule_denials_json"
         const val EXTRA_PACKAGE = "launch_package"
+        /** A Binder that lives as long as the guardian screen's process. The service watches it die. */
+        const val EXTRA_SCREEN_PROCESS = "guardian_screen_process"
         const val EXTRA_SCREEN_REQUEST_ID = "guardian_screen_request_id"
         const val EXTRA_PREVIOUS_SCREEN_REQUEST_ID = "guardian_previous_screen_request_id"
         const val EXTRA_SERVICE_CONNECTION_ID = "guardian_service_connection_id"

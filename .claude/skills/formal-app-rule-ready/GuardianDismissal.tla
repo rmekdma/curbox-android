@@ -1,11 +1,11 @@
 ---- MODULE GuardianDismissal ----
 \* Guardian auto-dismiss freshness (ticket R1, .scratch/architecture-test-cleanup/issues/R1-*.md).
 \* One connection, steady state: the connection is ready (ARB isReadyForChecks assumed TRUE), a
-\* guardian screen is OPEN (owner exists, ARB:2841-2850) and its confirmation is CHECKING or has
-\* timed out. ARB and SDW line numbers = 0b72facf (c1b-c..e removed runtimeLock, decisionWorkerLock, wakeSchedulerLock and the coordinator lock; no step changed). DS: and BootReceiver: line numbers are f461393e: 40912b72 removed those broadcasts, so they describe only the PairBcast=TRUE rows (Current, cur-*). Config B is publishGuardianDismissal + guardianDismissalIntent (ba355401). ARB = blockers/AppRuleBlocker.kt, SDW =
+\* guardian screen is OPEN (owner exists, ARB:2748-2757) and its confirmation is CHECKING or has
+\* timed out. ARB and SDW line numbers = the sync commit in SKILL.md (c1b-c..e removed runtimeLock, decisionWorkerLock, wakeSchedulerLock and the coordinator lock; no step changed). DS: and BootReceiver: line numbers are f461393e: 40912b72 removed those broadcasts, so they describe only the PairBcast=TRUE rows (Current, cur-*). Config B is publishGuardianDismissal + guardianDismissalIntent (ba355401). ARB = blockers/AppRuleBlocker.kt, SDW =
 \* domain/apprules/SerializedDecisionWorker.kt, DS = utils/DataStore.kt.
 \*
-\* Question: can the service send the auto-dismiss broadcast (ARB:2885) for an evaluation that ran
+\* Question: can the service send the auto-dismiss broadcast (ARB:2792) for an evaluation that ran
 \* on settings OLDER than a stricter value already written to the store?
 \*
 \* Each action below is one atomic code step. The environment writes the store (StoreWrite).
@@ -13,10 +13,10 @@
 \* the old rules allowed the dismissal, the question is only which settings were evaluated).
 \*
 \* ASSUMPTIONS (not checked here)
-\*  - The evaluation window check (GuardianApprovalEvaluationWindow, ARB:2918-2934) is treated
+\*  - The evaluation window check (GuardianApprovalEvaluationWindow, ARB:2825-2841) is treated
 \*    as always current. When it is not, the code only reschedules a wake and sends nothing.
 \*  - The collector never delivers an older store version after a newer one and may skip
-\*    versions (same assumption as SettingsOwner). refreshLane (ARB:303) only orders
+\*    versions (same assumption as SettingsOwner). refreshLane (ARB:229) only orders
 \*    posts that this model already lets interleave in every order.
 \*  - The worker accepts a runtime publication when it is processed (SDW:1476-1483, revisions only
 \*    grow here) and then evaluates dismissals on that accepted runtime (SDW:853-857). Both come
@@ -54,10 +54,10 @@
 \*  DismissCurrentAtSend (c1b-a): at the send instant the runtime revision the evaluation ran
 \*     on equals the revision main has applied (`latestRuntimeRevision`). The promise comes from
 \*     two lines that run in ONE owner task: `outcome.runtimeRevision != latestRuntimeRevision`
-\*     (ARB:2911, inside guardianDismissalIntent) and the `service.sendBroadcast(dismissal)` right
-\*     after it (ARB:2885), both inside `postToOwner("guardian dismissal")` (ARB:2878, e0f48565).
-\*     Main is the only writer of the revision (ARB:3810 inside applySettingsSnapshot, called by
-\*     applyAndSubmitRuntimePublication; ARB:1141 takes latest+1 in the same task; ARB:960 is
+\*     (ARB:2818, inside guardianDismissalIntent) and the `service.sendBroadcast(dismissal)` right
+\*     after it (ARB:2792), both inside `postToOwner("guardian dismissal")` (ARB:2785, e0f48565).
+\*     Main is the only writer of the revision (ARB:3663 inside applySettingsSnapshot, called by
+\*     applyAndSubmitRuntimePublication; ARB:981 takes latest+1 in the same task; ARB:800 is
 \*     createDecisionWorker in applyFirstSettings, before ready), so no apply can run between the
 \*     check and the send. Since c1b-e there is no runtimeLock; the one task is the whole guarantee. Before e0f48565 the check ran on IO and the send
 \*     was a second step with no recheck (`d24e307e` ARB:3071-3077); SplitSend=TRUE draws that
@@ -69,17 +69,17 @@ CONSTANTS MaxVer,
           PairBcast,   \* TRUE: each store write is followed by a refresh broadcast
                        \*      (DS:381 updateAppRuleSnapshot, DS:1044, DS:1272, BootReceiver:138)
           Bs,          \* ids of write-paired broadcasts (one per possible write)
-          Us,          \* ids of triggers with no store write: usage reset (ARB:1549, AppUsageTracker:432), app install (ARB:3632)
-          Ws,          \* ids of dismissal wakes (ARB:2155, 2157, 2453, 3629)
-          Gs,          \* ids of guardian refreshes (refreshRuntimeForGuardianCheck ARB:2816-2839)
-          StoreCheck,  \* TRUE: config B, dismissal reads the store then compares (ARB:2875 readCurrent, 2944 settingsMatchRuntime in
-                       \*       guardianDismissalIntent; the ALLOWED gate analogue is ARB:3009 read, 3105-3170 handler, 3414-3457); FALSE: the code before ba355401 (config B is HEAD)
+          Us,          \* ids of triggers with no store write: usage reset (ARB:1389, AppUsageTracker:432), app install (ARB:3485)
+          Ws,          \* ids of dismissal wakes (ARB:1996, 1998, 2295, 3482)
+          Gs,          \* ids of guardian refreshes (refreshRuntimeForGuardianCheck ARB:2723-2746)
+          StoreCheck,  \* TRUE: config B, dismissal reads the store then compares (ARB:2782 readCurrent, 2851 settingsMatchRuntime in
+                       \*       guardianDismissalIntent; the ALLOWED gate analogue is ARB:2919 read, 2955-3020 handler, 3264-3307); FALSE: the code before ba355401 (config B is HEAD)
           SplitSend,   \* TRUE: the code before e0f48565 (config B only): the second pass (`d24e307e`
                        \*       line 3071-3076, check under runtimeLock on IO) and the send (`d24e307e`
                        \*       line 3077) are two steps and the send rechecks nothing.
-                       \*       FALSE: the code now, one owner task (ARB:2878-2886).
+                       \*       FALSE: the code now, one owner task (ARB:2785-2793).
           DropGuard    \* "none"
-                       \* "noRevCheck"  drop ARB:2911 (outcome.runtimeRevision == latest)
+                       \* "noRevCheck"  drop ARB:2818 (outcome.runtimeRevision == latest)
 
 ASSUME SplitSend \in BOOLEAN /\ (SplitSend => StoreCheck)
 
@@ -132,10 +132,10 @@ WriteSend ==
     /\ UNCHANGED <<store, seen, coll, wk, gr, phase, scr, queue, wq, ap, wacc, rd,
                    sent, badStrict, badCause, badCur, misDropped, trigOk, chosen>>
 
-\* An app install (packageReceiver ARB:3632-3655, 28d0e4ae) takes the same three steps: received,
+\* An app install (packageReceiver ARB:3485-3508, 28d0e4ae) takes the same three steps: received,
 \* packages read on refreshLane, one owner task that publishes the trigger. The code publishes only
 \* when the essential apps differ from the set the worker last got; the model always may.
-\* Usage reset refresh broadcast (ARB:1549 publishBroadcast, AppUsageTracker:432): Room only,
+\* Usage reset refresh broadcast (ARB:1389 publishBroadcast, AppUsageTracker:432): Room only,
 \* no store write, so it is never paired with one.
 USend(j) ==
     /\ Live
@@ -145,8 +145,8 @@ USend(j) ==
     /\ UNCHANGED <<store, seen, coll, wp, wk, gr, phase, scr, queue, wq, ap, wacc, rd,
                    sent, badStrict, badCause, badCur, misDropped, trigOk, chosen>>
 
-\* ARB:1922-1928 refreshReceiver.onReceive: ready check, scope.launch.
-\* ARB:1934-1943 onRefreshLane { refreshPackageScope; postToOwner(publishRefreshTrigger) }.
+\* ARB:1763-1769 refreshReceiver.onReceive: ready check, scope.launch.
+\* ARB:1775-1784 onRefreshLane { refreshPackageScope; postToOwner(publishRefreshTrigger) }.
 BPost(j) ==
     /\ Live
     /\ bc[j].st = "sent"
@@ -155,7 +155,7 @@ BPost(j) ==
     /\ UNCHANGED <<store, seen, coll, wp, wk, gr, phase, scr, wq, ap, wacc, rd,
                    sent, badStrict, badCause, badCur, misDropped, trigOk, chosen>>
 
-\* ---- collector (ARB:730-767; post on refreshLane ARB:748-749), strictly sequential ----
+\* ---- collector (ARB:569-606; post on refreshLane ARB:587-588), strictly sequential ----
 Observe(v) ==
     /\ Live
     /\ coll.st = "idle" /\ v <= store /\ seen < v
@@ -171,8 +171,8 @@ CollPost ==
     /\ UNCHANGED <<store, seen, wp, bc, wk, gr, phase, scr, wq, ap, wacc, rd,
                    sent, badStrict, badCause, badCur, misDropped, trigOk, chosen>>
 
-\* ---- dismissal wake: ARB:2155-2157 (also 2453, 3629) -> enqueueGuardianDismissalCheck
-\* (ARB:2841-2852): needs an owner, no new runtime revision, worker request carries the cause.
+\* ---- dismissal wake: ARB:1996-1998 (also 2295, 3482) -> enqueueGuardianDismissalCheck
+\* (ARB:2748-2759): needs an owner, no new runtime revision, worker request carries the cause.
 Wake(k) ==
     /\ Live
     /\ wk[k] = "none" /\ scr = "open" /\ ~chosen /\ chosen' = TRUE
@@ -181,8 +181,8 @@ Wake(k) ==
     /\ UNCHANGED <<store, seen, coll, wp, bc, gr, phase, scr, queue, ap, wacc, rd,
                    sent, badStrict, badCause, badCur, misDropped, trigOk>>
 
-\* ---- guardian refresh (ARB:2816-2839): launched while the check is CHECKING, then posts a
-\* value-less trigger on refreshLane (ARB:2823-2826), possibly after the timeout.
+\* ---- guardian refresh (ARB:2723-2746): launched while the check is CHECKING, then posts a
+\* value-less trigger on refreshLane (ARB:2730-2733), possibly after the timeout.
 GLaunch(i) ==
     /\ Live
     /\ gr[i].st = "none" /\ phase = "checking"
@@ -199,21 +199,21 @@ GPost(i) ==
                    sent, badStrict, badCause, badCur, misDropped, trigOk, chosen>>
 
 \* GuardianApprovalCoordinator.timeOutConfirmation (GuardianApprovalCoordinator.kt:195-196), run as the
-\* main task timeOutGuardianConfirmationIfCurrent (ARB:3349) that the IO delay posts (ARB:2654, C1a-2b).
+\* main task timeOutGuardianConfirmationIfCurrent (ARB:3199) that the IO delay posts (ARB:2561, C1a-2b).
 Timeout ==
     /\ Live
     /\ phase = "checking" /\ phase' = "timedOut"
     /\ UNCHANGED <<store, seen, coll, wp, bc, wk, gr, scr, queue, wq, ap, wacc, rd,
                    sent, badStrict, badCause, badCur, misDropped, trigOk, chosen>>
 
-\* Checks that ARB:2910-2915 and 2940-2943 do at send time (guardianDismissalIntent), in one owner task
-\* (before c1b-e also one runtimeLock block). The evaluation window (2918-2934) is assumed current.
+\* Checks that ARB:2817-2822 and 2847-2850 do at send time (guardianDismissalIntent), in one owner task
+\* (before c1b-e also one runtimeLock block). The evaluation window (2825-2841) is assumed current.
 PassChecks(o) ==
-    /\ (DropGuard = "noRevCheck" \/ o.rev = ap.rev)        \* ARB:2911
-    /\ scr = "open"                                         \* ARB:2912-2914 owner match
-    /\ phase # "checking"                                   \* ARB:2940-2943 (null phase passes; the code also refuses OFFERED, a phase this model never enters)
+    /\ (DropGuard = "noRevCheck" \/ o.rev = ap.rev)        \* ARB:2818
+    /\ scr = "open"                                         \* ARB:2819-2821 owner match
+    /\ phase # "checking"                                   \* ARB:2847-2850 (null phase passes; the code also refuses OFFERED, a phase this model never enters)
 
-\* The send itself (ARB:2885 service.sendBroadcast). Records the ghost verdicts.
+\* The send itself (ARB:2792 service.sendBroadcast). Records the ghost verdicts.
 DoSend(o) ==
     /\ sent' = TRUE /\ scr' = "closed"
     /\ badStrict' = (badStrict \/ o.s # store)
@@ -221,19 +221,19 @@ DoSend(o) ==
     /\ badCur' = (badCur \/ o.rev # ap.rev)
     /\ trigOk' = (trigOk \/ (o.cs > 0 /\ o.s >= o.cs))
 
-\* ---- owner (main looper): one posted task = one atomic step, FIFO (ARB:1009 postToOwner("decision outcome")) ----
+\* ---- owner (main looper): one posted task = one atomic step, FIFO (ARB:849 postToOwner("decision outcome")) ----
 \* Since 04b37c8e (FO3) applyAndSubmitRuntimePublication also posts a visible application check
-\* (ARB:1159) as a later main task. Its worker request carries no publication, so it changes
-\* neither ap nor wacc. It can only lead to a dismissal through the rest wake (ARB:2155) = Wake.
+\* (ARB:999) as a later main task. Its worker request carries no publication, so it changes
+\* neither ap nor wacc. It can only lead to a dismissal through the rest wake (ARB:1996) = Wake.
 RunTask ==
     /\ Live
     /\ queue # <<>>
     /\ LET t == Head(queue) IN
        /\ queue' = Tail(queue)
        /\ IF t.k \in {"coll", "trig"}
-          THEN \* applyAndSubmitRuntimePublication ARB:1134-1165 (trigger: publishTriggerPublication
-               \* ARB:1183-1191 republishes appliedSettings). Revision+1 ARB:1141, submit ARB:1151,
-               \* enqueueGuardianDismissalCheck ARB:1157.
+          THEN \* applyAndSubmitRuntimePublication ARB:974-1005 (trigger: publishTriggerPublication
+               \* ARB:1023-1031 republishes appliedSettings). Revision+1 ARB:981, submit ARB:991,
+               \* enqueueGuardianDismissalCheck ARB:997.
                LET r == [s |-> IF t.k = "coll" THEN t.v ELSE ap.s, rev |-> ap.rev + 1]
                IN /\ ap' = r
                   /\ \E pick \in (IF scr = "open" /\ ~chosen THEN BOOLEAN ELSE {FALSE}) :
@@ -243,10 +243,10 @@ RunTask ==
                                              [k |-> "dis", r |-> Settled, cs |-> t.cs]>>
                                 ELSE Append(wq, [k |-> "pub", r |-> r, cs |-> 0])
                   /\ UNCHANGED <<rd, sent, badStrict, badCause, badCur, trigOk, scr>>
-          ELSE \* t.k = "dout": publishGuardianDismissal ARB:2868-2956 (called at ARB:1039).
+          ELSE \* t.k = "dout": publishGuardianDismissal ARB:2775-2863 (called at ARB:879).
                /\ UNCHANGED <<ap, wq, chosen>>
                /\ IF StoreCheck
-                  THEN \* Config B: pre-checks, then read the store off main (ARB:2872 first pass, readCurrent ARB:2875; like the ARB:3009 read of the ALLOWED gate).
+                  THEN \* Config B: pre-checks, then read the store off main (ARB:2779 first pass, readCurrent ARB:2782; like the ARB:2919 read of the ALLOWED gate).
                        /\ IF PassChecks(t.o)
                           THEN rd' = rd \cup {[o |-> t.o, st |-> "new", gv |-> 0]}
                           ELSE rd' = rd
@@ -277,8 +277,8 @@ WorkerStep ==
                    sent, badStrict, badCause, badCur, misDropped, trigOk, chosen>>
 
 \* ---- Config B only: read the store on IO, then decide in one main task ----
-\* ARB:2875 (readCurrent, suspend, AppRuleDeps.kt:39,51) then the second guardianDismissalIntent pass
-\* (ARB:2879-2884, compare at 2944, analogue of classify ARB:3414-3457) compares the read settings with the runtime. Two separate steps: the store can change in between.
+\* ARB:2782 (readCurrent, suspend, AppRuleDeps.kt:39,51) then the second guardianDismissalIntent pass
+\* (ARB:2786-2791, compare at 2851, analogue of classify ARB:3264-3307) compares the read settings with the runtime. Two separate steps: the store can change in between.
 DRead(r) ==
     /\ Live
     /\ r \in rd /\ r.st = "new"
@@ -286,7 +286,7 @@ DRead(r) ==
     /\ UNCHANGED <<store, seen, coll, wp, bc, wk, gr, phase, scr, queue, wq, ap, wacc,
                    sent, badStrict, badCause, badCur, misDropped, trigOk, chosen>>
 
-\* Since e0f48565 the second pass and the send are ONE owner task (ARB:2878-2886): the IO
+\* Since e0f48565 the second pass and the send are ONE owner task (ARB:2785-2793): the IO
 \* coroutine reads the store and normalizes (DRead), then posts that task at the tail of the main
 \* queue, and the task runs checks + sendBroadcast with nothing in between. DDecide is that task.
 \* Over-approximation, judged on purpose: DDecide is enabled by `r.st = "read"` alone, so it may
@@ -301,7 +301,7 @@ DRead(r) ==
 DDecide(r) ==
     /\ Live
     /\ r \in rd /\ r.st = "read"
-    /\ IF PassChecks(r.o) /\ r.gv = ap.s       \* settingsMatchRuntime ARB:2944 (def 3443-3457)
+    /\ IF PassChecks(r.o) /\ r.gv = ap.s       \* settingsMatchRuntime ARB:2851 (def 3293-3307)
        THEN IF SplitSend
             THEN \* code before e0f48565: the intent is returned, the send is a later step (DSend).
                  /\ rd' = (rd \ {r}) \cup {[r EXCEPT !.st = "decided"]}

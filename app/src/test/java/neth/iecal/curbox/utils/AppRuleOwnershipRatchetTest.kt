@@ -41,7 +41,7 @@ class AppRuleOwnershipRatchetTest {
 
     // 2026-12-17 tip(work-c1b-f) 기준 실측값. 줄이면 같이 내린다. 목록에 없는 file과 kind는 0이다.
     private val blockingCeilings: Map<String, Map<String, Allowed>> = mapOf(
-        "blockers/AppRuleBlocker.kt" to mapOf(
+        "blockers/GuardianEvaluationTestGate.kt" to mapOf(
             "synchronized(" to Allowed(
                 4,
                 "GuardianApprovalEvaluationTestGates의 DEBUG test gate. 상태 하나만 감싸고 안에서 기다리거나 다른 lock을 잡지 않는다. " +

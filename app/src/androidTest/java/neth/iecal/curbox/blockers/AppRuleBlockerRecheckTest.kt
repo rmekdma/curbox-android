@@ -4,11 +4,9 @@ import neth.iecal.curbox.domain.apprules.sinceGeneration
 import android.content.Intent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityWindowInfo
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
-import neth.iecal.curbox.data.models.AppRuleGuardianGrant
 import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleSnapshot
@@ -32,11 +30,9 @@ import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.LifecycleGeneration
 import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.RecheckPlanUpdate
-import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
 import neth.iecal.curbox.domain.apprules.RuntimeRevision
 import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.domain.apprules.SourceOrderIdentity
-import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -53,13 +49,11 @@ import neth.iecal.curbox.data.db.RoomUsageResetRepository
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import java.time.ZoneId
 import java.time.ZonedDateTime
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 
 /** Regression coverage for foreground app-rule checks and their recheck boundaries. */
 @RunWith(AndroidJUnit4::class)
@@ -1179,6 +1173,65 @@ class AppRuleBlockerRecheckTest {
         assertEquals(listOf("current", "replacement", "after-close"), registeredScreens(service))
         destroyOnMain(blocker)
     }
+
+    @Test
+    fun aNewGuardianScreenIsRegisteredAfterTheScreenProcessDies() = withGuardianScreens { screens ->
+        val process = FakeScreenProcess()
+        screens.reportOpened("dead", process)
+
+        screens.die(process)
+        screens.reportOpened("next", FakeScreenProcess())
+
+        assertEquals(listOf("dead", "next"), registeredScreens(screens.service))
+    }
+
+    @Test
+    fun aLateDeathOfAReplacedOrClosedScreenProcessKeepsTheCurrentScreenOpen() =
+        withGuardianScreens { screens ->
+            val replaced = FakeScreenProcess()
+            val closed = FakeScreenProcess()
+            screens.reportOpened("replaced", replaced)
+            screens.reportOpened("closed", closed, previousRequestId = "replaced")
+
+            screens.die(replaced)
+            screens.reportOpened("probe-after-replaced", null)
+            assertEquals(listOf("replaced", "closed"), registeredScreens(screens.service))
+
+            screens.send(
+                guardianLifecycleIntent(
+                    GuardianApprovalActivity.INTENT_ACTION_CLOSED,
+                    PACKAGE,
+                    "closed",
+                    screens.connectionId
+                )
+            )
+            screens.reportOpened("current", FakeScreenProcess())
+            screens.die(closed)
+            screens.reportOpened("probe-after-closed", null)
+            assertEquals(listOf("replaced", "closed", "current"), registeredScreens(screens.service))
+        }
+
+    @Test
+    fun aScreenWhoseProcessIsAlreadyDeadIsNotRegisteredAndDoesNotBlockTheNextOne() =
+        withGuardianScreens { screens ->
+            screens.reportOpened("gone", FakeScreenProcess(alive = false))
+            screens.reportOpened("next", FakeScreenProcess())
+
+            assertEquals(listOf("next"), registeredScreens(screens.service))
+        }
+
+    @Test
+    fun theOldProcessDeathKeepsAScreenThatReturnedFromANewProcess() =
+        withGuardianScreens { screens ->
+            val old = FakeScreenProcess()
+            screens.reportOpened("same", old)
+            screens.reportOpened("same", FakeScreenProcess())
+
+            screens.die(old)
+            screens.reportOpened("probe", null)
+
+            assertEquals(listOf("same", "same"), registeredScreens(screens.service))
+        }
 
     @Test
     fun accumulatedApprovalReceiverKeepsTheReceiptAcrossConfirmationRetry() =
@@ -3427,6 +3480,33 @@ class AppRuleBlockerRecheckTest {
         lateinit var connectionId: String
 
         fun send(intent: Intent) = onMain { guardianReceiver.onReceive(service, intent) }
+    }
+
+    /** A connected blocker whose stored rules deny [PACKAGE], for guardian screen signals. */
+    private fun withGuardianScreens(check: (ConnectedBlocker) -> Unit) = withConnectedBlocker(
+        System.currentTimeMillis(),
+        Settings(appRuleSnapshot = snapshotWithGlobalDeny().normalized()),
+        check
+    )
+
+    private fun ConnectedBlocker.reportOpened(
+        requestId: String,
+        process: FakeScreenProcess?,
+        previousRequestId: String? = null
+    ) = send(
+        guardianLifecycleIntent(
+            GuardianApprovalActivity.INTENT_ACTION_OPENED,
+            PACKAGE,
+            requestId,
+            connectionId,
+            previousRequestId,
+            process
+        )
+    )
+
+    private fun ConnectedBlocker.die(process: FakeScreenProcess) {
+        process.die()
+        awaitQuiescent(blocker)
     }
 
     /**

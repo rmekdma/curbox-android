@@ -10,7 +10,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.ViewAssertion
-import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.pressBack
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
@@ -36,6 +35,7 @@ import neth.iecal.curbox.data.models.GuardianAuthConfig
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.data.models.SettingsChangeDelayConfig
 import neth.iecal.curbox.testing.AwakeScreenRule
+import neth.iecal.curbox.testing.tapWhenTouchable
 import neth.iecal.curbox.ui.activity.FragmentActivity
 import neth.iecal.curbox.utils.DataStoreManager
 import org.hamcrest.Matcher
@@ -285,7 +285,7 @@ class DeletedContributorGroupEditorTest {
     }
 
     private fun tapInDialog(view: Matcher<View>) {
-        onView(view).inRoot(isDialog()).perform(click())
+        onView(view).inRoot(isDialog()).tapWhenTouchable()
     }
 
     private fun saveRule(screen: ActivityScenario<FragmentActivity>) {
