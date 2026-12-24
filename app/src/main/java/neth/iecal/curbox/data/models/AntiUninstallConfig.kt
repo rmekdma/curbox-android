@@ -28,5 +28,11 @@ data class AntiUninstallConfig(
      * Real time millis when the user asked to turn protection off.
      * 0 means no request is pending. Used by [AntiUninstallMode.TIMED] and [AntiUninstallMode.COOLDOWN].
      */
-    val unlockRequestedAtMs: Long = 0L
+    val unlockRequestedAtMs: Long = 0L,
+
+    /**
+     * While protection is on in [AntiUninstallMode.PASSWORD], opening the Settings app sends the
+     * user Home. Ignored in every other mode.
+     */
+    val blockSettingsApp: Boolean = false
 )

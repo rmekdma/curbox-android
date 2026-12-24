@@ -511,10 +511,12 @@
     <string name="anti_uninstall_status_unlocking_title">Скоро отключится</string>
     <string name="anti_uninstall_status_unlocking_body">Защита отключится через %1$s.</string>
     <string name="anti_uninstall_summary_password">Мне понадобится мой пароль, чтобы отключить это.</string>
+    <string name="anti_uninstall_summary_password_settings_blocked">Приложение «Настройки» тоже заблокировано. Мне понадобится мой пароль, чтобы отключить это.</string>
     <string name="anti_uninstall_summary_cooldown">Я смогу отключить это после суточного ожидания и могу остановить ожидание в любой момент.</string>
     <string name="anti_uninstall_pick_mode">Как я отключу это позже?</string>
     <string name="anti_uninstall_mode_password_title">Пароль</string>
     <string name="anti_uninstall_mode_password_desc">Отключить сразу с помощью пароля, который знаю только я.</string>
+    <string name="anti_uninstall_block_settings">Также блокировать приложение «Настройки». Пока защита включена, «Настройки» будут закрываться. Это касается и экранов, где Curbox получает новые разрешения, и окна подключения Bluetooth. Отключите защиту паролем, чтобы снова открыть «Настройки».</string>
     <string name="anti_uninstall_mode_timed_title">По времени</string>
     <string name="anti_uninstall_mode_timed_desc">Отключается само после заданного числа дней.</string>
     <string name="anti_uninstall_mode_cooldown_title">Пока я справляюсь</string>

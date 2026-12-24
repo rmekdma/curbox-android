@@ -1272,6 +1272,7 @@
     <string name="anti_uninstall_status_unlocking_body">Protection turns off in %1$s.</string>
 
     <string name="anti_uninstall_summary_password">Your password is required to turn off protection.</string>
+    <string name="anti_uninstall_summary_password_settings_blocked">The Settings app is blocked too. Your password is required to turn off protection.</string>
     <plurals name="anti_uninstall_summary_timed">
         <item quantity="one">After you request it, protection turns off in %1$d day.</item>
         <item quantity="other">After you request it, protection turns off in %1$d days.</item>
@@ -1281,6 +1282,7 @@
     <string name="anti_uninstall_pick_mode">How should protection be turned off?</string>
     <string name="anti_uninstall_mode_password_title">Password</string>
     <string name="anti_uninstall_mode_password_desc">Turn off protection immediately with a password.</string>
+    <string name="anti_uninstall_block_settings">Also block the Settings app. Settings will close while protection is on. This includes screens that give Curbox new permissions and the Bluetooth pairing window. Turn off protection with your password to open Settings again.</string>
     <string name="anti_uninstall_mode_timed_title">Timed</string>
     <string name="anti_uninstall_mode_timed_desc">Turn off on its own after a set number of days.</string>
     <string name="anti_uninstall_mode_cooldown_title">One day wait</string>

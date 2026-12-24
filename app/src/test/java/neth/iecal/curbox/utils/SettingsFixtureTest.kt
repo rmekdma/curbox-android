@@ -138,6 +138,7 @@ class SettingsFixtureTest {
             ),
             settings.antiUninstallConfig2
         )
+        assertFalse(settings.antiUninstallConfig2.blockSettingsApp)
         assertEquals(
             mapOf(
                 "plugin-fx" to StoredPluginTime(

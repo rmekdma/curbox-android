@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
+import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.radiobutton.MaterialRadioButton
 import com.google.android.material.textfield.TextInputEditText
@@ -43,9 +44,11 @@ class AntiUninstallFragment : Fragment() {
 
     companion object {
         const val FRAGMENT_ID = "anti_uninstall"
+        private const val KEY_SELECTED_MODE = "selected_mode"
         private const val KEY_PENDING_MODE = "pending_mode"
         private const val KEY_PENDING_HASH = "pending_hash"
         private const val KEY_PENDING_DAYS = "pending_days"
+        private const val KEY_PENDING_BLOCK_SETTINGS = "pending_block_settings"
     }
 
     private lateinit var dataStore: DataStoreManager
@@ -58,6 +61,7 @@ class AntiUninstallFragment : Fragment() {
     private lateinit var radioPassword: MaterialRadioButton
     private lateinit var radioTimed: MaterialRadioButton
     private lateinit var radioCooldown: MaterialRadioButton
+    private lateinit var checkBlockSettings: MaterialCheckBox
     private lateinit var daysInputLayout: TextInputLayout
     private lateinit var daysInput: TextInputEditText
     private lateinit var cancelUnlockButton: MaterialButton
@@ -77,6 +81,7 @@ class AntiUninstallFragment : Fragment() {
     private var pendingMode = AntiUninstallMode.PASSWORD
     private var pendingHash = ""
     private var pendingDays = 7
+    private var pendingBlockSettings = false
 
     private val adminLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -99,9 +104,11 @@ class AntiUninstallFragment : Fragment() {
 
         // The system admin prompt can outlive our process, so the pending choice must survive it.
         savedInstanceState?.let {
+            selectedMode = AntiUninstallMode.valueOf(it.getString(KEY_SELECTED_MODE) ?: selectedMode.name)
             pendingMode = AntiUninstallMode.valueOf(it.getString(KEY_PENDING_MODE) ?: pendingMode.name)
             pendingHash = it.getString(KEY_PENDING_HASH) ?: pendingHash
             pendingDays = it.getInt(KEY_PENDING_DAYS, pendingDays)
+            pendingBlockSettings = it.getBoolean(KEY_PENDING_BLOCK_SETTINGS, pendingBlockSettings)
         }
 
         statusTitle = view.findViewById(R.id.text_status_title)
@@ -112,6 +119,7 @@ class AntiUninstallFragment : Fragment() {
         radioPassword = view.findViewById(R.id.radio_mode_password)
         radioTimed = view.findViewById(R.id.radio_mode_timed)
         radioCooldown = view.findViewById(R.id.radio_mode_cooldown)
+        checkBlockSettings = view.findViewById(R.id.check_block_settings)
         daysInputLayout = view.findViewById(R.id.input_layout_days)
         daysInput = view.findViewById(R.id.input_days)
         cancelUnlockButton = view.findViewById(R.id.btn_cancel_unlock)
@@ -119,7 +127,7 @@ class AntiUninstallFragment : Fragment() {
         view.findViewById<MaterialCardView>(R.id.card_mode_password).setOnClickListener { selectMode(AntiUninstallMode.PASSWORD) }
         view.findViewById<MaterialCardView>(R.id.card_mode_timed).setOnClickListener { selectMode(AntiUninstallMode.TIMED) }
         view.findViewById<MaterialCardView>(R.id.card_mode_cooldown).setOnClickListener { selectMode(AntiUninstallMode.COOLDOWN) }
-        selectMode(AntiUninstallMode.PASSWORD)
+        selectMode(selectedMode)
 
         view.findViewById<MaterialButton>(R.id.btn_enable).setOnClickListener { onEnableClicked() }
         view.findViewById<MaterialButton>(R.id.btn_turn_off).setOnClickListener { onTurnOffClicked() }
@@ -156,9 +164,11 @@ class AntiUninstallFragment : Fragment() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString(KEY_SELECTED_MODE, selectedMode.name)
         outState.putString(KEY_PENDING_MODE, pendingMode.name)
         outState.putString(KEY_PENDING_HASH, pendingHash)
         outState.putInt(KEY_PENDING_DAYS, pendingDays)
+        outState.putBoolean(KEY_PENDING_BLOCK_SETTINGS, pendingBlockSettings)
     }
 
     override fun onResume() {
@@ -177,6 +187,7 @@ class AntiUninstallFragment : Fragment() {
         radioTimed.isChecked = mode == AntiUninstallMode.TIMED
         radioCooldown.isChecked = mode == AntiUninstallMode.COOLDOWN
         daysInputLayout.isVisible = mode == AntiUninstallMode.TIMED
+        checkBlockSettings.isVisible = mode == AntiUninstallMode.PASSWORD
     }
 
     private fun render() {
@@ -204,7 +215,11 @@ class AntiUninstallFragment : Fragment() {
             groupProtected.isVisible = true
             groupUnlocking.isVisible = false
             statusTitle.text = getString(R.string.anti_uninstall_status_on_title)
-            statusBody.text = modeSummary(config)
+            statusBody.text = if (config.mode == AntiUninstallMode.PASSWORD && config.blockSettingsApp) {
+                getString(R.string.anti_uninstall_summary_password_settings_blocked)
+            } else {
+                modeSummary(config)
+            }
         } else {
             groupProtected.isVisible = false
             groupUnlocking.isVisible = true
@@ -230,6 +245,7 @@ class AntiUninstallFragment : Fragment() {
             AntiUninstallMode.PASSWORD -> showSetPasswordDialog { hash ->
                 pendingMode = AntiUninstallMode.PASSWORD
                 pendingHash = hash
+                pendingBlockSettings = checkBlockSettings.isChecked
                 requestAdminThenEnable()
             }
             AntiUninstallMode.TIMED -> {
@@ -282,7 +298,8 @@ class AntiUninstallFragment : Fragment() {
                     mode = pendingMode,
                     passwordHash = if (pendingMode == AntiUninstallMode.PASSWORD) pendingHash else "",
                     timedUnlockDays = if (pendingMode == AntiUninstallMode.TIMED) pendingDays else it.timedUnlockDays,
-                    unlockRequestedAtMs = 0L
+                    unlockRequestedAtMs = 0L,
+                    blockSettingsApp = pendingMode == AntiUninstallMode.PASSWORD && pendingBlockSettings
                 )
             }
             Toast.makeText(requireContext(), R.string.anti_uninstall_turned_on, Toast.LENGTH_SHORT).show()
