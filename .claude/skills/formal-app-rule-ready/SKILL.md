@@ -324,4 +324,5 @@ line은 `c04ccaf6` 표를 `remap_lines.py`로 옮겼고(바뀌지 않은 줄만 
   - **전의 통과는 이 코드의 증명이 아니었다.** `CollPost`는 받은 값을 늘 게시했다. 코드보다 낙관적인 model이라 `SettingsConverge`가 성립했다. 지금은 코드가 model과 같다. 옛 조건은 `DropGuard="acceptByReady"`로 넣었고 `vacuity-acceptbyready-converge`가 위반을 7 step으로 찾는다. **값을 버리는 조건문은 통과한다고 가정하지 말고 step으로 그린다.**
   - `b77cef35`: 화면의 확인 상태가 `GuardianScreenConfirmation` 값 하나가 됐다. `scr`의 `chk`, `fail`, `ck`, `cc`가 그 값의 `phase`, `checkId`, `askedConnectionId`다. step과 property는 그대로다.
   - `ab356dae`: debug test gate가 `GuardianEvaluationTestGate.kt`로 나갔다. `SettingsChangeGate.kt`는 `updateGated`의 판단을 옮긴 것이고 같은 `updateData` 안이라 `StoreWrite`는 한 step 그대로다. 저장된 지연 시간을 `MAX_DELAY_MINUTES`로 자르는 것만 새롭고 model은 시간을 그리지 않는다.
+  - 나머지 commit은 step에 닿지 않는다: `b65476ea`와 `3bdf9b0b`(보호자 화면과 승인 저장의 겹친 코드 정리. 저장은 같은 `updateData` 한 번이다), `eaf95551`(안 쓰는 import와 겹치는 parameter 제거), `settings-change-gate`의 6개(저장할 값을 정하는 판단을 옮겼다).
   - line: `remap_lines.py c29201d3 --write`로 옮기고 17곳을 코드를 다시 읽어 손으로 고쳤다. `GuardianDismissal.tla`의 `DS:`와 `BootReceiver:`는 지워진 broadcast를 `f461393e` 기준으로 가리키므로 옮기지 않는다.
