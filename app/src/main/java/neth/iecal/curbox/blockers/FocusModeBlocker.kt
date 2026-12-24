@@ -25,6 +25,7 @@ import neth.iecal.curbox.hardcoded.URL_BAR_ID_LIST
 import neth.iecal.curbox.services.AppBlockerService
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.AppSuspendHelper
+import neth.iecal.curbox.utils.DndRequest
 import neth.iecal.curbox.utils.TimerNotification
 import neth.iecal.curbox.utils.getCurrentKeyboardPackageName
 import neth.iecal.curbox.utils.getDefaultLauncherPackageName
@@ -82,7 +83,7 @@ class FocusModeBlocker : BaseBlocker() {
 
     @Volatile private var currentlySuspendedPackages = setOf<String>()
 
-    @Volatile private var isDndRequested = false
+    private val dndRequest = DndRequest { service.syncDndState() }
 
     // Tracks the active settings-watching coroutine so it can be cancelled on re-setup
     private var settingsJob: kotlinx.coroutines.Job? = null
@@ -111,13 +112,10 @@ class FocusModeBlocker : BaseBlocker() {
 
         currentlySuspendedPackages = newSuspendedPackages
         
-        if (isDndRequested != shouldDndBeOn) {
-            isDndRequested = shouldDndBeOn
-            service.syncDndState()
-        }
+        dndRequest.set(shouldDndBeOn)
     }
 
-    fun isDndRequested(): Boolean = isDndRequested
+    fun isDndRequested(): Boolean = dndRequest.isOn
 
     private fun turnOffFocusMode() {
         val groupId = focusModeData?.focusGroupData?.groupId
@@ -222,6 +220,7 @@ class FocusModeBlocker : BaseBlocker() {
     fun removeReceivers() {
         mainHandler.removeCallbacks(appInFrontCheck)
         settingsJob?.cancel()
+        containFeatureStep { dndRequest.end() }
         if (this::notificationManager.isInitialized) {
             notificationManager.release()
         }

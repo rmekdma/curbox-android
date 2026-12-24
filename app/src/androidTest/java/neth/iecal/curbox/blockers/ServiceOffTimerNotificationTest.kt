@@ -10,6 +10,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.google.gson.Gson
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import neth.iecal.curbox.anti_stimulants.AutoDnd
+import neth.iecal.curbox.data.models.AppTimeConfig
+import neth.iecal.curbox.data.models.AutoDndGroup
 import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.data.models.ManualFocusGroup
 import neth.iecal.curbox.services.AppBlockerService
@@ -24,12 +27,12 @@ import org.junit.runner.RunWith
 import java.util.UUID
 
 /**
- * Turning the blocking service off must leave no focus or short video timer notification, and the
- * turned off focus mode must not react to later changes.
+ * Turning the blocking service off must leave no focus or short video timer notification and no Do
+ * Not Disturb that Curbox asked for, and the turned off focus mode must not react to later changes.
  *
  * The focus tests add a focus group of their own that blocks no app and make it the running one,
- * then put those two settings back. No app is opened or suspended, and Do Not Disturb is only
- * recorded. Curbox's accessibility service must be off and Debug Curbox must be allowed to notify.
+ * then put those two settings back. The Auto DND test does the same with a group of its own. No app
+ * is opened or suspended, and Do Not Disturb is only recorded. Curbox's accessibility service must be off and Debug Curbox must be allowed to notify.
  */
 @RunWith(AndroidJUnit4::class)
 class ServiceOffTimerNotificationTest {
@@ -71,7 +74,43 @@ class ServiceOffTimerNotificationTest {
         startFocus(autoDnd = true)
         SystemClock.sleep(PAST_A_TICK_MS)
 
-        assertEquals("Do Not Disturb changes made by the turned off service", 0, service.dndSyncs)
+        assertEquals("Do Not Disturb changes made by the turned off service", emptyList<Boolean>(), service.dndAsked)
+    }
+
+    @Test
+    fun turningTheServiceOffDuringFocusEndsDoNotDisturb() = withFocusBlocker { turnOff, service ->
+        startFocus(autoDnd = true)
+        check(waitFor { service.dndAsked == listOf(true) }) { "focus mode asked ${service.dndAsked}" }
+
+        turnOff()
+
+        assertEquals("Do Not Disturb asked for", listOf(true, false), service.dndAsked)
+    }
+
+    @Test
+    fun turningTheServiceOffDuringAutoDndEndsDoNotDisturb() {
+        val before = runBlocking { store.data.first() }.autoDndGroups
+        val group = AutoDndGroup(groupName = GROUP_NAME, timeConfig = AppTimeConfig.allDay())
+        val autoDnd = AutoDnd()
+        try {
+            runBlocking { store.updateData { it.copy(autoDndGroups = listOf(group)) } }
+            lateinit var service: RecordingAppBlockerService
+            onMain {
+                service = RecordingAppBlockerService().apply {
+                    attach(context)
+                    isDndRequested = autoDnd::isDndRequested
+                }
+                autoDnd.setup(service)
+            }
+            check(waitFor { service.dndAsked == listOf(true) }) { "Auto DND asked ${service.dndAsked}" }
+
+            onMain { autoDnd.stop() }
+
+            assertEquals("Do Not Disturb asked for", listOf(true, false), service.dndAsked)
+        } finally {
+            onMain { autoDnd.stop() }
+            runBlocking { store.updateData { it.copy(autoDndGroups = before) } }
+        }
     }
 
     @Test
@@ -121,6 +160,7 @@ class ServiceOffTimerNotificationTest {
             onMain {
                 service = RecordingAppBlockerService().apply { attach(context) }
                 blocker = FocusModeBlocker()
+                service.isDndRequested = blocker::isDndRequested
                 blocker.setupFocusMode(service)
                 blocker.setupReceivers()
             }
@@ -183,12 +223,13 @@ class ServiceOffTimerNotificationTest {
     }
 
     private class RecordingAppBlockerService : AppBlockerService() {
-        @Volatile var dndSyncs = 0
+        @Volatile var dndAsked = emptyList<Boolean>()
+        var isDndRequested: () -> Boolean = { false }
 
         fun attach(context: Context) = attachBaseContext(context)
 
         override fun syncDndState() {
-            dndSyncs++
+            dndAsked = dndAsked + isDndRequested()
         }
     }
 
