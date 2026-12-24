@@ -514,8 +514,12 @@ class RestrictionEvaluatorAgreementTest {
             editModes(current, proposed, mode)
         )
         val decision = SettingsChangeGate(stored).decide(stored, change, world.ms(atMin))
-        // 보류한 변경도 때가 되면 저장되므로, 판정은 저장될 값으로 한다.
-        val live = applyTimeline(current, proposed, mode, world.ms(atMin))
+        // 바로 적용되면 gate가 저장한 값으로 판정한다. 보류한 변경도 때가 되면 저장되므로 그때의 값으로 판정한다.
+        val live = if (decision is GateDecision.Applied) {
+            decision.settings.appRuleSnapshot
+        } else {
+            applyTimeline(current, proposed, mode, world.ms(atMin))
+        }
         return Saved(decision is GateDecision.Applied, live)
     }
 
