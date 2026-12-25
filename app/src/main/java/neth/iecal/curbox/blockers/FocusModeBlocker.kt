@@ -140,6 +140,14 @@ class FocusModeBlocker : BaseBlocker() {
         updateSuspendedPackages(service)
     }
 
+    /** True when no time is left. Then the session is ended here. */
+    private fun endFocusModeIfOver(): Boolean {
+        val focus = focusModeData ?: return false
+        if (focus.endTimeInMillis > System.currentTimeMillis()) return false
+        turnOffFocusMode()
+        return true
+    }
+
     fun doFocusModeCheck(event: AccessibilityEvent?) {
         val packageName = event?.packageName?.toString() ?: return
         checkPackage(packageName, event.eventType)
@@ -155,10 +163,7 @@ class FocusModeBlocker : BaseBlocker() {
         val focus = focusModeData
         if (focus != null) {
             // First, because a blocked app in front returns below on every event.
-            if (focus.endTimeInMillis < System.currentTimeMillis()) {
-                turnOffFocusMode()
-                return
-            }
+            if (endFocusModeIfOver()) return
 
             if (focusModeSendsHome(focus.focusGroupData, homePackages, packageName, eventType)) {
                 service.pressHome()
@@ -306,10 +311,14 @@ class FocusModeBlocker : BaseBlocker() {
                     focusWebsitePatterns(effectiveGroup.keywords)
                 )
                 withContext(Dispatchers.Main) {
+                    val endTime = focusModeData!!.endTimeInMillis
                     notificationManager.startTimer(
-                        focusModeData!!.endTimeInMillis - System.currentTimeMillis(),
-                        timerId = "focus_mode",
-                        title = service.getString(R.string.notification_title_focus_mode_on)
+                        endTime - System.currentTimeMillis(),
+                        // A session with another end needs its own timer.
+                        timerId = "focus_mode:$endTime",
+                        title = service.getString(R.string.notification_title_focus_mode_on),
+                        // With the screen off no app sends a signal that would end the session.
+                        onFinishCallback = { containFeatureStep { endFocusModeIfOver() } }
                     )
                 }
             } else {
