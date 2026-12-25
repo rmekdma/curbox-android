@@ -85,6 +85,20 @@ function Remove-TodoSyntheticChild($State) {
     throw 'Synthetic registration remains.'
 }
 
+# Not force-stop: it leaves the package dropping broadcasts. The service must already be off.
+function Stop-DebugCurboxProcesses {
+    Invoke-TestDeviceShell -Command 'input keyevent 3' | Out-Null
+    $stopTimer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Invoke-TestDeviceShell -Command 'am kill neth.iecal.curbox.debug' | Out-Null
+        Start-Sleep -Milliseconds 500
+        $mainPid = Get-DeviceProcessPid -ProcessName 'neth.iecal.curbox.debug'
+        $servicePid = Get-DeviceProcessPid -ProcessName 'neth.iecal.curbox.debug:app_blocker_service'
+        if (-not $mainPid -and -not $servicePid) { return }
+    } while ($stopTimer.Elapsed.TotalSeconds -lt 15)
+    throw 'Debug processes did not stop.'
+}
+
 function Open-GrantForm {
     $ui = Wait-For-UI 'approval_add_time' 15
     if (-not (Tap-Node $ui 'resource-id="neth.iecal.curbox.debug:id/approval_add_time"' 'Change extra time')) { throw 'Cannot open extra time.' }
@@ -353,16 +367,7 @@ try {
     Invoke-TestDeviceShell -Command 'input keyevent 224'
     Invoke-TestDeviceShell -Command 'input keyevent 82'
     Disable-AccessibilityService | Out-Null
-    Invoke-TestDeviceShell -Command 'input keyevent 3'
-    Invoke-TestDeviceShell -Command 'am kill neth.iecal.curbox.debug'
-    $stopTimer = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        $mainPid = Get-DeviceProcessPid -ProcessName 'neth.iecal.curbox.debug'
-        $servicePid = Get-DeviceProcessPid -ProcessName 'neth.iecal.curbox.debug:app_blocker_service'
-        if (-not $mainPid -and -not $servicePid) { break }
-        Start-Sleep -Milliseconds 500
-    } while ($stopTimer.Elapsed.TotalSeconds -lt 15)
-    if ($mainPid -or $servicePid) { throw 'Debug processes did not stop before fixture setup.' }
+    Stop-DebugCurboxProcesses
     $fakeBackup = Backup-FakeLearningFiles
     $ruleId = 'test-todo-extra-time'
     $snapshot = New-RolloverAppRuleConfig -TargetPackage $TargetPackage -RuleId $ruleId -AllowedMinutes 0
@@ -435,7 +440,7 @@ try {
     if ($backupReady) { try { Clear-TestAppRules | Out-Null } catch { $cleanupErrors += $_.Exception.Message } }
     try { if ($fixtureWritten -or $childState.FixtureWritten) { Reset-LearningFixture } } catch { $cleanupErrors += $_.Exception.Message }
     $cold = $false
-    try { Disable-AccessibilityService | Out-Null; Invoke-TestDeviceShell -Command 'am force-stop neth.iecal.curbox.debug' | Out-Null; $cold = $true } catch { $cleanupErrors += $_.Exception.Message }
+    try { Disable-AccessibilityService | Out-Null; Stop-DebugCurboxProcesses; $cold = $true } catch { $cleanupErrors += $_.Exception.Message }
     try { if ($fakeBackup -and $cold) { Restore-FakeLearningFiles $fakeBackup } } catch { $cleanupErrors += $_.Exception.Message }
     if ($backupReady -and $cold) { try { Restore-DeviceSettings -BackupPath $backup | Out-Null } catch { $cleanupErrors += $_.Exception.Message } }
     if ($backupReady -and -not $cold) { $cleanupErrors += 'Settings restoration skipped because Debug was not stopped.' }

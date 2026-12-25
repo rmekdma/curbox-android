@@ -1035,7 +1035,8 @@ class AppRuleBlocker(
                     // that main already saw leave must not cover the app now in front.
                     val applied = dropDeniedVerdictsForGonePackages(
                         verdicts,
-                        latestPresenceEvidence
+                        latestPresenceEvidence,
+                        outcome.windowView.windowsRead
                     )
                     applied.keys.forEach { overlayDenials.remove(it) }
                     overlayDenials += denials.filterKeys { it in applied }

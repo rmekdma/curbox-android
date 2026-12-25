@@ -21,6 +21,7 @@ import neth.iecal.curbox.domain.apprules.ActiveRootFact
 import neth.iecal.curbox.domain.apprules.AppRuleEffects
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.ApplicationWindowsFact
+import neth.iecal.curbox.domain.apprules.BlockOverlayCoordinator
 import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.DeterministicForegroundObservationSource
 import neth.iecal.curbox.domain.apprules.DisplayState
@@ -29,6 +30,7 @@ import neth.iecal.curbox.domain.apprules.ForegroundFacts
 import neth.iecal.curbox.domain.apprules.ForegroundReadState
 import neth.iecal.curbox.domain.apprules.LiveRuleNotificationModel
 import neth.iecal.curbox.domain.apprules.ObservationKind
+import neth.iecal.curbox.domain.apprules.ObservationTrigger
 import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
 import org.junit.Assert.assertEquals
@@ -218,6 +220,38 @@ class AppRuleReadyOnFirstSettingsTest {
         check(ObservationKind.REFRESH in fixture.kinds) { "the screen was not read again" }
         assertTrue("the app in front is not covered", fixture.windows.isCovered(DENIED))
         assertEquals("the cover was lifted and put back", listOf(DENIED), fixture.windows.shown)
+    }
+
+    @Test
+    fun aRuleChangeRightAfterTheCoverLiftedDoesNotBlockTheAppThatLeft() = withDeniedAppCovered { fixture, input ->
+        fixture.awaitGuardianStart()
+        fixture.front = fixture.curboxPackage
+        // The app's own event arrives after it left, so it is the last event that names a package.
+        fixture.sendWindowEvent(DENIED)
+        awaitQuiescent(fixture.blocker)
+        fixture.runOnMain { fixture.blocker.onSchedulerWake() } // reads the screen, changes no rule
+        fixture.assertCoverGoesAway()
+        awaitQuiescent(fixture.blocker)
+        check(fixture.effects.homeCount.get() == 1) { "Home before the change: ${fixture.effects.homeCount}" }
+        check(fixture.effects.guardianStarts.get() == 1) { "starts before the change: ${fixture.effects.guardianStarts}" }
+
+        val unreadDenial = CountDownLatch(1)
+        fixture.blocker.decisionOutcomeSinkObserver = { outcome ->
+            if (outcome is DecisionOutcome.EnforcementOutcome &&
+                !outcome.windowView.windowsRead &&
+                outcome.packageDecisions.any { it.packageName == DENIED && !it.isAllowed }
+            ) {
+                unreadDenial.countDown()
+            }
+        }
+        check(input.changes.tryEmit(deniedSettings())) { "the change was not accepted" }
+        check(unreadDenial.await(WAIT_MS, TimeUnit.MILLISECONDS)) { "the rule change never denied the app" }
+        awaitQuiescent(fixture.blocker) // the result has been applied on main
+        Thread.sleep(LATE_POST_MS + BlockOverlayCoordinator.OPEN_DELAY_MS) // a second start would be due
+
+        assertEquals("covers", listOf(DENIED), fixture.windows.shown.toList())
+        assertEquals("Home presses", 1, fixture.effects.homeCount.get())
+        assertEquals("guardian starts", 1, fixture.effects.guardianStarts.get())
     }
 
     /** Home is essential here, as on a real device, so it never gets a verdict of its own. */
@@ -893,6 +927,7 @@ class AppRuleReadyOnFirstSettingsTest {
 
     private class RecordingEffects : AppRuleEffects {
         val homeCount = AtomicInteger()
+        val guardianStarts = AtomicInteger()
         val notices = CopyOnWriteArrayList<Boolean>()
 
         @Volatile var noticeFailure: RuntimeException? = null
@@ -906,7 +941,9 @@ class AppRuleReadyOnFirstSettingsTest {
             homeCount.incrementAndGet()
         }
 
-        override fun startActivity(intent: android.content.Intent) = Unit
+        override fun startActivity(intent: android.content.Intent) {
+            guardianStarts.incrementAndGet()
+        }
     }
 
     /** One spent session of [DENIED] today, so its one minute allowance is gone. */
@@ -968,7 +1005,7 @@ class AppRuleReadyOnFirstSettingsTest {
             val now = System.currentTimeMillis()
             val source = DeterministicForegroundObservationSource { trigger ->
                 kinds += trigger.kind
-                facts(trigger.requestedAtWallMs, trigger.requestedAtElapsedMs, trigger.kind, front, display, listed)
+                facts(trigger, front, display, listed)
             }
             blocker = AppRuleBlocker(
                 depsFactory = { host, context ->
@@ -1067,6 +1104,14 @@ class AppRuleReadyOnFirstSettingsTest {
             assertTrue("no notification was published", publications.isNotEmpty())
         }
 
+        val curboxPackage: String get() = service.packageName
+
+        fun awaitGuardianStart() {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+            while (effects.guardianStarts.get() == 0 && System.nanoTime() < deadline) Thread.sleep(10L)
+            assertTrue("the guardian screen was never started", effects.guardianStarts.get() > 0)
+        }
+
         fun awaitHome() {
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
             while (effects.homeCount.get() == 0 && System.nanoTime() < deadline) Thread.sleep(10L)
@@ -1110,20 +1155,20 @@ class AppRuleReadyOnFirstSettingsTest {
         )
 
         fun facts(
-            wallMs: Long,
-            elapsedMs: Long,
-            kind: ObservationKind,
+            trigger: ObservationTrigger,
             front: String?,
             display: DisplayState,
             listed: Set<String>?
         ): ForegroundFacts {
-            val eventPackage = front.takeIf { kind == ObservationKind.REAL_EVENT }
+            val wallMs = trigger.requestedAtWallMs
+            val elapsedMs = trigger.requestedAtElapsedMs
+            val eventPackage = trigger.eventPackage.takeIf { trigger.kind == ObservationKind.REAL_EVENT }
             val readState = if (front == null) ForegroundReadState.EMPTY else ForegroundReadState.AVAILABLE
             return ForegroundFacts(
                 capturedAtWallMs = wallMs,
                 capturedAtElapsedMs = elapsedMs,
                 signal = SignalFact(
-                    kind = kind,
+                    kind = trigger.kind,
                     eventPackage = eventPackage,
                     eventWallMs = eventPackage?.let { wallMs },
                     eventElapsedMs = eventPackage?.let { elapsedMs }
