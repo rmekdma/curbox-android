@@ -843,6 +843,11 @@ class AppRuleBlocker(
                     decisionOutcomeSinkObserver?.invoke(outcome)
                     // The whole body moves together so outcomes keep their arrival order.
                     postToOwner("decision outcome") {
+                    // Every outcome passes here, so a new kind cannot act for an ended connection
+                    // or a replaced worker. Revision and the rest differ by kind and stay below.
+                    if (!isReadyForChecks() || !workerInstanceMatches(workerInstanceToken)) {
+                        return@postToOwner
+                    }
                     when (outcome) {
                         is DecisionOutcome.EnforcementOutcome -> {
                             applyBlockOverlay(outcome, workerInstanceToken)
@@ -863,8 +868,7 @@ class AppRuleBlocker(
                             )
                         }
                         is DecisionOutcome.RestBoundaryReady -> {
-                            if (isReadyForChecks() && workerInstanceMatches(workerInstanceToken) &&
-                                outcome.lifecycleGeneration == currentLifecycleGeneration() &&
+                            if (outcome.lifecycleGeneration == currentLifecycleGeneration() &&
                                 outcome.runtimeRevision == latestRuntimeRevision
                             ) {
                                 if (outcome.dueAtWallMs == null) cancelScheduledRecheck(REST_WAKE_KEY)
@@ -885,7 +889,7 @@ class AppRuleBlocker(
                             )
                         }
                         is DecisionOutcome.SettlementFinished -> {
-                            onSettlementFinished(workerInstanceToken, outcome)
+                            onSettlementFinished(outcome)
                         }
                     }
                     }
@@ -2039,13 +2043,7 @@ class AppRuleBlocker(
         }
     }
 
-    private fun onSettlementFinished(
-        workerInstanceToken: AppRuleWorkerInstanceToken,
-        outcome: DecisionOutcome.SettlementFinished
-    ) {
-        if (!isReadyForChecks() || !workerInstanceMatches(workerInstanceToken)) {
-            return
-        }
+    private fun onSettlementFinished(outcome: DecisionOutcome.SettlementFinished) {
         if (outcome.succeeded && outcome.result?.committed == true) {
             noteSettlementStored(outcome.request.wallClockMs)
             startPluginSettlement()
