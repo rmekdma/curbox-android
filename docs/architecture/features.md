@@ -40,4 +40,4 @@ When an app rule denies the foreground app, `AppRuleBlocker` also covers that ap
 
 ## Service protection
 
-`ServiceWatchdogJob`, `utils/ServiceProtectionManager`, `receivers/BootReceiver`, and the `BaseBlockingService` heartbeat keep the accessibility service active. The watchdog only sees whether the accessibility setting is on. It does not notice a service that stopped while the setting stayed on. The heartbeat stores `appBlockerLastAliveMs`, but nothing reads it. Anti-uninstall UI lives in `ui/fragments/main/reducers/advanced/`.
+`ServiceWatchdogJob`, `utils/ServiceProtectionManager`, `receivers/BootReceiver`, and the `BaseBlockingService` heartbeat keep the accessibility service active. The watchdog only sees whether the accessibility setting is on. It does not notice a service that stopped while the setting stayed on. `appBlockerLastAliveMs` is an unused field of older versions. It stays because the stored format is unchanged. Anti-uninstall UI lives in `ui/fragments/main/reducers/advanced/`.

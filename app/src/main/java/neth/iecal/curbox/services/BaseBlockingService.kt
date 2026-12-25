@@ -54,7 +54,7 @@ open class BaseBlockingService : AccessibilityService() {
     }
 
     /**
-     * Writes the service's "alive" stamp and keeps the background execution exemptions fresh.
+     * Lands settings changes whose delay has run out, even when the UI is never opened.
      * Throttled so it runs at most twice a minute.
      */
     private fun maybeHeartbeat() {
@@ -65,19 +65,8 @@ open class BaseBlockingService : AccessibilityService() {
     }
 
     private suspend fun runHeartbeat() {
-        // Lands settings changes whose delay has run out, even when the UI is never opened
         try {
             dataStoreManager.applyDuePendingChanges()
-        } catch (_: Exception) {
-        }
-        try {
-            val config = dataStoreManager.settings.first().serviceProtectionConfig
-            if (!config.isEnabled) return
-
-            val nowMs = System.currentTimeMillis()
-            dataStoreManager.updateServiceProtectionConfig {
-                it.copy(appBlockerLastAliveMs = nowMs)
-            }
         } catch (_: Exception) {
         }
     }

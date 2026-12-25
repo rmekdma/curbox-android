@@ -15,6 +15,6 @@ data class ServiceProtectionConfig(
      */
     val selfHealWithShizuku: Boolean = true,
 
-    /** Last real time millis the service reported it was alive. */
+    /** Unused. Older versions stored when the service last reported it was alive. */
     val appBlockerLastAliveMs: Long = 0L
 )
