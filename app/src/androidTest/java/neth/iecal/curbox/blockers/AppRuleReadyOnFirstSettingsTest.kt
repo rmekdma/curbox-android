@@ -16,6 +16,7 @@ import neth.iecal.curbox.data.models.AppRuleScope
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.ForegroundSession
 import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.ActiveRootFact
 import neth.iecal.curbox.domain.apprules.AppRuleEffects
 import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
@@ -170,6 +171,56 @@ class AppRuleReadyOnFirstSettingsTest {
             assertTrue("the cover was lifted", fixture.windows.isCovered(DENIED))
             assertEquals("the cover blinked", shownBefore, fixture.windows.shown.size)
         }
+    }
+
+    @Test
+    fun theCoverGoesAwayAfterHomeWhenTheRulesChangeAtThatMoment() = withDeniedAppCovered { fixture, input ->
+        fixture.front = HOME
+        fixture.sendWindowEvent(HOME)
+        changeSettings(fixture, input, deniedSettings())
+
+        fixture.assertCoverGoesAway()
+    }
+
+    @Test
+    fun theCoverGoesAwayWhenTheRulesChangeBeforeTheHomeResultArrives() = withDeniedAppCovered { fixture, input ->
+        // Holds the Home result on the worker until the new rules were applied on main.
+        val held = AtomicInteger()
+        fixture.blocker.decisionOutcomeSinkObserver = { outcome ->
+            val home = (outcome as? DecisionOutcome.EnforcementOutcome)
+                ?.windowView?.applicationPackages == setOf(HOME)
+            if (home && held.getAndIncrement() == 0) {
+                val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (ObservationKind.REFRESH !in fixture.kinds && System.nanoTime() < end) Thread.sleep(5L)
+            }
+        }
+        fixture.front = HOME
+        fixture.sendWindowEvent(HOME)
+        check(input.changes.tryEmit(deniedSettings())) { "the change was not accepted" }
+
+        fixture.assertCoverGoesAway()
+        check(held.get() > 0 && ObservationKind.REFRESH in fixture.kinds) { "the race did not happen" }
+    }
+
+    /** Home is essential here, as on a real device, so it never gets a verdict of its own. */
+    private fun withDeniedAppCovered(test: (Fixture, GatedInput) -> Unit) {
+        val input = GatedInput(deniedSettings())
+        Fixture(listOf(input), essential = AtomicReference(setOf(HOME))).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            input.release()
+            awaitReady(fixture.blocker)
+            fixture.awaitCovered(DENIED)
+            awaitQuiescent(fixture.blocker)
+            test(fixture, input)
+        }
+    }
+
+    /** No further event comes, so the cover has to go by itself. */
+    private fun Fixture.assertCoverGoesAway() {
+        val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(COVER_LEFT_BEHIND_MS)
+        while (windows.isCovered(DENIED) && System.nanoTime() < end) Thread.sleep(20L)
+        assertFalse("Home is still covered", windows.isCovered(DENIED))
     }
 
     @Test
@@ -1012,6 +1063,8 @@ class AppRuleReadyOnFirstSettingsTest {
         const val DENIED = "com.example.denied"
         const val ALLOWED = "com.example.allowed"
         const val GROUP = "denied-group"
+        const val HOME = "com.example.home"
+        const val COVER_LEFT_BEHIND_MS = 5_000L
         const val WAIT_MS = 10_000L
         const val LATE_POST_MS = 300L
         const val SECOND_RETRY_WAIT_MS = 2_500L

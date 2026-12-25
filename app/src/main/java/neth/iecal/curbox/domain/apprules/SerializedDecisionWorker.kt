@@ -562,7 +562,7 @@ class SerializedDecisionWorker internal constructor(
                     } else {
                         PublicationStatus.DEFERRED
                     },
-                    windowView = ForegroundWindowView.from(request.observation)
+                    windowView = request.windowView()
                 )
             }
             return
@@ -649,7 +649,7 @@ class SerializedDecisionWorker internal constructor(
             packageDecisions = decisions,
             commitStatus = commitStatus,
             followUp = evaluable.firstOrNull()?.followUp ?: FollowUpKind.NONE,
-            windowView = ForegroundWindowView.from(request.observation),
+            windowView = request.windowView(),
             publicationStatus = PublicationStatus.PUBLISHED
         )
     }
@@ -1295,6 +1295,10 @@ class SerializedDecisionWorker internal constructor(
         }
     }
 
+
+    /** A rule change carries the display state only, so its empty window list was never read. */
+    private fun DecisionRequest.windowView(): ForegroundWindowView =
+        ForegroundWindowView.from(observation).copy(windowsRead = runtimePublication == null)
 
     private fun acceptRuntimePublication(request: DecisionRequest): AcceptedRuleRuntimeSnapshot? =
         synchronized(stateLock) {

@@ -7,11 +7,15 @@ package neth.iecal.curbox.domain.apprules
  *
  * [windowsReliable] is true only for a fresh, complete application window read. An empty or
  * partial read proves nothing about absence, so it never lifts a cover.
+ *
+ * [windowsRead] is false when nobody looked, as for a rule change. That says nothing about the
+ * screen, so it neither starts nor cancels a pending lift.
  */
 data class ForegroundWindowView(
     val displayState: DisplayState,
     val applicationPackages: Set<String>,
-    val windowsReliable: Boolean
+    val windowsReliable: Boolean,
+    val windowsRead: Boolean = true
 ) {
     companion object {
         /** Used when an outcome carries no window read, for example in older fixtures. */
@@ -186,8 +190,20 @@ class BlockOverlayCoordinator(
                 if (packageName in covered) startOpen(packageName)
             }
         }
+        if (view.windowsRead) trackMissing(view, nowMs, decided = verdicts.keys)
+    }
+
+    /**
+     * Starts or cancels a pending lift from a screen read on main. Decisions, the keyguard, and
+     * covers to put back stay with [onObservation].
+     */
+    fun onScreenRead(view: ForegroundWindowView, nowMs: Long) {
+        if (view.displayState == DisplayState.UNLOCKED) trackMissing(view, nowMs, decided = emptySet())
+    }
+
+    private fun trackMissing(view: ForegroundWindowView, nowMs: Long, decided: Set<String>) {
         var newlyMissing = false
-        covered.toList().filter { it !in verdicts }.forEach { packageName ->
+        covered.toList().filter { it !in decided }.forEach { packageName ->
             if (view.windowsReliable && packageName !in view.applicationPackages) {
                 if (missingSinceMs.putIfAbsent(packageName, nowMs) == null) newlyMissing = true
             } else {

@@ -86,6 +86,7 @@ import neth.iecal.curbox.domain.apprules.RecheckPlanUpdate
 import neth.iecal.curbox.domain.apprules.RuleRuntimeSnapshot
 import neth.iecal.curbox.domain.apprules.RuntimePublication
 import neth.iecal.curbox.domain.apprules.RuntimeRevision
+import neth.iecal.curbox.domain.apprules.ForegroundWindowView
 import neth.iecal.curbox.domain.apprules.AppRuleRolloverCoordinator
 import neth.iecal.curbox.domain.apprules.GuardianApprovalCoordinator
 import neth.iecal.curbox.domain.apprules.GuardianApprovalEvaluationRequest
@@ -1714,6 +1715,11 @@ class AppRuleBlocker(
                 event = null,
                 kind = observationKind
             ) ?: return
+            // Home gets no check below, so the cover would not hear that the denied app left.
+            blockOverlay?.onScreenRead(
+                ForegroundWindowView.from(facts),
+                observationElapsedRealtimeMs()
+            )
             val result = foregroundEvidenceModule.classify(facts, policy)
             val moduleVisiblePackages = result.outcomes
                 .filterIsInstance<ForegroundEvidenceOutcome.Visible>()
