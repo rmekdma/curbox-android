@@ -1,0 +1,2 @@
+# TLC full output differs on every run. results/*.tsv is the tracked table.
+results/*.txt

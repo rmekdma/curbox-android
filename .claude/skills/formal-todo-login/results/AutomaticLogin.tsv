@@ -1,0 +1,8 @@
+spec	label	constants	check	expect	result	match	distinct_states	depth
+AutomaticLogin	before-fix	MaxTok=4;MaxRef=2;LostClaim="fail";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NoFalseManualLogin	violated	violated	PASS	2570	13
+AutomaticLogin	fixed	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NoFalseManualLogin OneLoginAtATime NewestLoginStays	holds	holds	PASS	2727051	65
+AutomaticLogin	finding-shared	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT ManualLoginIsShared	violated	violated	PASS	13393	17
+AutomaticLogin	break-wait	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=TRUE;DropWriteGuard=FALSE	INVARIANT OneLoginAtATime	violated	violated	PASS	617	10
+AutomaticLogin	break-write	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=TRUE	INVARIANT NewestLoginStays	violated	violated	PASS	5667	15
+AutomaticLogin	reach-share	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NeverShares	violated	violated	PASS	1613	12
+AutomaticLogin	reach-late-ok	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NeverLateThenOk	violated	violated	PASS	682	10
