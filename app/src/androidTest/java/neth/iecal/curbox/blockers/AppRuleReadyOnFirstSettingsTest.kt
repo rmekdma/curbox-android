@@ -348,29 +348,17 @@ class AppRuleReadyOnFirstSettingsTest {
 
     @Test
     fun anOldBlockerWithAStuckRefreshDoesNotDelayANewBlockersReadiness() {
-        val stuck = AtomicBoolean(false)
-        val readerEntered = CountDownLatch(1)
-        val readerRelease = CountDownLatch(1)
-        val oldLaunchable = {
-            if (stuck.get()) {
-                readerEntered.countDown()
-                // Longer than every wait below, so the reader cannot free itself first.
-                readerRelease.await(WAIT_MS * 3, TimeUnit.MILLISECONDS)
-            }
-            setOf(DENIED, ALLOWED)
-        }
-        Fixture(listOf(GatedInput(deniedSettings())), launchableReader = oldLaunchable).use { old ->
+        val read = BlockedPackageReads(emptySet())
+        Fixture(listOf(GatedInput(deniedSettings())), essentialReader = read.reader).use { old ->
             Fixture(listOf(GatedInput(deniedSettings()))).use { new ->
                 try {
                     old.setup()
                     old.inputs[0].release()
                     awaitReady(old.blocker)
                     old.setupReceivers()
-                    stuck.set(true)
+                    read.blockNext()
                     old.sendRefreshBroadcast()
-                    check(readerEntered.await(WAIT_MS, TimeUnit.MILLISECONDS)) {
-                        "the old refresh never started"
-                    }
+                    read.awaitBlocked()
 
                     new.front = DENIED
                     new.setup()
@@ -380,7 +368,7 @@ class AppRuleReadyOnFirstSettingsTest {
 
                     assertEquals(listOf(DENIED), new.windows.shown.toList())
                 } finally {
-                    readerRelease.countDown()
+                    read.release()
                 }
             }
         }
@@ -566,9 +554,8 @@ class AppRuleReadyOnFirstSettingsTest {
 
     @Test
     fun aRefreshBroadcastWaitsForAnEarlierPackageReadThatIsStillRunning() {
-        val read = BlockedPackageReads(setOf(DENIED, ALLOWED))
-        val essential = AtomicReference(setOf(DENIED))
-        Fixture(listOf(GatedInput(deniedSettings())), essential, launchableReader = read.reader).use { fixture ->
+        val read = BlockedPackageReads(setOf(DENIED))
+        Fixture(listOf(GatedInput(deniedSettings())), essentialReader = read.reader).use { fixture ->
             fixture.front = DENIED
             fixture.setup()
             fixture.inputs[0].release()
@@ -583,7 +570,7 @@ class AppRuleReadyOnFirstSettingsTest {
                 read.awaitBlocked()
                 // The package scope no longer holds the app, so a refresh that read it now would
                 // cover the app.
-                essential.set(emptySet())
+                read.current = emptySet()
                 fixture.sendRefreshBroadcast()
                 Thread.sleep(LATE_POST_MS) // a request that overtakes would land within this time
                 awaitQuiescent(fixture.blocker)
@@ -604,11 +591,11 @@ class AppRuleReadyOnFirstSettingsTest {
 
     @Test
     fun aSettingsValueWaitsForAnEarlierPackageReadThatIsStillRunning() {
-        val read = BlockedPackageReads(setOf(DENIED, ALLOWED))
+        val read = BlockedPackageReads(emptySet())
         // Without rules the app on screen is allowed, so a cover can only come from the value
         // that arrives while the read runs.
         val input = GatedInput(Settings())
-        Fixture(listOf(input), launchableReader = read.reader).use { fixture ->
+        Fixture(listOf(input), essentialReader = read.reader).use { fixture ->
             fixture.front = DENIED
             fixture.setup()
             input.release()
@@ -798,7 +785,7 @@ class AppRuleReadyOnFirstSettingsTest {
         val inputs: List<GatedInput>,
         private val essential: AtomicReference<Set<String>> = AtomicReference(emptySet()),
         private val ownerPost: OwnerPost = MainHandlerOwnerPost(),
-        private val launchableReader: () -> Set<String> = { setOf(DENIED, ALLOWED) },
+        private val essentialReader: () -> Set<String> = { essential.get() },
         /** Replaces [inputs] for a test whose store is not a [GatedInput]. */
         private val otherInput: AppRuleSettingsInput? = null
     ) : AutoCloseable {
@@ -831,8 +818,8 @@ class AppRuleReadyOnFirstSettingsTest {
                         settingsInput = setups.getAndIncrement().let { otherInput ?: inputs[it] },
                         sessionRepository = SpentSessions(now),
                         packageScopeReader = AppRulePackageScopeReader(
-                            launchableReader = launchableReader,
-                            essentialReader = { essential.get() }
+                            launchableReader = { setOf(DENIED, ALLOWED) },
+                            essentialReader = essentialReader
                         ),
                         foregroundObservationSource = source,
                         effects = effects,

@@ -67,7 +67,6 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         }
 
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(TEST_PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(sampleSnapshot())
 
@@ -109,7 +108,6 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         }
 
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(TEST_PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(sampleSnapshot())
 
@@ -143,7 +141,6 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         }
 
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(TEST_PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(sampleSnapshot())
 

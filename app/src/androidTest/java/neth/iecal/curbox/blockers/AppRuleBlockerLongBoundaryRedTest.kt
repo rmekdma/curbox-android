@@ -358,7 +358,6 @@ class AppRuleBlockerLongBoundaryRedTest {
         )
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(TARGET_PACKAGE, OTHER_PACKAGE))
         setField(blocker, "overrideState", snapshot.overrideState)
         val coordinator = getField(blocker, "snapshot") as neth.iecal.curbox.domain.apprules.AppRuleSnapshotCoordinator
         coordinator.accept(snapshot.snapshot)

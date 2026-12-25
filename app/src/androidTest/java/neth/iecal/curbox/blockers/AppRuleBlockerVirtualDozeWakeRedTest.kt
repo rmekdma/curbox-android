@@ -110,7 +110,6 @@ class AppRuleBlockerVirtualDozeWakeRedTest {
         )
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(TARGET_PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshot)
 

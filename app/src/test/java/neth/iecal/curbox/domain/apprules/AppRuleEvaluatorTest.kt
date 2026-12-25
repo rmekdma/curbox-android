@@ -113,7 +113,7 @@ class AppRuleEvaluatorTest {
     }
 
     @Test
-    fun allAppsRuleIncludesForegroundPackageWhenLauncherListingOmitsIt() {
+    fun allAppsRuleCoversTheEvaluatedPackage() {
         val allAppsRule = AppRule(
             id = "global",
             name = "All apps lockdown",
@@ -130,10 +130,7 @@ class AppRuleEvaluatorTest {
             useDayId = "2026-08-17",
             sessions = emptyList(),
             nowMs = now,
-            zone = zone,
-            // A launcher snapshot can be non-empty while omitting the package currently in the
-            // foreground. That package must still be evaluated by an all-apps rule.
-            availablePackages = setOf("com.example.other")
+            zone = zone
         )
 
         assertFalse(result.isAllowed)
@@ -141,8 +138,8 @@ class AppRuleEvaluatorTest {
     }
 
     @Test
-    fun allAppsLimitKeepsTimeFromAnAppMissingInTheLauncherListing() {
-        // An app installed or removed today is missing from the listing while another is in front.
+    fun allAppsLimitKeepsTimeFromAnAppThatIsNotBeingEvaluated() {
+        // An app used earlier today, or removed since, still counts while another is in front.
         val result = evaluateAllAppsLimit(sessionPackage = "com.example.removed")
 
         assertFalse(result.isAllowed)
@@ -195,7 +192,6 @@ class AppRuleEvaluatorTest {
         sessions = listOf(session(sessionPackage, 30 * 60_000L)),
         nowMs = now,
         zone = zone,
-        availablePackages = setOf("com.example.reader"),
         essentialExcludedPackages = essentialPackages
     )
 
@@ -230,8 +226,6 @@ class AppRuleEvaluatorTest {
             sessions = listOf(session("com.example.reader", 2 * 60_000L)),
             nowMs = now,
             zone = zone,
-            // The non-empty launcher listing omits the app currently being used.
-            availablePackages = setOf("com.example.other"),
             overrides = AppRuleOverrideState(
                 useDayId = useDayId,
                 grants = listOf(
@@ -485,8 +479,7 @@ class AppRuleEvaluatorTest {
             "2026-08-17",
             emptyList(),
             now,
-            zone,
-            availablePackages = setOf("com.example.reader", "com.example.notes", "com.example.future")
+            zone
         )
         val excludedResult = AppRuleEvaluator.evaluate(
             snapshot,
@@ -494,8 +487,7 @@ class AppRuleEvaluatorTest {
             "2026-08-17",
             emptyList(),
             now,
-            zone,
-            availablePackages = setOf("com.example.reader", "com.example.notes", "com.example.future")
+            zone
         )
 
         assertFalse(included.isAllowed)
@@ -516,7 +508,6 @@ class AppRuleEvaluatorTest {
             emptyList(),
             now,
             zone,
-            availablePackages = setOf("com.android.systemui", "com.example.reader"),
             essentialExcludedPackages = setOf("com.android.systemui")
         )
 
@@ -543,7 +534,6 @@ class AppRuleEvaluatorTest {
             sessions = emptyList(),
             nowMs = now,
             zone = zone,
-            availablePackages = setOf("com.example.reader"),
             essentialExcludedPackages = setOf("com.android.systemui")
         )
 
@@ -599,8 +589,7 @@ class AppRuleEvaluatorTest {
             "2026-08-17",
             listOf(session),
             Instant.parse("2026-08-18T01:30:00Z").toEpochMilli(),
-            zone,
-            availablePackages = setOf("com.example.reader", "com.example.notes", "com.example.future")
+            zone
         )
 
         assertEquals(3 * 60 * 60_000L, result.evaluations.single().usedMillis)
@@ -857,8 +846,7 @@ class AppRuleEvaluatorTest {
             sessions = emptyList(),
             nowMs = saturdayEvening,
             zone = zone,
-            overrides = overrides,
-            availablePackages = setOf("com.example.reader")
+            overrides = overrides
         )
         assertTrue(evalBeforeBedtime.isAllowed)
 
@@ -877,8 +865,7 @@ class AppRuleEvaluatorTest {
             sessions = listOf(sessionBeforeBedtime),
             nowMs = pastBedtime,
             zone = zone,
-            overrides = overrides,
-            availablePackages = setOf("com.example.reader")
+            overrides = overrides
         )
         assertFalse(evalAtBedtime.isAllowed)
         assertEquals(listOf("bedtime-lockdown"), evalAtBedtime.denyingRules.map { it.ruleId })

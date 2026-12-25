@@ -161,9 +161,7 @@ class AppRuleScheduleCompositeTest {
             useDayId = "2026-08-17",
             sessions = emptyList(),
             nowMs = now,
-            zone = zone,
-            // A non-empty launcher listing may omit the package currently in the foreground.
-            availablePackages = setOf("com.example.other")
+            zone = zone
         )
 
         val plan = AppRuleRecheckPlanner.nextPlan(
@@ -202,8 +200,7 @@ class AppRuleScheduleCompositeTest {
             sessions = emptyList(),
             nowMs = now,
             zone = zone,
-            useDayCalculator = calculator,
-            availablePackages = setOf("com.example.reader")
+            useDayCalculator = calculator
         )
 
         val plan = AppRuleRecheckPlanner.nextPlan(
@@ -297,8 +294,7 @@ class AppRuleScheduleCompositeTest {
             sessions = emptyList(),
             nowMs = now,
             zone = zone,
-            useDayCalculator = calculator,
-            availablePackages = setOf("com.example.reader", "com.example.other")
+            useDayCalculator = calculator
         )
         // Skip for unrelated rule ending in 5 minutes
         val overrideState = AppRuleOverrideState(

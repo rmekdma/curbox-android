@@ -2986,7 +2986,6 @@ class SerializedDecisionWorkerTest {
                     grants = grants,
                     skips = skips
                 ),
-                launchablePackages = setOf(TARGET_PACKAGE),
                 usageTrackingDecision = AppUsageTrackingPolicy.decide(true, true)
             ),
             runtimeRevision = revision
@@ -3042,7 +3041,6 @@ class SerializedDecisionWorkerTest {
         ),
         resetTime = UseDayResetTime(),
         useDayGenerationStartedAtMs = 0L,
-        launchablePackages = setOf(TARGET_PACKAGE, OTHER_PACKAGE),
         evidencePolicy = ForegroundEvidencePolicySnapshot(),
         usageTrackingDecision = usageTrackingDecision
     )

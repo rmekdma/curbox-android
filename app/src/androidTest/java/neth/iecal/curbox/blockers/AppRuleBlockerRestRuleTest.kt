@@ -411,7 +411,6 @@ class AppRuleBlockerRestRuleTest {
             setField(blocker, "sessionRepository", repository)
             setField(blocker, "enforcement", AppRuleEnforcement(repository))
             setField(blocker, "setupReady", true)
-            setField(blocker, "launchablePackages", setOf(READER, GAME))
             setField(blocker, "serviceConnectionId", CONNECTION)
             snapshots.accept(appliedSnapshot)
             installStoredSettingsInput(blocker, store)

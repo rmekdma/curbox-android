@@ -17,7 +17,6 @@ object LiveRuleNotificationStateCalculator {
         zone: ZoneId = ZoneId.systemDefault(),
         useDayCalculator: UseDayCalculator = ConfigurableUseDayCalculator(zone),
         useDayGenerationStartedAtMs: Long = 0L,
-        availablePackages: Set<String> = emptySet(),
         essentialExcludedPackages: Set<String> = emptySet(),
         overrides: AppRuleOverrideState = AppRuleOverrideState()
     ): List<LiveRuleNotificationItem> {
@@ -36,7 +35,6 @@ object LiveRuleNotificationStateCalculator {
                 zone = zone,
                 useDayCalculator = useDayCalculator,
                 useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
-                availablePackages = availablePackages,
                 essentialExcludedPackages = essentialExcludedPackages,
                 overrides = overrides
             )
@@ -49,7 +47,6 @@ object LiveRuleNotificationStateCalculator {
             val targetPackages = membershipResolver.targetPackagesAt(
                 rule = rule,
                 atMs = nowMs,
-                launchablePackages = availablePackages,
                 essentialExcludedPackages = essentialExcludedPackages
             )
 

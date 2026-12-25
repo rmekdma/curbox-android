@@ -34,7 +34,6 @@ class AppRuleEnforcement(
         nowMs: Long,
         calculator: UseDayCalculator = useDayCalculator,
         useDayGenerationStartedAtMs: Long = 0L,
-        availablePackages: Set<String> = emptySet(),
         essentialExcludedPackages: Set<String> = emptySet(),
         overrides: AppRuleOverrideState = AppRuleOverrideState()
     ): AppRulesEvaluation = AppRuleEvaluator.evaluate(
@@ -46,7 +45,6 @@ class AppRuleEnforcement(
         zone = zone,
         useDayCalculator = calculator,
         useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
-        availablePackages = availablePackages,
         essentialExcludedPackages = essentialExcludedPackages,
         overrides = overrides
     )
@@ -62,7 +60,6 @@ class AppRuleEnforcement(
         nowMs: Long,
         calculator: UseDayCalculator = useDayCalculator,
         useDayGenerationStartedAtMs: Long = 0L,
-        availablePackages: Set<String> = emptySet(),
         essentialExcludedPackages: Set<String> = emptySet(),
         overrides: AppRuleOverrideState = AppRuleOverrideState(),
         onNonFatalError: (Throwable) -> Unit = {}
@@ -75,7 +72,6 @@ class AppRuleEnforcement(
                 nowMs,
                 calculator,
                 useDayGenerationStartedAtMs,
-                availablePackages,
                 essentialExcludedPackages,
                 overrides
             )

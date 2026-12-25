@@ -74,7 +74,6 @@ object AppRuleEvaluator {
         zone: ZoneId = ZoneId.systemDefault(),
         useDayCalculator: UseDayCalculator = ConfigurableUseDayCalculator(zone),
         useDayGenerationStartedAtMs: Long = 0L,
-        availablePackages: Set<String> = emptySet(),
         essentialExcludedPackages: Set<String> = emptySet(),
         overrides: AppRuleOverrideState = AppRuleOverrideState()
     ): AppRulesEvaluation {
@@ -100,17 +99,14 @@ object AppRuleEvaluator {
 
         val sessionList = sessions.toList()
         val membershipResolver = AppRuleMembershipResolver(snapshot)
-        // LauncherApps can omit the package that is currently visible (for example while an OEM
-        // launcher refreshes its list). Pass that event package as an all-apps-only fallback so a
-        // non-empty but stale listing cannot make an otherwise applicable rule disappear without
-        // expanding explicit group scopes or the launchable package contract.
+        // The evaluated package is the only package an all-apps scope needs here. It is passed as
+        // the foreground fallback, which does not expand explicit group scopes.
         val evaluations = snapshot.appRules
             .filter { it.isActive }
             .mapNotNull { rule ->
                 val packages = membershipResolver.targetPackagesAt(
                     rule = rule,
                     atMs = nowMs,
-                    launchablePackages = availablePackages,
                     essentialExcludedPackages = essentialExcludedPackages,
                     foregroundPackageFallback = packageName
                 )
@@ -474,7 +470,6 @@ object AppRuleEvaluator {
         resetTime: UseDayResetTime,
         zone: ZoneId = ZoneId.systemDefault(),
         useDayGenerationStartedAtMs: Long = 0L,
-        availablePackages: Set<String> = emptySet(),
         essentialExcludedPackages: Set<String> = emptySet(),
         overrides: AppRuleOverrideState = AppRuleOverrideState()
     ): AppRulesEvaluation = evaluate(
@@ -486,7 +481,6 @@ object AppRuleEvaluator {
         zone = zone,
         useDayCalculator = ConfigurableUseDayCalculator(zone, resetTime),
         useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
-        availablePackages = availablePackages,
         essentialExcludedPackages = essentialExcludedPackages,
         overrides = overrides
     )
@@ -500,7 +494,6 @@ object AppRuleEvaluator {
         resetTime: UseDayResetTime,
         zone: ZoneId = ZoneId.systemDefault(),
         useDayGenerationStartedAtMs: Long = 0L,
-        availablePackages: Set<String> = emptySet(),
         essentialExcludedPackages: Set<String> = emptySet(),
         overrides: AppRuleOverrideState = AppRuleOverrideState()
     ): AppRulesEvaluation = evaluateWithResetTime(
@@ -512,7 +505,6 @@ object AppRuleEvaluator {
         resetTime = resetTime,
         zone = zone,
         useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
-        availablePackages = availablePackages,
         essentialExcludedPackages = essentialExcludedPackages,
         overrides = overrides
     )

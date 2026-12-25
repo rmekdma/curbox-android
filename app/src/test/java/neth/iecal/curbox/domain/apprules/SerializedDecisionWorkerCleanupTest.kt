@@ -209,8 +209,7 @@ class SerializedDecisionWorkerCleanupTest {
                 RuleRuntimeSnapshot(
                     snapshot = accepted.appRuleSnapshot,
                     resetTime = UseDayResetTime(accepted.useDayResetHour, accepted.useDayResetMinute),
-                    useDayGenerationStartedAtMs = accepted.useDayGenerationStartedAtMs,
-                    launchablePackages = setOf(OPEN, BLOCKED)
+                    useDayGenerationStartedAtMs = accepted.useDayGenerationStartedAtMs
                 ),
                 RuntimeRevision(1L)
             ),

@@ -152,8 +152,7 @@ class AppRuleRolloverLifecycleE2ETest {
             nowMs = saturdayAfternoon,
             zone = zone,
             useDayCalculator = calculator,
-            overrides = saturdayOverrides,
-            availablePackages = setOf("com.game.app")
+            overrides = saturdayOverrides
         )
         assertFalse(satEvalLocked.isAllowed)
         assertTrue(satEvalLocked.evaluations.first { it.ruleId == gameRule.id }.isAllowanceExhausted)
@@ -166,8 +165,7 @@ class AppRuleRolloverLifecycleE2ETest {
             nowMs = saturdayAfternoon,
             zone = zone,
             useDayCalculator = calculator,
-            overrides = saturdayOverrides,
-            availablePackages = setOf("com.game.app")
+            overrides = saturdayOverrides
         )
         val satGameNotifLocked = satNotifItemsLocked.first { it.ruleId == gameRule.id }
         assertTrue(satGameNotifLocked.isAllowanceExhausted)
@@ -204,8 +202,7 @@ class AppRuleRolloverLifecycleE2ETest {
             nowMs = satApprovalTime + 1000L,
             zone = zone,
             useDayCalculator = calculator,
-            overrides = saturdayOverrides,
-            availablePackages = setOf("com.game.app")
+            overrides = saturdayOverrides
         )
         assertTrue(satEvalUnlocked.isAllowed)
         val gameEvalUnlocked = satEvalUnlocked.evaluations.first { it.ruleId == gameRule.id }
@@ -220,8 +217,7 @@ class AppRuleRolloverLifecycleE2ETest {
             nowMs = satApprovalTime + 1000L,
             zone = zone,
             useDayCalculator = calculator,
-            overrides = saturdayOverrides,
-            availablePackages = setOf("com.game.app")
+            overrides = saturdayOverrides
         )
         val satGameNotifUnlocked = satNotifItemsUnlocked.first { it.ruleId == gameRule.id }
         assertEquals(80L, satGameNotifUnlocked.totalAllowedMinutes)
@@ -251,8 +247,7 @@ class AppRuleRolloverLifecycleE2ETest {
             nowMs = satBedtime,
             zone = zone,
             useDayCalculator = calculator,
-            overrides = saturdayOverrides,
-            availablePackages = setOf("com.game.app")
+            overrides = saturdayOverrides
         )
         assertFalse(satEvalBedtime.isAllowed)
         assertEquals(listOf("bedtime-lockdown"), satEvalBedtime.denyingRules.map { it.ruleId })

@@ -30,7 +30,6 @@ data class RuleRuntimeSnapshot(
     val resetTime: UseDayResetTime = UseDayResetTime(),
     val useDayGenerationStartedAtMs: Long = 0L,
     val overrideState: AppRuleOverrideState = AppRuleOverrideState(),
-    val launchablePackages: Set<String> = emptySet(),
     val evidencePolicy: ForegroundEvidencePolicySnapshot = ForegroundEvidencePolicySnapshot(),
     val usageTrackingDecision: AppUsageTrackingDecision = AppUsageTrackingPolicy.decide(
         statisticsTrackingEnabled = true,
@@ -737,7 +736,6 @@ class SerializedDecisionWorker internal constructor(
                     nowMs = request.observation.capturedAtWallMs,
                     calculator = calculator,
                     useDayGenerationStartedAtMs = accepted.runtime.useDayGenerationStartedAtMs,
-                    availablePackages = accepted.runtime.launchablePackages,
                     essentialExcludedPackages = accepted.runtime.evidencePolicy.essentialPackages,
                     overrides = accepted.runtime.overrideState
                 )) {
@@ -754,7 +752,6 @@ class SerializedDecisionWorker internal constructor(
                         nowMs = request.observation.capturedAtWallMs,
                         calculator = calculator,
                         useDayGenerationStartedAtMs = accepted.runtime.useDayGenerationStartedAtMs,
-                        availablePackages = accepted.runtime.launchablePackages,
                         essentialPackages = accepted.runtime.evidencePolicy.essentialPackages,
                         overrides = accepted.runtime.overrideState
                     )
@@ -868,7 +865,6 @@ class SerializedDecisionWorker internal constructor(
             nowMs = request.capturedAtWallMs,
             calculator = calculator,
             useDayGenerationStartedAtMs = runtime.useDayGenerationStartedAtMs,
-            availablePackages = runtime.launchablePackages,
             essentialExcludedPackages = runtime.evidencePolicy.essentialPackages,
             overrides = runtime.overrideState
         )
@@ -930,7 +926,6 @@ class SerializedDecisionWorker internal constructor(
             nowMs = request.capturedAtWallMs,
             calculator = calculator,
             useDayGenerationStartedAtMs = accepted.runtime.useDayGenerationStartedAtMs,
-            availablePackages = accepted.runtime.launchablePackages,
             essentialExcludedPackages = accepted.runtime.evidencePolicy.essentialPackages,
             overrides = accepted.runtime.overrideState
         )) {
@@ -1087,7 +1082,6 @@ class SerializedDecisionWorker internal constructor(
         nowMs: Long,
         calculator: ConfigurableUseDayCalculator,
         useDayGenerationStartedAtMs: Long,
-        availablePackages: Set<String>,
         essentialPackages: Set<String>,
         overrides: AppRuleOverrideState
     ): AppRulesEvaluation {
@@ -1100,7 +1094,6 @@ class SerializedDecisionWorker internal constructor(
             zone = calculator.zone,
             useDayCalculator = calculator,
             useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
-            availablePackages = availablePackages,
             essentialExcludedPackages = essentialPackages,
             overrides = overrides
         )
@@ -1131,7 +1124,6 @@ class SerializedDecisionWorker internal constructor(
         nowMs: Long,
         calculator: ConfigurableUseDayCalculator,
         useDayGenerationStartedAtMs: Long,
-        availablePackages: Set<String>,
         essentialExcludedPackages: Set<String>,
         overrides: AppRuleOverrideState
     ): SafeAppRuleEvaluationResult? {
@@ -1148,7 +1140,6 @@ class SerializedDecisionWorker internal constructor(
                     nowMs = nowMs,
                     calculator = calculator,
                     useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
-                    availablePackages = availablePackages,
                     essentialExcludedPackages = essentialExcludedPackages,
                     overrides = overrides,
                     onNonFatalError = ::reportNonFatal
@@ -1193,8 +1184,8 @@ class SerializedDecisionWorker internal constructor(
         val modes = runtime.snapshot.appRules.filter { it.id in configs }.associate { rule ->
             val using = observedPackage?.let { packageName ->
                 packageName.isNotEmpty() && packageName in rule.effectiveScope().resolve(
-                    runtime.snapshot.appGroups, runtime.launchablePackages,
-                    runtime.evidencePolicy.essentialPackages,
+                    runtime.snapshot.appGroups,
+                    essentialExcludedPackages = runtime.evidencePolicy.essentialPackages,
                     atMs = facts.capturedAtWallMs,
                     foregroundPackageFallback = packageName
                 )
