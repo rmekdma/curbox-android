@@ -58,7 +58,6 @@ data class RuntimePublication(
 /** Immutable value handed from an observation adapter to the worker queue. */
 data class DecisionRequest(
     val sourceOrderIdentity: SourceOrderIdentity,
-    val lifecycleGeneration: LifecycleGeneration,
     val reason: ObservationKind,
     val observation: ForegroundFacts,
     val runtimePublication: RuntimePublication? = null,
@@ -69,7 +68,6 @@ data class DecisionRequest(
 data class GuardianDismissalRequest(
     val screenRequestId: String,
     val packageName: String,
-    val lifecycleGeneration: LifecycleGeneration,
     val capturedAtWallMs: Long,
     val capturedAtElapsedMs: Long
 )
@@ -77,7 +75,6 @@ data class GuardianDismissalRequest(
 /** An explicit guardian-target check that does not claim the app is visible. */
 data class GuardianApprovalEvaluationRequest(
     val sourceOrderIdentity: SourceOrderIdentity,
-    val lifecycleGeneration: LifecycleGeneration,
     val screenRequestId: String,
     val operationId: String,
     val checkId: String,
@@ -110,7 +107,6 @@ enum class GuardianApprovalEvaluationStatus {
 enum class SubmissionResult {
     ACCEPTED,
     REJECTED_NOT_READY,
-    REJECTED_STALE,
     REJECTED_OVERLAP
 }
 
@@ -157,7 +153,6 @@ enum class PublicationStatus {
 sealed class DecisionOutcome {
     data class EnforcementOutcome(
         val sourceOrderIdentity: SourceOrderIdentity,
-        val lifecycleGeneration: LifecycleGeneration,
         val acceptedRuntimeRevision: RuntimeRevision,
         val packageDecisions: List<PackageDecision>,
         val commitStatus: CommitStatus,
@@ -190,7 +185,6 @@ sealed class DecisionOutcome {
     ) : DecisionOutcome()
 
     data class RestBoundaryReady(
-        val lifecycleGeneration: LifecycleGeneration,
         val runtimeRevision: RuntimeRevision,
         val dueAtWallMs: Long?
     ) : DecisionOutcome()
@@ -224,7 +218,6 @@ data class SettlementRequest(
 /** Worker-owned boundary derivation handed to the scheduler adapter as immutable values. */
 data class RecheckPlanUpdate(
     val sourceOrderIdentity: SourceOrderIdentity,
-    val lifecycleGeneration: LifecycleGeneration,
     val acceptedRuntimeRevision: RuntimeRevision,
     val packageName: String,
     val plan: AppRuleRecheckPlan?,
@@ -240,13 +233,11 @@ enum class StopReason {
 sealed class StopRequest {
     abstract val requestedAtElapsedMs: Long
     abstract val reason: StopReason
-    abstract val lifecycleGeneration: LifecycleGeneration
 }
 
 data class RecoveryOnlyStop(
     override val requestedAtElapsedMs: Long,
-    override val reason: StopReason,
-    override val lifecycleGeneration: LifecycleGeneration
+    override val reason: StopReason
 ) : StopRequest() {
     init {
         require(requestedAtElapsedMs >= 0L) { "elapsed time must not be negative" }
@@ -266,8 +257,7 @@ data class TotalDrainDeadline(
 data class DeadlineDrainStop(
     override val requestedAtElapsedMs: Long,
     val deadline: TotalDrainDeadline,
-    override val reason: StopReason,
-    override val lifecycleGeneration: LifecycleGeneration
+    override val reason: StopReason
 ) : StopRequest() {
     init {
         require(requestedAtElapsedMs >= 0L) { "elapsed time must not be negative" }
@@ -309,7 +299,6 @@ internal data class WorkerDrainSnapshot(
  * stay implementation details of this serialized owner.
  */
 class SerializedDecisionWorker internal constructor(
-    lifecycleGeneration: LifecycleGeneration,
     acceptedRuntime: AcceptedRuleRuntimeSnapshot,
     private val repository: CurrentUseDaySessionRepository,
     private val outcomeSink: DecisionOutcomeSink,
@@ -362,9 +351,8 @@ class SerializedDecisionWorker internal constructor(
     private val pendingUsageResetPackages = mutableSetOf<String>()
     private val wallClockBoundaries = mutableMapOf<String, Long>()
     private val boundarySourceOrderIdentities = mutableMapOf<String, SourceOrderIdentity>()
-    private var currentLifecycleGeneration = lifecycleGeneration
     @Volatile private var currentAcceptedRuntime = acceptedRuntime
-    private var evidenceModule = ForegroundEvidenceModule()
+    private val evidenceModule = ForegroundEvidenceModule()
     private var presenceEvidence = ForegroundPresenceEvidence()
     private val sessionPersistence = SerializedForegroundSessionPersistence(
         repository,
@@ -453,9 +441,6 @@ class SerializedDecisionWorker internal constructor(
                 accepting.set(false)
                 return SubmissionResult.REJECTED_NOT_READY
             }
-            if (request.lifecycleGeneration != currentLifecycleGeneration) {
-                return SubmissionResult.REJECTED_STALE
-            }
             queuedWorkCount.incrementAndGet()
             return if (requests.trySend(Work.Decision(request)).isSuccess) {
                 SubmissionResult.ACCEPTED
@@ -469,23 +454,15 @@ class SerializedDecisionWorker internal constructor(
     /** Queues a target-only rule check behind settings publications in this worker. */
     fun submitGuardianApprovalEvaluation(
         request: GuardianApprovalEvaluationRequest
-    ): SubmissionResult = submitGuardianWork(
-        request.lifecycleGeneration, Work.GuardianApproval(request)
-    )
+    ): SubmissionResult = submitGuardianWork(Work.GuardianApproval(request))
 
     fun submitGuardianDismissal(request: GuardianDismissalRequest): SubmissionResult =
-        submitGuardianWork(request.lifecycleGeneration, Work.GuardianDismissal(request))
+        submitGuardianWork(Work.GuardianDismissal(request))
 
-    private fun submitGuardianWork(
-        lifecycleGeneration: LifecycleGeneration,
-        work: Work
-    ): SubmissionResult = synchronized(stateLock) {
+    private fun submitGuardianWork(work: Work): SubmissionResult = synchronized(stateLock) {
         if (!accepting.get() || !workerJob.isActive) {
             accepting.set(false)
             return@synchronized SubmissionResult.REJECTED_NOT_READY
-        }
-        if (lifecycleGeneration != currentLifecycleGeneration) {
-            return@synchronized SubmissionResult.REJECTED_STALE
         }
         queuedWorkCount.incrementAndGet()
         if (requests.trySend(work).isSuccess) {
@@ -541,26 +518,6 @@ class SerializedDecisionWorker internal constructor(
     }
 
 
-    /**
-     * Installs a new connection generation. The lifecycle owner supplies both typed values; the
-     * worker never allocates or numerically compares either ordering domain.
-     */
-    internal fun beginLifecycle(
-        lifecycleGeneration: LifecycleGeneration,
-        acceptedRuntime: AcceptedRuleRuntimeSnapshot
-    ) {
-        synchronized(stateLock) {
-            currentLifecycleGeneration = lifecycleGeneration
-            currentAcceptedRuntime = acceptedRuntime
-            evidenceModule = ForegroundEvidenceModule()
-            presenceEvidence = ForegroundPresenceEvidence()
-            sessionPersistence.clear()
-            wallClockBoundaries.clear()
-            boundarySourceOrderIdentities.clear()
-            accepting.set(workerJob.isActive)
-        }
-    }
-
     /** True only while this worker can still consume queued foreground work. */
     internal fun isReadyForSubmission(): Boolean =
         accepting.get() && workerJob.isActive
@@ -572,8 +529,9 @@ class SerializedDecisionWorker internal constructor(
     )
 
     /** Production currently uses recovery-only stop; it invalidates publication immediately. */
+    @Suppress("UNUSED_PARAMETER") // The request picks this stop mode by its type.
     fun stop(request: RecoveryOnlyStop): DrainResult.RecoveryOnly {
-        invalidateForStop(request)
+        invalidateForStop()
         val snapshot = drainSnapshot()
         workerJob.cancel()
         return DrainResult.RecoveryOnly(
@@ -587,7 +545,7 @@ class SerializedDecisionWorker internal constructor(
      * remaining worker work. It is deliberately not used by the production lifecycle yet.
      */
     fun stop(request: DeadlineDrainStop): DrainResult.DeadlineDrain {
-        invalidateForStop(request)
+        invalidateForStop()
         val completed = awaitWorkUntil(request.deadline)
         val completedAt = elapsedRealtimeMs().coerceAtLeast(request.requestedAtElapsedMs)
         // Capture durable recovery before cancellation cleanup can decrement the counters or
@@ -605,11 +563,10 @@ class SerializedDecisionWorker internal constructor(
         )
     }
 
-    private fun invalidateForStop(request: StopRequest) {
+    private fun invalidateForStop() {
         stopRequested = true
         accepting.set(false)
         synchronized(stateLock) {
-            currentLifecycleGeneration = request.lifecycleGeneration
             wallClockBoundaries.clear()
             boundarySourceOrderIdentities.clear()
         }
@@ -643,17 +600,17 @@ class SerializedDecisionWorker internal constructor(
 
     private suspend fun process(request: DecisionRequest) {
         val accepted = acceptRuntimePublication(request) ?: return
-        if (!isCurrent(request, accepted)) return
+        if (!isCurrent(accepted)) return
 
         val evidence = evidenceModule.classify(
             facts = request.observation,
             policy = accepted.runtime.evidencePolicy
         )
         presenceEvidence = presenceEvidence.after(request.observation)
-        if (!isCurrent(request, accepted)) return
+        if (!isCurrent(accepted)) return
         if (request.runtimePublication == null) {
             observeRest(accepted, request.observation, evidence, request.guardianShowing)
-            publishRestBoundary(accepted, request.lifecycleGeneration, request.observation.capturedAtWallMs)
+            publishRestBoundary(accepted, request.observation.capturedAtWallMs)
         }
 
         val evaluable = evidence.outcomes.filter { outcome ->
@@ -689,12 +646,12 @@ class SerializedDecisionWorker internal constructor(
         }
         // A failed departure save keeps publishing: the block overlay lifts from this outcome.
         if (shouldReconcile && commitStatus != CommitStatus.COMMITTED) return
-        if (!isCurrent(request, accepted)) return
+        if (!isCurrent(accepted)) return
 
         evidence.outcomes
             .filterIsInstance<ForegroundEvidenceOutcome.NotVisible>()
             .forEach { outcome ->
-                if (!isCurrent(request, accepted)) return
+                if (!isCurrent(accepted)) return
                 publishRecheckCancellation(
                     request = request,
                     accepted = accepted,
@@ -703,7 +660,7 @@ class SerializedDecisionWorker internal constructor(
             }
 
         if (evaluable.isEmpty()) {
-            if (isCurrent(request, accepted)) {
+            if (isCurrent(accepted)) {
                 publish(
                     request = request,
                     accepted = accepted,
@@ -728,7 +685,7 @@ class SerializedDecisionWorker internal constructor(
         val rulesById = accepted.runtime.snapshot.appRules.associateBy { it.id }
         for (outcome in evaluable) {
             val packageName = outcome.packageName ?: continue
-            if (!isCurrent(request, accepted)) return
+            if (!isCurrent(accepted)) return
             val evaluation = when (val result = evaluateRequestSafely(
                     snapshot = accepted.runtime.snapshot,
                     packageName = packageName,
@@ -757,7 +714,7 @@ class SerializedDecisionWorker internal constructor(
                     )
                 }
             }
-            if (!isCurrent(request, accepted)) return
+            if (!isCurrent(accepted)) return
             try {
                 runInterruptible {
                     outcomeSink.publish(
@@ -774,7 +731,7 @@ class SerializedDecisionWorker internal constructor(
             } catch (error: Throwable) {
                 reportNonFatal(error)
             }
-            if (!isCurrent(request, accepted)) return
+            if (!isCurrent(accepted)) return
 
             decisions += PackageDecision(
                 packageName = packageName,
@@ -784,9 +741,9 @@ class SerializedDecisionWorker internal constructor(
                 }
             )
         }
-        if (!isCurrent(request, accepted)) return
+        if (!isCurrent(accepted)) return
         decisions.forEach { decision ->
-            if (!isCurrent(request, accepted)) return
+            if (!isCurrent(accepted)) return
             publishRecheckPlan(
                 request = request,
                 accepted = accepted,
@@ -796,7 +753,7 @@ class SerializedDecisionWorker internal constructor(
                 calculator = calculator
             )
         }
-        if (!isCurrent(request, accepted)) return
+        if (!isCurrent(accepted)) return
         publish(
             request = request,
             accepted = accepted,
@@ -849,13 +806,13 @@ class SerializedDecisionWorker internal constructor(
 
     private suspend fun processGuardianDismissal(request: GuardianDismissalRequest) {
         val accepted = synchronized(stateLock) {
-            if (!accepting.get() || request.lifecycleGeneration != currentLifecycleGeneration) return
+            if (!accepting.get()) return
             currentAcceptedRuntime
         }
         val runtime = accepted.runtime
         closeSessionsLeftOpen(request.capturedAtWallMs, runtime)
         observeGuardianRest(accepted, request.capturedAtElapsedMs, request.capturedAtWallMs)
-        publishRestBoundary(accepted, request.lifecycleGeneration, request.capturedAtWallMs)
+        publishRestBoundary(accepted, request.capturedAtWallMs)
         val calculator = ConfigurableUseDayCalculator(resetTime = runtime.resetTime)
         val useDayId = calculator.idAt(request.capturedAtWallMs)
         val result = evaluateRequestSafely(
@@ -893,14 +850,14 @@ class SerializedDecisionWorker internal constructor(
 
     private suspend fun processGuardianApproval(request: GuardianApprovalEvaluationRequest) {
         val accepted = synchronized(stateLock) {
-            if (!accepting.get() || request.lifecycleGeneration != currentLifecycleGeneration) {
+            if (!accepting.get()) {
                 return
             }
             currentAcceptedRuntime
         }
-        if (!isCurrentGuardianApproval(request, accepted)) return
+        if (!isCurrentGuardianApproval(accepted)) return
         observeGuardianRest(accepted, request.capturedAtElapsedMs, request.capturedAtWallMs)
-        publishRestBoundary(accepted, request.lifecycleGeneration, request.capturedAtWallMs)
+        publishRestBoundary(accepted, request.capturedAtWallMs)
 
         val committed = sessionPersistence.reconcile(
             visiblePackages = emptySet(),
@@ -915,7 +872,7 @@ class SerializedDecisionWorker internal constructor(
             )
             return
         }
-        if (!isCurrentGuardianApproval(request, accepted)) return
+        if (!isCurrentGuardianApproval(accepted)) return
 
         val calculator = ConfigurableUseDayCalculator(resetTime = accepted.runtime.resetTime)
         val useDayId = calculator.idAt(request.capturedAtWallMs)
@@ -939,7 +896,7 @@ class SerializedDecisionWorker internal constructor(
                 return
             }
         }
-        if (!isCurrentGuardianApproval(request, accepted)) return
+        if (!isCurrentGuardianApproval(accepted)) return
 
         val confirmationState = resolveGuardianApprovalConfirmationState(
             request = request,
@@ -1005,7 +962,7 @@ class SerializedDecisionWorker internal constructor(
         confirmationState: GuardianApprovalConfirmationState,
         evaluation: AppRulesEvaluation
     ) {
-        if (!isCurrentGuardianApproval(request, accepted)) return
+        if (!isCurrentGuardianApproval(accepted)) return
         val rulesById = accepted.runtime.snapshot.appRules.associateBy { it.id }
         val denyingRuleNames = evaluation.denyingRules.associate { denial ->
             denial.ruleId to (
@@ -1038,7 +995,7 @@ class SerializedDecisionWorker internal constructor(
         request: GuardianApprovalEvaluationRequest,
         accepted: AcceptedRuleRuntimeSnapshot
     ) {
-        if (!isCurrentGuardianApproval(request, accepted)) return
+        if (!isCurrentGuardianApproval(accepted)) return
         try {
             runInterruptible {
                 outcomeSink.publish(
@@ -1062,11 +1019,9 @@ class SerializedDecisionWorker internal constructor(
     }
 
     private fun isCurrentGuardianApproval(
-        request: GuardianApprovalEvaluationRequest,
         accepted: AcceptedRuleRuntimeSnapshot
     ): Boolean = synchronized(stateLock) {
         accepting.get() &&
-            request.lifecycleGeneration == currentLifecycleGeneration &&
             accepted.runtimeRevision == currentAcceptedRuntime.runtimeRevision
     }
 
@@ -1208,14 +1163,13 @@ class SerializedDecisionWorker internal constructor(
 
     private fun publishRestBoundary(
         accepted: AcceptedRuleRuntimeSnapshot,
-        generation: LifecycleGeneration,
         nowWallMs: Long
     ) {
         val delay = restCycles.nextDelayMillis()
         if (delay == null && !restBoundaryPublished) return
         restBoundaryPublished = delay != null
         val due = delay?.let { if (nowWallMs > Long.MAX_VALUE - it) Long.MAX_VALUE else nowWallMs + it }
-        outcomeSink.publish(DecisionOutcome.RestBoundaryReady(generation, accepted.runtimeRevision, due))
+        outcomeSink.publish(DecisionOutcome.RestBoundaryReady(accepted.runtimeRevision, due))
     }
 
     private fun applyRestCycles(snapshot: AppRuleSnapshot, evaluation: AppRulesEvaluation): AppRulesEvaluation {
@@ -1264,7 +1218,6 @@ class SerializedDecisionWorker internal constructor(
         var expectedRegistrationSourceOrderIdentity: SourceOrderIdentity? = null
         synchronized(stateLock) {
             if (!accepting.get() ||
-                request.lifecycleGeneration != currentLifecycleGeneration ||
                 accepted.runtimeRevision != currentAcceptedRuntime.runtimeRevision
             ) return
             if (plan == null) {
@@ -1276,14 +1229,13 @@ class SerializedDecisionWorker internal constructor(
                 boundarySourceOrderIdentities[packageName] = request.sourceOrderIdentity
             }
         }
-        if (!isCurrent(request, accepted)) return
+        if (!isCurrent(accepted)) return
         try {
             runInterruptible {
                 outcomeSink.publish(
                     DecisionOutcome.RecheckPlanReady(
                         RecheckPlanUpdate(
                             sourceOrderIdentity = request.sourceOrderIdentity,
-                            lifecycleGeneration = request.lifecycleGeneration,
                             acceptedRuntimeRevision = accepted.runtimeRevision,
                             packageName = packageName,
                             plan = plan,
@@ -1307,20 +1259,18 @@ class SerializedDecisionWorker internal constructor(
     ) {
         val expectedRegistrationSourceOrderIdentity = synchronized(stateLock) {
             if (!accepting.get() ||
-                request.lifecycleGeneration != currentLifecycleGeneration ||
                 accepted.runtimeRevision != currentAcceptedRuntime.runtimeRevision
             ) return
             wallClockBoundaries.remove(packageName)
             boundarySourceOrderIdentities.remove(packageName)
         }
-        if (!isCurrent(request, accepted)) return
+        if (!isCurrent(accepted)) return
         try {
             runInterruptible {
                 outcomeSink.publish(
                     DecisionOutcome.RecheckPlanReady(
                         RecheckPlanUpdate(
                             sourceOrderIdentity = request.sourceOrderIdentity,
-                            lifecycleGeneration = request.lifecycleGeneration,
                             acceptedRuntimeRevision = accepted.runtimeRevision,
                             packageName = packageName,
                             plan = null,
@@ -1459,7 +1409,7 @@ class SerializedDecisionWorker internal constructor(
 
     private fun acceptRuntimePublication(request: DecisionRequest): AcceptedRuleRuntimeSnapshot? =
         synchronized(stateLock) {
-            if (!accepting.get() || request.lifecycleGeneration != currentLifecycleGeneration) {
+            if (!accepting.get()) {
                 return null
             }
             val publication = request.runtimePublication
@@ -1476,11 +1426,9 @@ class SerializedDecisionWorker internal constructor(
         }
 
     private fun isCurrent(
-        request: DecisionRequest,
         accepted: AcceptedRuleRuntimeSnapshot
     ): Boolean = synchronized(stateLock) {
         accepting.get() &&
-            request.lifecycleGeneration == currentLifecycleGeneration &&
             accepted.runtimeRevision == currentAcceptedRuntime.runtimeRevision
     }
 
@@ -1493,12 +1441,11 @@ class SerializedDecisionWorker internal constructor(
         publicationStatus: PublicationStatus,
         windowView: ForegroundWindowView = ForegroundWindowView.UNOBSERVED
     ) {
-        if (!isCurrent(request, accepted)) return
+        if (!isCurrent(accepted)) return
         try {
             outcomeSink.publish(
                 DecisionOutcome.EnforcementOutcome(
                     sourceOrderIdentity = request.sourceOrderIdentity,
-                    lifecycleGeneration = request.lifecycleGeneration,
                     acceptedRuntimeRevision = accepted.runtimeRevision,
                     packageDecisions = packageDecisions,
                     commitStatus = commitStatus,
@@ -1718,10 +1665,6 @@ private class SerializedForegroundSessionPersistence(
                 )
             )
         }
-    }
-
-    fun clear() {
-        active.clear()
     }
 
     private suspend fun close(

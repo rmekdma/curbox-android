@@ -66,7 +66,7 @@ class AppRuleOwnershipRatchetTest {
         ),
         "domain/apprules/SerializedDecisionWorker.kt" to mapOf(
             "synchronized(" to Allowed(
-                18,
+                17,
                 "worker 안쪽 상태를 지키는 stateLock(짧은 상태 갱신이고 main의 submit과 stop도 잡는다)과 drain 대기용 drainMonitor. ADR 0004가 worker를 IO에 남긴다.",
             ),
             ".await()" to Allowed(1, "evaluateRequestSafely의 async { }.await()는 suspend 함수 안이라 thread를 막지 않는다."),

@@ -111,7 +111,6 @@ class SerializedDecisionWorkerSettlementTest {
         )
 
         val worker = SerializedDecisionWorker(
-            lifecycleGeneration = LifecycleGeneration(1L),
             firstWorkerOfConnection = false,
             acceptedRuntime = acceptedRuntime(),
             repository = repository,
@@ -134,8 +133,7 @@ class SerializedDecisionWorkerSettlementTest {
             worker.stop(
                 RecoveryOnlyStop(
                     requestedAtElapsedMs = 0L,
-                    reason = StopReason.DESTROY,
-                    lifecycleGeneration = LifecycleGeneration(1L)
+                    reason = StopReason.DESTROY
                 )
             )
         }
@@ -146,7 +144,6 @@ class SerializedDecisionWorkerSettlementTest {
         val sink = RecordingOutcomeSink()
         val repository = FakeRepository()
         val worker = SerializedDecisionWorker(
-            lifecycleGeneration = LifecycleGeneration(1L),
             firstWorkerOfConnection = false,
             acceptedRuntime = acceptedRuntime(),
             repository = repository,
@@ -157,8 +154,7 @@ class SerializedDecisionWorkerSettlementTest {
         worker.stop(
             RecoveryOnlyStop(
                 requestedAtElapsedMs = 0L,
-                reason = StopReason.DESTROY,
-                lifecycleGeneration = LifecycleGeneration(1L)
+                reason = StopReason.DESTROY
             )
         )
 
@@ -178,7 +174,6 @@ class SerializedDecisionWorkerSettlementTest {
         )
 
         val worker = SerializedDecisionWorker(
-            lifecycleGeneration = LifecycleGeneration(1L),
             firstWorkerOfConnection = false,
             acceptedRuntime = acceptedRuntime(),
             repository = repository,
@@ -199,8 +194,7 @@ class SerializedDecisionWorkerSettlementTest {
             worker.stop(
                 RecoveryOnlyStop(
                     requestedAtElapsedMs = 0L,
-                    reason = StopReason.DESTROY,
-                    lifecycleGeneration = LifecycleGeneration(1L)
+                    reason = StopReason.DESTROY
                 )
             )
         }

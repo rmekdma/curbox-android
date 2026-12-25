@@ -10,7 +10,7 @@ main을 고른 이유는 이벤트 캡처, receiver, wake 발화, 차단 가림�
 
 설정 값이 owner에 닿는 길은 하나다. 설정 DataStore collector가 값을 도착 순서대로 post하고, owner(main)는 마지막 값을 적용하면서 runtime revision을 main에서 직접 올린다. IO에서 revision을 미리 예약하지 않고, 낡은 revision이라고 거부하는 `<=` 비교도 두지 않는다. 다른 입력은 값을 싣지 않는 trigger만 post한다: refresh broadcast(package 범위를 다시 읽은 뒤), 보호자 refresh, 사용 시간 초기화. trigger도 owner에서 revision을 올리고 적용된 설정은 그대로 둔 채, collector 값과 같은 publication 단계(runtime 발행, 보호자 평가, 해제 확인, 정산 alarm, 보이는 앱 확인, 실시간 알림)를 돈다. revision을 올려야 진행 중인 보호자 결과가 무효가 되고 사용 시간 초기화가 새 평가를 받는다.
 
-보호자 gate는 비교만 한다. gate가 IO에서 읽은 설정이 적용된 설정과 다르면 trigger도 FAILED도 보내지 않고 collector의 다음 값을 기다린다. 끝나는 시점은 기존 10초 확인 timeout이다. 현재성(revision, generation, evaluation window)이 맞지 않는 결과는 trigger를 post한다. 전송 시점의 비교가 어긋나도 FAILED가 아니라 trigger다. 그래서 보호자 확인은 refresh가 순서 경쟁에서 졌다는 이유만으로 FAILED가 되지 않는다(trigger 규칙은 2026-12-16 정정 참고). timeout은 fail-closed로 본다. 대상 앱은 ALLOWED 뒤에만 열린다(화면 흐름에서 추론했고 test로 확인하지 않았다).
+보호자 gate는 비교만 한다. gate가 IO에서 읽은 설정이 적용된 설정과 다르면 trigger도 FAILED도 보내지 않고 collector의 다음 값을 기다린다. 끝나는 시점은 기존 10초 확인 timeout이다. 현재성(revision, evaluation window. 2026-12-25 정정: 연결 generation 번호는 지웠다)이 맞지 않는 결과는 trigger를 post한다. 전송 시점의 비교가 어긋나도 FAILED가 아니라 trigger다. 그래서 보호자 확인은 refresh가 순서 경쟁에서 졌다는 이유만으로 FAILED가 되지 않는다(trigger 규칙은 2026-12-16 정정 참고). timeout은 fail-closed로 본다. 대상 앱은 ALLOWED 뒤에만 열린다(화면 흐름에서 추론했고 test로 확인하지 않았다).
 
 서비스 process는 오래 사는 collector 하나를 두고, 읽기 실패(`IOException`, `PluginMigrationException`)는 상한이 있는 backoff로 재시도하며 `CrashLogger.logNonFatal`로 남긴다. 같은 실패가 이어지면 한 번만 남긴다. `CancellationException`은 다시 던진다.
 

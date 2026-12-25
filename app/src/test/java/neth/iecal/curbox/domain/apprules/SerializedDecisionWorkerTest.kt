@@ -63,7 +63,7 @@ class SerializedDecisionWorkerTest {
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+                worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             )
             assertTrue("the initial foreground decision did not finish", outcomes.awaitCount(1))
             assertEquals(1, repository.persistedSessions().size)
@@ -74,7 +74,6 @@ class SerializedDecisionWorkerTest {
                 worker.submitGuardianApprovalEvaluation(
                     GuardianApprovalEvaluationRequest(
                         sourceOrderIdentity = SourceOrderIdentity(2L),
-                        lifecycleGeneration = LifecycleGeneration(1L),
                         screenRequestId = "screen-1",
                         operationId = "grant-1",
                         checkId = "check-1",
@@ -103,7 +102,7 @@ class SerializedDecisionWorkerTest {
             assertEquals("an explicit check must not renew visibility or record another launch", 1, repository.launchEvents.size)
             assertEquals("an explicit check must not masquerade as a foreground event", 1, outcomes.evaluations.size)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -135,7 +134,7 @@ class SerializedDecisionWorkerTest {
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = wallNow))
+                worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = wallNow))
             )
             assertTrue("the foreground session did not start", outcomes.awaitCount(1))
             repository.failNextCheckpoint = true
@@ -161,7 +160,7 @@ class SerializedDecisionWorkerTest {
             assertEquals("", result.evaluationZoneId)
             assertEquals(Long.MAX_VALUE, result.validUntilWallClockMs)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -236,7 +235,7 @@ class SerializedDecisionWorkerTest {
                 result.validUntilWallClockMs
             )
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -335,7 +334,7 @@ class SerializedDecisionWorkerTest {
                 )
             )
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -397,7 +396,7 @@ class SerializedDecisionWorkerTest {
                 result.validUntilWallClockMs
             )
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -422,7 +421,7 @@ class SerializedDecisionWorkerTest {
             val outcomes = RecordingOutcomeSink()
             val worker = worker(RecordingRepository(), outcomes, accepted)
             try {
-                assertEquals(SubmissionResult.ACCEPTED, worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAt - 61_000L)))
+                assertEquals(SubmissionResult.ACCEPTED, worker.submit(request(1L, TARGET_PACKAGE, capturedAt - 61_000L)))
                 assertTrue(outcomes.awaitCount(1))
                 assertEquals(SubmissionResult.ACCEPTED, worker.submitGuardianApprovalEvaluation(
                     guardianApprovalRequest(83L, "skip-rest", "check-rest", receipt, capturedAt)
@@ -434,15 +433,15 @@ class SerializedDecisionWorkerTest {
                 assertEquals(otherAllowance > 0L, evaluation.isAllowed)
                 if (otherAllowance > 0L) {
                     assertEquals(receipt.skipUntilMs, result.validUntilWallClockMs)
-                    assertEquals(SubmissionResult.ACCEPTED, worker.submit(request(84L, 1L, TARGET_PACKAGE, capturedAt + 1_000L)))
+                    assertEquals(SubmissionResult.ACCEPTED, worker.submit(request(84L, TARGET_PACKAGE, capturedAt + 1_000L)))
                     assertTrue(outcomes.awaitCount(2))
                     assertTrue(outcomes.enforcementOutcomes.last().packageDecisions.single().isAllowed)
-                    assertEquals(SubmissionResult.ACCEPTED, worker.submit(request(85L, 1L, TARGET_PACKAGE, receipt.skipUntilMs)))
+                    assertEquals(SubmissionResult.ACCEPTED, worker.submit(request(85L, TARGET_PACKAGE, receipt.skipUntilMs)))
                     assertTrue(outcomes.awaitCount(3))
                     assertFalse(outcomes.enforcementOutcomes.last().packageDecisions.single().isAllowed)
                 }
             } finally {
-                worker.stop(recoveryStop(LifecycleGeneration(1L)))
+                worker.stop(recoveryStop())
             }
         }
     }
@@ -500,7 +499,7 @@ class SerializedDecisionWorkerTest {
                 result.validUntilWallClockMs
             )
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -530,7 +529,6 @@ class SerializedDecisionWorkerTest {
                 worker.submitGuardianApprovalEvaluation(
                     GuardianApprovalEvaluationRequest(
                         sourceOrderIdentity = SourceOrderIdentity(1L),
-                        lifecycleGeneration = LifecycleGeneration(1L),
                         screenRequestId = "screen-2",
                         operationId = "grant-2",
                         checkId = "check-2",
@@ -551,7 +549,7 @@ class SerializedDecisionWorkerTest {
             assertEquals(GuardianApprovalConfirmationState.UNCONFIRMED, result.confirmationState)
             assertEquals(listOf("usage", "night"), result.evaluation?.denyingRules?.map { it.ruleId })
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -640,7 +638,7 @@ class SerializedDecisionWorkerTest {
                     assertTrue("current rules all allow after the approved rule was removed", result.evaluation?.isAllowed == true)
                 }
             } finally {
-                worker.stop(recoveryStop(LifecycleGeneration(1L)))
+                worker.stop(recoveryStop())
             }
         }
     }
@@ -686,7 +684,6 @@ class SerializedDecisionWorkerTest {
                 worker.submit(
                     request(
                         sourceOrder = 41L,
-                        lifecycle = 1L,
                         packageName = TARGET_PACKAGE,
                         runtimePublication = RuntimePublication(
                             runtimeRevision = RuntimeRevision(41L),
@@ -720,7 +717,7 @@ class SerializedDecisionWorkerTest {
             assertEquals(GuardianApprovalConfirmationState.SUPERSEDED, result.confirmationState)
             assertEquals(listOf("usage", "night"), result.evaluation?.denyingRules?.map { it.ruleId })
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -783,7 +780,7 @@ class SerializedDecisionWorkerTest {
                     result.evaluation?.evaluations?.single { it.ruleId == "usage" }?.isAllowed == true
                 )
             } finally {
-                deniedWorker.stop(recoveryStop(LifecycleGeneration(1L)))
+                deniedWorker.stop(recoveryStop())
             }
 
             val allowedOutcomes = RecordingOutcomeSink()
@@ -816,7 +813,7 @@ class SerializedDecisionWorkerTest {
                 assertEquals(GuardianApprovalConfirmationState.REFLECTED, result.confirmationState)
                 assertTrue("every applicable rule is allowed", result.evaluation?.isAllowed == true)
             } finally {
-                allowedWorker.stop(recoveryStop(LifecycleGeneration(1L)))
+                allowedWorker.stop(recoveryStop())
             }
         }
     }
@@ -835,12 +832,12 @@ class SerializedDecisionWorkerTest {
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, TARGET_PACKAGE))
+                worker.submit(request(1L, TARGET_PACKAGE))
             )
             assertTrue(repository.readStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(refreshRequest(2L, 1L))
+                worker.submit(refreshRequest(2L))
             )
 
             val stopThread = Thread {
@@ -849,8 +846,7 @@ class SerializedDecisionWorkerTest {
                         DeadlineDrainStop(
                             requestedAtElapsedMs = 0L,
                             deadline = TotalDrainDeadline(100L),
-                            reason = StopReason.DESTROY,
-                            lifecycleGeneration = LifecycleGeneration(1L)
+                            reason = StopReason.DESTROY
                         )
                     )
                 )
@@ -880,7 +876,7 @@ class SerializedDecisionWorkerTest {
             assertTrue(result.durableRecoveryRequired)
         } finally {
             repository.releaseRead()
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -897,12 +893,12 @@ class SerializedDecisionWorkerTest {
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, TARGET_PACKAGE))
+                worker.submit(request(1L, TARGET_PACKAGE))
             )
             assertTrue(repository.readStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(refreshRequest(2L, 1L))
+                worker.submit(refreshRequest(2L))
             )
 
             val stopThread = Thread {
@@ -912,8 +908,7 @@ class SerializedDecisionWorkerTest {
                         DeadlineDrainStop(
                             requestedAtElapsedMs = requestedAt,
                             deadline = TotalDrainDeadline(requestedAt + WAIT_TIMEOUT_MS),
-                            reason = StopReason.DESTROY,
-                            lifecycleGeneration = LifecycleGeneration(1L)
+                            reason = StopReason.DESTROY
                         )
                     )
                 )
@@ -937,72 +932,47 @@ class SerializedDecisionWorkerTest {
             assertTrue("stale refresh published an outcome", outcomes.values.isEmpty())
         } finally {
             repository.releaseRead()
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
     @Test
-    fun repeatedGenerationReplacementPublishesOnlyTheLatestWorkerGeneration() {
-        val outcomes = RecordingOutcomeSink()
+    fun workerStoppedDuringEvaluationPublishesNothingWhileItsReplacementPublishes() {
+        val oldOutcomes = RecordingOutcomeSink()
+        val replacementOutcomes = RecordingOutcomeSink()
         val oldRepository = BlockingReadRepository()
-        val oldWorker = worker(
-            repository = oldRepository,
-            sink = outcomes,
-            lifecycleGeneration = LifecycleGeneration(1L)
-        )
-        val currentWorker = worker(
-            repository = RecordingRepository(),
-            sink = outcomes,
-            lifecycleGeneration = LifecycleGeneration(2L)
-        )
-        val newestWorker = worker(
-            repository = RecordingRepository(),
-            sink = outcomes,
-            lifecycleGeneration = LifecycleGeneration(3L)
-        )
+        val oldWorker = worker(oldRepository, oldOutcomes)
+        val replacementWorker = worker(RecordingRepository(), replacementOutcomes)
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                oldWorker.submit(request(1L, 1L, TARGET_PACKAGE))
+                oldWorker.submit(request(1L, TARGET_PACKAGE))
             )
             assertTrue(oldRepository.readStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
             oldWorker.stop(
                 RecoveryOnlyStop(
                     requestedAtElapsedMs = 1_000L,
-                    reason = StopReason.REPLACEMENT,
-                    lifecycleGeneration = LifecycleGeneration(2L)
+                    reason = StopReason.REPLACEMENT
                 )
             )
             oldRepository.releaseRead()
 
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                currentWorker.submit(request(2L, 2L, TARGET_PACKAGE, capturedAtMs = 2_000L))
+                replacementWorker.submit(request(2L, TARGET_PACKAGE, capturedAtMs = 2_000L))
             )
-            assertTrue(outcomes.awaitCount(1))
-            currentWorker.stop(
-                RecoveryOnlyStop(
-                    requestedAtElapsedMs = 2_000L,
-                    reason = StopReason.REPLACEMENT,
-                    lifecycleGeneration = LifecycleGeneration(3L)
-                )
-            )
-
-            assertEquals(
-                SubmissionResult.ACCEPTED,
-                newestWorker.submit(request(3L, 3L, TARGET_PACKAGE, capturedAtMs = 3_000L))
-            )
-            assertTrue(outcomes.awaitCount(2))
-            assertEquals(
-                listOf(LifecycleGeneration(2L), LifecycleGeneration(3L)),
-                outcomes.enforcementOutcomes.map { it.lifecycleGeneration }
+            assertTrue(replacementOutcomes.awaitCount(1))
+            assertTrue(oldOutcomes.awaitIdle(oldWorker))
+            assertTrue("stopped worker published: ${oldOutcomes.values}", oldOutcomes.values.isEmpty())
+            assertTrue(
+                "stopped worker scheduled: ${oldOutcomes.recheckPlans}",
+                oldOutcomes.recheckPlans.isEmpty()
             )
         } finally {
             oldRepository.releaseRead()
-            oldWorker.stop(recoveryStop(LifecycleGeneration(2L)))
-            currentWorker.stop(recoveryStop(LifecycleGeneration(3L)))
-            newestWorker.stop(recoveryStop(LifecycleGeneration(3L)))
+            oldWorker.stop(recoveryStop())
+            replacementWorker.stop(recoveryStop())
         }
     }
 
@@ -1019,7 +989,7 @@ class SerializedDecisionWorkerTest {
                 if (token == 11L) {
                     // The worker has passed its final freshness check and entered the host
                     // publication boundary. Replace it before allowing the old publication to
-                    // continue, which is the same-lifecycle race a generation cannot identify.
+                    // continue, which is the same-lifecycle race the worker itself cannot identify.
                     oldPublicationEntered.countDown()
                     releaseOldPublication.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 }
@@ -1030,18 +1000,16 @@ class SerializedDecisionWorkerTest {
         }
         val oldWorker = worker(
             repository = oldRepository,
-            sink = taggedSink(11L),
-            lifecycleGeneration = LifecycleGeneration(1L)
+            sink = taggedSink(11L)
         )
         val replacementWorker = worker(
             repository = RecordingRepository(),
-            sink = taggedSink(12L),
-            lifecycleGeneration = LifecycleGeneration(1L)
+            sink = taggedSink(12L)
         )
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                oldWorker.submit(request(1L, 1L, TARGET_PACKAGE))
+                oldWorker.submit(request(1L, TARGET_PACKAGE))
             )
             assertTrue(oldPublicationEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
@@ -1049,13 +1017,12 @@ class SerializedDecisionWorkerTest {
             oldWorker.stop(
                 RecoveryOnlyStop(
                     requestedAtElapsedMs = 1_000L,
-                    reason = StopReason.REPLACEMENT,
-                    lifecycleGeneration = LifecycleGeneration(1L)
+                    reason = StopReason.REPLACEMENT
                 )
             )
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                replacementWorker.submit(request(2L, 1L, TARGET_PACKAGE, capturedAtMs = 2_000L))
+                replacementWorker.submit(request(2L, TARGET_PACKAGE, capturedAtMs = 2_000L))
             )
             val replacementDeadline = System.nanoTime() +
                 TimeUnit.MILLISECONDS.toNanos(WAIT_TIMEOUT_MS)
@@ -1085,8 +1052,8 @@ class SerializedDecisionWorkerTest {
             )
         } finally {
             releaseOldPublication.countDown()
-            oldWorker.stop(recoveryStop(LifecycleGeneration(1L)))
-            replacementWorker.stop(recoveryStop(LifecycleGeneration(1L)))
+            oldWorker.stop(recoveryStop())
+            replacementWorker.stop(recoveryStop())
         }
     }
 
@@ -1097,7 +1064,7 @@ class SerializedDecisionWorkerTest {
         val worker = worker(repository, outcomes)
         try {
             val startedAt = System.nanoTime()
-            val result = worker.submit(request(1L, 1L, TARGET_PACKAGE))
+            val result = worker.submit(request(1L, TARGET_PACKAGE))
             val callbackElapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
 
             assertEquals(SubmissionResult.ACCEPTED, result)
@@ -1106,7 +1073,7 @@ class SerializedDecisionWorkerTest {
             assertFalse(repository.released)
         } finally {
             repository.release()
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1124,18 +1091,18 @@ class SerializedDecisionWorkerTest {
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+                worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             )
             assertTrue(outcomes.awaitIdle(worker))
             assertTrue(outcomes.values.isEmpty())
             assertEquals(1, errors.size)
 
             repository.evaluatorFailure = null
-            worker.submit(request(2L, 1L, TARGET_PACKAGE, capturedAtMs = 2_000L))
+            worker.submit(request(2L, TARGET_PACKAGE, capturedAtMs = 2_000L))
             assertTrue(outcomes.awaitCount(1))
             assertFalse(outcomes.enforcementOutcomes.single().packageDecisions.single().isAllowed)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1150,7 +1117,7 @@ class SerializedDecisionWorkerTest {
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, OTHER_PACKAGE, capturedAtMs = 1_000L))
+                worker.submit(request(1L, OTHER_PACKAGE, capturedAtMs = 1_000L))
             )
             assertTrue(outcomes.awaitCount(1))
 
@@ -1160,7 +1127,6 @@ class SerializedDecisionWorkerTest {
                 worker.submit(
                     syntheticStaleRequest(
                         sourceOrder = 2L,
-                        lifecycle = 1L,
                         capturedAtMs = 7_000L
                     )
                 )
@@ -1176,7 +1142,7 @@ class SerializedDecisionWorkerTest {
             assertTrue("an inapplicable package must not be denied", decision.isAllowed)
             assertTrue("an inapplicable package must not carry denial ids", decision.denyingRuleIds.isEmpty())
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1196,17 +1162,17 @@ class SerializedDecisionWorkerTest {
             }
         )
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             assertTrue(failureLogged.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
             assertTrue(outcomes.values.isEmpty())
             assertEquals(1, errors.size)
 
             repository.startFailure = null
-            worker.submit(request(2L, 1L, TARGET_PACKAGE, capturedAtMs = 2_000L))
+            worker.submit(request(2L, TARGET_PACKAGE, capturedAtMs = 2_000L))
             assertTrue(outcomes.awaitCount(1))
             assertFalse(outcomes.enforcementOutcomes.single().packageDecisions.single().isAllowed)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1223,7 +1189,7 @@ class SerializedDecisionWorkerTest {
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+                worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             )
             assertTrue(repository.childCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
             assertTrue(repository.evaluatorJob.get()?.isCancelled == true)
@@ -1234,12 +1200,12 @@ class SerializedDecisionWorkerTest {
             repository.cancelNext = false
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(2L, 1L, TARGET_PACKAGE, capturedAtMs = 2_000L))
+                worker.submit(request(2L, TARGET_PACKAGE, capturedAtMs = 2_000L))
             )
             assertTrue(outcomes.awaitCount(1))
             assertFalse(outcomes.enforcementOutcomes.last().packageDecisions.single().isAllowed)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1270,17 +1236,17 @@ class SerializedDecisionWorkerTest {
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, OTHER_PACKAGE, capturedAtMs = 1_000L))
+                worker.submit(request(1L, OTHER_PACKAGE, capturedAtMs = 1_000L))
             )
             assertTrue(outcomes.awaitCount(1))
             assertTrue(outcomes.enforcementOutcomes.single().packageDecisions.single().isAllowed)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
     @Test
-    fun workerScopeCancellationDropsOldGenerationAndFreshWorkerIsRequiredForRecovery() {
+    fun workerScopeCancellationDropsItsWorkAndFreshWorkerIsRequiredForRecovery() {
         val repository = ScopeCancellingRepository()
         val outcomes = RecordingOutcomeSink()
         val errors = Collections.synchronizedList(mutableListOf<Throwable>())
@@ -1294,12 +1260,12 @@ class SerializedDecisionWorkerTest {
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+                worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             )
             assertTrue(repository.readStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(2L, 1L, TARGET_PACKAGE, capturedAtMs = 2_000L))
+                worker.submit(request(2L, TARGET_PACKAGE, capturedAtMs = 2_000L))
             )
 
             runBlocking { scopeJob.cancelAndJoin() }
@@ -1309,30 +1275,29 @@ class SerializedDecisionWorkerTest {
             assertFalse(worker.isReadyForSubmission())
             assertEquals(
                 SubmissionResult.REJECTED_NOT_READY,
-                worker.submit(request(3L, 1L, TARGET_PACKAGE, capturedAtMs = 3_000L))
+                worker.submit(request(3L, TARGET_PACKAGE, capturedAtMs = 3_000L))
             )
 
             val recoveredOutcomes = RecordingOutcomeSink()
             val recoveredWorker = worker(
                 repository = RecordingRepository(),
-                sink = recoveredOutcomes,
-                lifecycleGeneration = LifecycleGeneration(2L)
+                sink = recoveredOutcomes
             )
             try {
                 assertEquals(
                     SubmissionResult.ACCEPTED,
                     recoveredWorker.submit(
-                        request(1L, 2L, TARGET_PACKAGE, capturedAtMs = 4_000L)
+                        request(1L, TARGET_PACKAGE, capturedAtMs = 4_000L)
                     )
                 )
                 assertTrue(recoveredOutcomes.awaitCount(1))
                 assertFalse(recoveredOutcomes.enforcementOutcomes.single().packageDecisions.single().isAllowed)
             } finally {
-                recoveredWorker.stop(recoveryStop(LifecycleGeneration(2L)))
+                recoveredWorker.stop(recoveryStop())
             }
         } finally {
             scopeJob.cancel()
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1347,15 +1312,15 @@ class SerializedDecisionWorkerTest {
         )
         try {
             repository.failNextLaunch = true
-            submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
-            submitAndAwaitIdle(worker, outcomes, request(2L, 1L, OTHER_PACKAGE, capturedAtMs = 11_000L))
-            submitAndAwaitIdle(worker, outcomes, request(3L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS))
+            submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            submitAndAwaitIdle(worker, outcomes, request(2L, OTHER_PACKAGE, capturedAtMs = 11_000L))
+            submitAndAwaitIdle(worker, outcomes, request(3L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS))
 
             val target = outcomes.evaluations.last { it.packageName == TARGET_PACKAGE }.evaluation
             assertEquals(10_000L, target.evaluations.single().usedMillis)
             assertTrue(target.isAllowed)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1370,14 +1335,14 @@ class SerializedDecisionWorkerTest {
             acceptedRuntime = acceptedRuntime(RuntimeRevision(1L), allowedMinutes = 2L)
         )
         try {
-            submitAndAwaitIdle(replacement, outcomes, request(1L, 1L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
-            submitAndAwaitIdle(replacement, outcomes, request(2L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 1_000L))
+            submitAndAwaitIdle(replacement, outcomes, request(1L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
+            submitAndAwaitIdle(replacement, outcomes, request(2L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 1_000L))
 
             val target = outcomes.evaluations.last { it.packageName == TARGET_PACKAGE }.evaluation
             assertEquals(0L, target.evaluations.single().usedMillis)
             assertTrue(target.isAllowed)
         } finally {
-            replacement.stop(recoveryStop(LifecycleGeneration(1L)))
+            replacement.stop(recoveryStop())
         }
     }
 
@@ -1393,15 +1358,15 @@ class SerializedDecisionWorkerTest {
         )
         try {
             repository.failNextRecovery = true
-            submitAndAwaitIdle(replacement, outcomes, request(1L, 1L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
-            submitAndAwaitIdle(replacement, outcomes, request(2L, 1L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS + 1_000L))
-            submitAndAwaitIdle(replacement, outcomes, request(3L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 2_000L))
+            submitAndAwaitIdle(replacement, outcomes, request(1L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
+            submitAndAwaitIdle(replacement, outcomes, request(2L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS + 1_000L))
+            submitAndAwaitIdle(replacement, outcomes, request(3L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 2_000L))
 
             val target = outcomes.evaluations.last { it.packageName == TARGET_PACKAGE }.evaluation
             assertEquals(0L, target.evaluations.single().usedMillis)
             assertTrue(target.isAllowed)
         } finally {
-            replacement.stop(recoveryStop(LifecycleGeneration(1L)))
+            replacement.stop(recoveryStop())
         }
     }
 
@@ -1418,7 +1383,6 @@ class SerializedDecisionWorkerTest {
             val dismissal = GuardianDismissalRequest(
                 screenRequestId = "screen",
                 packageName = TARGET_PACKAGE,
-                lifecycleGeneration = LifecycleGeneration(1L),
                 capturedAtWallMs = ONE_HOUR_MS,
                 capturedAtElapsedMs = ONE_HOUR_MS
             )
@@ -1465,7 +1429,7 @@ class SerializedDecisionWorkerTest {
         try {
             block(repository, outcomes, replacement)
         } finally {
-            replacement.stop(recoveryStop(LifecycleGeneration(1L)))
+            replacement.stop(recoveryStop())
         }
     }
 
@@ -1477,14 +1441,14 @@ class SerializedDecisionWorkerTest {
         val outcomes = RecordingOutcomeSink()
         val worker = worker(repository = repository, sink = outcomes, firstWorkerOfConnection = true)
         try {
-            submitAndAwaitIdle(worker, outcomes, request(1L, 1L, OTHER_PACKAGE, capturedAtMs = 2_000L))
+            submitAndAwaitIdle(worker, outcomes, request(1L, OTHER_PACKAGE, capturedAtMs = 2_000L))
 
             assertEquals(
                 null,
                 repository.persistedSessions().single { it.packageName == TARGET_PACKAGE }.endedAtMs
             )
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1505,11 +1469,11 @@ class SerializedDecisionWorkerTest {
 
     @Test
     fun appThatReturnsAfterAFailedLeaveCountsOnlyTheTimeItWasShown() = withLeavingWorker { repository, outcomes, worker ->
-        submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+        submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
         repository.throwNextCheckpoint = true
-        submitAndAwaitIdle(worker, outcomes, request(2L, 1L, OTHER_PACKAGE, capturedAtMs = 11_000L))
-        submitAndAwaitIdle(worker, outcomes, request(3L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS))
-        submitAndAwaitIdle(worker, outcomes, request(4L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 5_000L))
+        submitAndAwaitIdle(worker, outcomes, request(2L, OTHER_PACKAGE, capturedAtMs = 11_000L))
+        submitAndAwaitIdle(worker, outcomes, request(3L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS))
+        submitAndAwaitIdle(worker, outcomes, request(4L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 5_000L))
 
         assertEquals(10_000L, outcomes.targetUsedMillis(sourceOrder = 3L))
         assertEquals(15_000L, outcomes.targetUsedMillis(sourceOrder = 4L))
@@ -1520,37 +1484,37 @@ class SerializedDecisionWorkerTest {
         // The active root is saved first, so the one failure lands on the app without a rule.
         submitAndAwaitIdle(worker, outcomes, launcherRequest(1L, OTHER_PACKAGE, setOf(OTHER_PACKAGE, TARGET_PACKAGE), 1_000L))
         repository.throwNextCheckpoint = true
-        submitAndAwaitIdle(worker, outcomes, request(2L, 1L, LAUNCHER_PACKAGE, capturedAtMs = 11_000L))
-        submitAndAwaitIdle(worker, outcomes, request(3L, 1L, LAUNCHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
-        submitAndAwaitIdle(worker, outcomes, request(4L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 1_000L))
+        submitAndAwaitIdle(worker, outcomes, request(2L, LAUNCHER_PACKAGE, capturedAtMs = 11_000L))
+        submitAndAwaitIdle(worker, outcomes, request(3L, LAUNCHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
+        submitAndAwaitIdle(worker, outcomes, request(4L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 1_000L))
 
         assertEquals(10_000L, outcomes.targetUsedMillis(sourceOrder = 4L))
     }
 
     @Test
     fun failedSaveAtScreenOffDoesNotCountTheTimeAsleep() = withLeavingWorker { repository, outcomes, worker ->
-        submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+        submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
         repository.throwNextCheckpoint = true
-        val screenOff = request(2L, 1L, TARGET_PACKAGE, capturedAtMs = 11_000L)
+        val screenOff = request(2L, TARGET_PACKAGE, capturedAtMs = 11_000L)
         submitAndAwaitIdle(
             worker,
             outcomes,
             screenOff.copy(observation = screenOff.observation.copy(displayState = DisplayState.SCREEN_OFF))
         )
-        submitAndAwaitIdle(worker, outcomes, request(3L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS))
+        submitAndAwaitIdle(worker, outcomes, request(3L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS))
 
         assertEquals(10_000L, outcomes.targetUsedMillis(sourceOrder = 3L))
     }
 
     @Test
     fun settlementAfterAFailedLeaveDoesNotCountTheTimeAway() = withLeavingWorker { repository, outcomes, worker ->
-        submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+        submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
         repository.throwNextCheckpoint = true
-        submitAndAwaitIdle(worker, outcomes, request(2L, 1L, OTHER_PACKAGE, capturedAtMs = 11_000L))
+        submitAndAwaitIdle(worker, outcomes, request(2L, OTHER_PACKAGE, capturedAtMs = 11_000L))
         assertEquals(SubmissionResult.ACCEPTED, worker.submitSettlement(SettlementRequest(ONE_HOUR_MS)))
         assertTrue("the settlement did not finish", outcomes.awaitIdle(worker))
-        submitAndAwaitIdle(worker, outcomes, request(3L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 1_000L))
-        submitAndAwaitIdle(worker, outcomes, request(4L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 6_000L))
+        submitAndAwaitIdle(worker, outcomes, request(3L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 1_000L))
+        submitAndAwaitIdle(worker, outcomes, request(4L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 6_000L))
 
         assertEquals(10_000L, outcomes.targetUsedMillis(sourceOrder = 3L))
         assertEquals(15_000L, outcomes.targetUsedMillis(sourceOrder = 4L))
@@ -1561,9 +1525,9 @@ class SerializedDecisionWorkerTest {
         val repository = CheckpointFailingRepository()
         val resetRepository = RecordingUsageResetRepository(repository)
         withLeavingWorker(repository, resetRepository) { _, outcomes, worker ->
-            submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             repository.throwNextCheckpoint = true
-            submitAndAwaitIdle(worker, outcomes, request(2L, 1L, OTHER_PACKAGE, capturedAtMs = 11_000L))
+            submitAndAwaitIdle(worker, outcomes, request(2L, OTHER_PACKAGE, capturedAtMs = 11_000L))
             val reset = UsageResetRequest(
                 useDayId = ConfigurableUseDayCalculator().idAt(ONE_HOUR_MS),
                 generationStartedAtMs = 0L,
@@ -1573,8 +1537,8 @@ class SerializedDecisionWorkerTest {
             )
             assertEquals(SubmissionResult.ACCEPTED, worker.submitUsageReset(reset, ONE_HOUR_MS))
             assertTrue(outcomes.awaitUsageResetCount(1))
-            submitAndAwaitIdle(worker, outcomes, request(3L, 1L, TARGET_PACKAGE, capturedAtMs = 2 * ONE_HOUR_MS))
-            submitAndAwaitIdle(worker, outcomes, request(4L, 1L, TARGET_PACKAGE, capturedAtMs = 2 * ONE_HOUR_MS + 5_000L))
+            submitAndAwaitIdle(worker, outcomes, request(3L, TARGET_PACKAGE, capturedAtMs = 2 * ONE_HOUR_MS))
+            submitAndAwaitIdle(worker, outcomes, request(4L, TARGET_PACKAGE, capturedAtMs = 2 * ONE_HOUR_MS + 5_000L))
 
             assertTrue("reset did not complete", outcomes.usageResets.single().second)
             assertEquals(0L, outcomes.targetUsedMillis(sourceOrder = 3L))
@@ -1589,11 +1553,11 @@ class SerializedDecisionWorkerTest {
     /** The target app is shown for ten seconds, its save fails on leaving, and it returns an hour later. */
     private fun assertTimeAwayIsNotCounted(failTheLeave: (CheckpointFailingRepository) -> Unit) =
         withLeavingWorker { repository, outcomes, worker ->
-            submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             failTheLeave(repository)
-            submitAndAwaitIdle(worker, outcomes, request(2L, 1L, OTHER_PACKAGE, capturedAtMs = 11_000L))
-            submitAndAwaitIdle(worker, outcomes, request(3L, 1L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
-            submitAndAwaitIdle(worker, outcomes, request(4L, 1L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 1_000L))
+            submitAndAwaitIdle(worker, outcomes, request(2L, OTHER_PACKAGE, capturedAtMs = 11_000L))
+            submitAndAwaitIdle(worker, outcomes, request(3L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
+            submitAndAwaitIdle(worker, outcomes, request(4L, TARGET_PACKAGE, capturedAtMs = ONE_HOUR_MS + 1_000L))
 
             assertEquals(10_000L, outcomes.targetUsedMillis(sourceOrder = 4L))
         }
@@ -1613,7 +1577,7 @@ class SerializedDecisionWorkerTest {
         try {
             block(repository, outcomes, worker)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1633,7 +1597,7 @@ class SerializedDecisionWorkerTest {
             sink = outcomes,
             workerScope = CoroutineScope(Dispatchers.IO + scopeJob)
         )
-        submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+        submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
         runBlocking { scopeJob.cancelAndJoin() }
         assertFalse(worker.isReadyForSubmission())
     }
@@ -1668,56 +1632,21 @@ class SerializedDecisionWorkerTest {
             workerScope = workerScope
         )
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             assertTrue(evaluationStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
             val deadline = System.nanoTime() +
                 TimeUnit.MILLISECONDS.toNanos(WAIT_TIMEOUT_MS)
             var result = SubmissionResult.ACCEPTED
             while (System.nanoTime() < deadline && result == SubmissionResult.ACCEPTED) {
-                result = worker.submit(request(2L, 1L, TARGET_PACKAGE, capturedAtMs = 2_000L))
+                result = worker.submit(request(2L, TARGET_PACKAGE, capturedAtMs = 2_000L))
                 if (result == SubmissionResult.ACCEPTED) Thread.yield()
             }
             assertEquals(SubmissionResult.REJECTED_NOT_READY, result)
             assertTrue(errors.isEmpty())
             assertTrue(outcomes.values.isEmpty())
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
-        }
-    }
-
-    @Test
-    fun lifecycleChangeDuringEvaluationPreventsStaleEvaluationPublication() {
-        val repository = RecordingRepository()
-        repository.evaluatorFailure = IllegalStateException("injected evaluator failure")
-        val outcomes = RecordingOutcomeSink()
-        val workerReference = AtomicReference<SerializedDecisionWorker>()
-        val worker = worker(
-            repository = repository,
-            sink = outcomes,
-            onNonFatalError = {
-                workerReference.get().beginLifecycle(
-                    lifecycleGeneration = LifecycleGeneration(2L),
-                    acceptedRuntime = acceptedRuntime(RuntimeRevision(2L))
-                )
-            }
-        )
-        workerReference.set(worker)
-        try {
-            assertEquals(
-                SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
-            )
-            assertTrue(outcomes.awaitIdle(worker))
-            assertTrue(outcomes.evaluations.isEmpty())
-            assertTrue(outcomes.values.isEmpty())
-
-            repository.evaluatorFailure = null
-            worker.submit(request(2L, 2L, TARGET_PACKAGE, capturedAtMs = 2_000L))
-            assertTrue(outcomes.awaitCount(1))
-            assertFalse(outcomes.enforcementOutcomes.single().packageDecisions.single().isAllowed)
-        } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(2L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1729,12 +1658,12 @@ class SerializedDecisionWorkerTest {
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+                worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             )
             assertTrue(outcomes.awaitCount(1))
             repository.operations.clear()
 
-            worker.submit(request(2L, 1L, OTHER_PACKAGE, capturedAtMs = 2_000L))
+            worker.submit(request(2L, OTHER_PACKAGE, capturedAtMs = 2_000L))
             assertTrue(outcomes.awaitCount(2))
 
             val commitIndex = repository.operations.indexOf("commit:$TARGET_PACKAGE")
@@ -1746,7 +1675,7 @@ class SerializedDecisionWorkerTest {
                 commitIndex < evaluateIndex
             )
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1761,13 +1690,12 @@ class SerializedDecisionWorkerTest {
         try {
             assertEquals(
                 SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 10_000L))
+                worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 10_000L))
             )
             assertTrue(outcomes.awaitCount(1))
 
             val update = outcomes.recheckPlans.single()
             assertEquals(SourceOrderIdentity(1L), update.sourceOrderIdentity)
-            assertEquals(LifecycleGeneration(1L), update.lifecycleGeneration)
             assertEquals(RuntimeRevision(1L), update.acceptedRuntimeRevision)
             assertEquals(TARGET_PACKAGE, update.packageName)
             assertTrue(update.plan != null)
@@ -1781,7 +1709,7 @@ class SerializedDecisionWorkerTest {
                 repository.operations.indexOf("evaluate:$TARGET_PACKAGE") >= 0
             )
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1795,10 +1723,10 @@ class SerializedDecisionWorkerTest {
             acceptedRuntime = acceptedRuntime(RuntimeRevision(1L), allowedMinutes = 1L)
         )
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             assertTrue(outcomes.awaitCount(1))
 
-            worker.submit(request(2L, 1L, OTHER_PACKAGE, capturedAtMs = 61_001L))
+            worker.submit(request(2L, OTHER_PACKAGE, capturedAtMs = 61_001L))
             assertTrue(repository.commitStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
             assertFalse(
                 "evaluator started while the durable commit was blocked",
@@ -1810,14 +1738,14 @@ class SerializedDecisionWorkerTest {
             assertTrue(outcomes.awaitCount(2))
             assertTrue(repository.secondEvaluationStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
-            worker.submit(request(3L, 1L, TARGET_PACKAGE, capturedAtMs = 61_002L))
+            worker.submit(request(3L, TARGET_PACKAGE, capturedAtMs = 61_002L))
             assertTrue(outcomes.awaitCount(3))
             val finalDecision = outcomes.enforcementOutcomes.last().packageDecisions.single()
             assertEquals(TARGET_PACKAGE, finalDecision.packageName)
             assertFalse("evaluator did not observe the committed minute", finalDecision.isAllowed)
         } finally {
             repository.releaseCommit()
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1834,8 +1762,8 @@ class SerializedDecisionWorkerTest {
             )
         )
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
-            worker.submit(request(2L, 1L, OTHER_PACKAGE, capturedAtMs = 61_001L))
+            worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            worker.submit(request(2L, OTHER_PACKAGE, capturedAtMs = 61_001L))
 
             assertTrue(outcomes.awaitCount(2))
             val targetSession = repository.persistedSessions()
@@ -1847,7 +1775,7 @@ class SerializedDecisionWorkerTest {
                 repository.committedCheckpoints.all { it.usage.isEmpty() }
             )
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1864,8 +1792,8 @@ class SerializedDecisionWorkerTest {
             )
         )
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
-            worker.submit(request(2L, 1L, OTHER_PACKAGE, capturedAtMs = 61_001L))
+            worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            worker.submit(request(2L, OTHER_PACKAGE, capturedAtMs = 61_001L))
 
             assertTrue(outcomes.awaitCount(2))
             val targetSession = repository.persistedSessions()
@@ -1882,7 +1810,7 @@ class SerializedDecisionWorkerTest {
                 targetCommit.usage.sumOf { it.durationMs }
             )
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1897,7 +1825,7 @@ class SerializedDecisionWorkerTest {
             usageResetRepository = resetRepository
         )
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             assertTrue(outcomes.awaitCount(1))
             val oldSessionId = repository.persistedSessions()
                 .first { it.packageName == TARGET_PACKAGE }
@@ -1925,14 +1853,14 @@ class SerializedDecisionWorkerTest {
             val restartedSessionId = resetRepository.restartedSessionIds.single().second
             assertTrue(restartedSessionId != oldSessionId)
 
-            worker.submit(request(2L, 1L, OTHER_PACKAGE, capturedAtMs = 3_000L))
+            worker.submit(request(2L, OTHER_PACKAGE, capturedAtMs = 3_000L))
             assertTrue(outcomes.awaitCount(2))
             assertTrue(
                 "next checkpoint used the stale pre-reset session ID",
                 repository.committedCheckpoints.any { it.sessionId == restartedSessionId }
             )
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1967,7 +1895,7 @@ class SerializedDecisionWorkerTest {
             assertFalse("failed reset must report succeeded = false", succeeded)
             assertEquals(1, errors.size)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -1980,18 +1908,17 @@ class SerializedDecisionWorkerTest {
             sink = outcomes
         )
         try {
-            val req = request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L)
+            val req = request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L)
             assertEquals(SubmissionResult.ACCEPTED, worker.submit(req))
             assertTrue(outcomes.awaitEvaluationCount(1))
             val evalReady = outcomes.evaluations.single()
             assertEquals(req.sourceOrderIdentity, evalReady.request.sourceOrderIdentity)
-            assertEquals(LifecycleGeneration(1L), evalReady.request.lifecycleGeneration)
             assertEquals(RuntimeRevision(1L), evalReady.accepted.runtimeRevision)
             assertEquals(TARGET_PACKAGE, evalReady.packageName)
             assertFalse(evalReady.evaluation.isAllowed)
             assertTrue(outcomes.awaitCount(1))
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -2008,13 +1935,12 @@ class SerializedDecisionWorkerTest {
             )
         )
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             assertTrue(outcomes.awaitCount(1))
 
             worker.submit(
                 request(
                     sourceOrder = 2L,
-                    lifecycle = 1L,
                     packageName = TARGET_PACKAGE,
                     capturedAtMs = 2_000L,
                     runtimePublication = RuntimePublication(
@@ -2039,7 +1965,7 @@ class SerializedDecisionWorkerTest {
                 repository.statisticsLaunches.isEmpty()
             )
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -2062,7 +1988,7 @@ class SerializedDecisionWorkerTest {
             )
         )
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             assertTrue(outcomes.awaitCount(1))
             val oldSession = repository.persistedSessions().single()
 
@@ -2071,7 +1997,6 @@ class SerializedDecisionWorkerTest {
             worker.submit(
                 DecisionRequest(
                     sourceOrderIdentity = SourceOrderIdentity(2L),
-                    lifecycleGeneration = LifecycleGeneration(1L),
                     reason = ObservationKind.REAL_EVENT,
                     observation = ForegroundFacts(
                         capturedAtWallMs = 1_500L,
@@ -2100,7 +2025,6 @@ class SerializedDecisionWorkerTest {
             worker.submit(
                 request(
                     sourceOrder = 3L,
-                    lifecycle = 1L,
                     packageName = TARGET_PACKAGE,
                     capturedAtMs = newGeneration,
                     runtimePublication = RuntimePublication(
@@ -2134,7 +2058,6 @@ class SerializedDecisionWorkerTest {
             worker.submit(
                 request(
                     sourceOrder = 4L,
-                    lifecycle = 1L,
                     packageName = TARGET_PACKAGE,
                     capturedAtMs = newGeneration + 60_001L
                 )
@@ -2147,7 +2070,7 @@ class SerializedDecisionWorkerTest {
             )
             assertTrue(TARGET_RULE_ID in finalDecision.denyingRuleIds)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -2157,9 +2080,9 @@ class SerializedDecisionWorkerTest {
         val outcomes = RecordingOutcomeSink()
         val worker = worker(repository, outcomes)
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
-            worker.submit(request(2L, 1L, OTHER_PACKAGE, capturedAtMs = 2_000L))
-            worker.submit(request(3L, 1L, TARGET_PACKAGE, capturedAtMs = 3_000L))
+            worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            worker.submit(request(2L, OTHER_PACKAGE, capturedAtMs = 2_000L))
+            worker.submit(request(3L, TARGET_PACKAGE, capturedAtMs = 3_000L))
 
             assertTrue(outcomes.awaitCount(3))
             assertEquals(
@@ -2173,49 +2096,7 @@ class SerializedDecisionWorkerTest {
             assertEquals(3_000L, rows[1].endedAtMs)
             assertEquals(null, rows[2].endedAtMs)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
-        }
-    }
-
-    @Test
-    fun staleLifecycleAndRuntimeRevisionCannotPublishSideEffects() {
-        val repository = BlockingReadRepository()
-        val outcomes = RecordingOutcomeSink()
-        val worker = worker(repository, outcomes)
-        try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE))
-            assertTrue(repository.readStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-
-            worker.beginLifecycle(
-                lifecycleGeneration = LifecycleGeneration(2L),
-                acceptedRuntime = acceptedRuntime(RuntimeRevision(2L))
-            )
-            repository.releaseRead()
-            assertTrue(repository.firstReadFinished.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-            assertTrue(outcomes.awaitIdle(worker))
-            assertTrue("stale request published: ${outcomes.values}", outcomes.values.isEmpty())
-            assertTrue("stale request scheduled: ${outcomes.recheckPlans}", outcomes.recheckPlans.isEmpty())
-
-            val staleRevisionRequest = request(
-                sourceOrder = 2L,
-                lifecycle = 2L,
-                packageName = TARGET_PACKAGE,
-                runtimePublication = RuntimePublication(
-                    runtimeRevision = RuntimeRevision(1L),
-                    candidateRuntime = runtime()
-                )
-            )
-            assertEquals(SubmissionResult.ACCEPTED, worker.submit(staleRevisionRequest))
-            assertTrue(outcomes.awaitIdle(worker))
-            assertTrue("stale revision published: ${outcomes.values}", outcomes.values.isEmpty())
-            assertTrue("stale revision scheduled: ${outcomes.recheckPlans}", outcomes.recheckPlans.isEmpty())
-
-            worker.submit(request(3L, 2L, OTHER_PACKAGE, capturedAtMs = 2_000L))
-            assertTrue(outcomes.awaitCount(1))
-            assertEquals(RuntimeRevision(2L), outcomes.enforcementOutcomes.single().acceptedRuntimeRevision)
-        } finally {
-            repository.releaseRead()
-            worker.stop(recoveryStop(LifecycleGeneration(2L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -2230,7 +2111,6 @@ class SerializedDecisionWorkerTest {
                 worker.submit(
                     request(
                         sourceOrder = 2L,
-                        lifecycle = 1L,
                         packageName = TARGET_PACKAGE,
                         runtimePublication = RuntimePublication(
                             runtimeRevision = RuntimeRevision(3L),
@@ -2241,18 +2121,17 @@ class SerializedDecisionWorkerTest {
             )
             assertTrue(outcomes.awaitCount(1))
             assertEquals(RuntimeRevision(3L), outcomes.enforcementOutcomes.single().acceptedRuntimeRevision)
-            assertEquals(LifecycleGeneration(1L), outcomes.enforcementOutcomes.single().lifecycleGeneration)
             assertTrue(
                 "latest runtime should allow the visible package",
                 outcomes.enforcementOutcomes.single().packageDecisions.single().isAllowed
             )
 
+            val plansAfterLatest = outcomes.recheckPlans.size
             assertEquals(
                 SubmissionResult.ACCEPTED,
                 worker.submit(
                     request(
                         sourceOrder = 1L,
-                        lifecycle = 1L,
                         packageName = TARGET_PACKAGE,
                         runtimePublication = RuntimePublication(
                             runtimeRevision = RuntimeRevision(2L),
@@ -2267,18 +2146,18 @@ class SerializedDecisionWorkerTest {
                 1,
                 outcomes.enforcementOutcomes.size
             )
+            assertEquals("stale publication scheduled a recheck", plansAfterLatest, outcomes.recheckPlans.size)
 
-            worker.submit(request(3L, 1L, TARGET_PACKAGE, capturedAtMs = 2_000L))
+            worker.submit(request(3L, TARGET_PACKAGE, capturedAtMs = 2_000L))
             assertTrue(outcomes.awaitCount(2))
             val finalOutcome = outcomes.enforcementOutcomes.last()
             assertEquals(RuntimeRevision(3L), finalOutcome.acceptedRuntimeRevision)
-            assertEquals(LifecycleGeneration(1L), finalOutcome.lifecycleGeneration)
             assertTrue(
                 "the worker must continue using the latest visible policy",
                 finalOutcome.packageDecisions.single().isAllowed
             )
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -2315,7 +2194,6 @@ class SerializedDecisionWorkerTest {
                 worker.submit(
                     request(
                         sourceOrder = 1L,
-                        lifecycle = 1L,
                         packageName = TARGET_PACKAGE,
                         runtimePublication = RuntimePublication(
                             runtimeRevision = RuntimeRevision(3L),
@@ -2335,7 +2213,6 @@ class SerializedDecisionWorkerTest {
                 worker.submit(
                     refreshRequest(
                         sourceOrder = 2L,
-                        lifecycle = 1L,
                         runtimePublication = RuntimePublication(
                             runtimeRevision = RuntimeRevision(4L),
                             candidateRuntime = runtime(allowedMinutes = 10L)
@@ -2348,7 +2225,6 @@ class SerializedDecisionWorkerTest {
                 worker.submit(
                     request(
                         sourceOrder = 3L,
-                        lifecycle = 1L,
                         packageName = TARGET_PACKAGE,
                         capturedAtMs = 2_000L
                     )
@@ -2370,7 +2246,6 @@ class SerializedDecisionWorkerTest {
             assertTrue(finalOutcomes.all { it.acceptedRuntimeRevision == RuntimeRevision(4L) })
             val finalOutcome = finalOutcomes.maxBy { it.sourceOrderIdentity.value }
             assertEquals(RuntimeRevision(4L), finalOutcome.acceptedRuntimeRevision)
-            assertEquals(LifecycleGeneration(1L), finalOutcome.lifecycleGeneration)
             assertEquals(TARGET_PACKAGE, finalOutcome.packageDecisions.single().packageName)
             assertTrue(
                 "the visible replacement must use the latest unchanged allow result",
@@ -2378,7 +2253,7 @@ class SerializedDecisionWorkerTest {
             )
         } finally {
             releaseEvaluation.countDown()
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -2410,7 +2285,7 @@ class SerializedDecisionWorkerTest {
             canOpenNow = { true }
         )
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             assertTrue(outcomes.awaitCount(1))
             coordinator.onObservation(
                 outcomes.enforcementOutcomes.last().overlayVerdicts(),
@@ -2429,7 +2304,7 @@ class SerializedDecisionWorkerTest {
             coordinator.onCheck(nowMs = 2_000L + BlockOverlayCoordinator.LIFT_GRACE_MS)
             assertEquals(emptySet<String>(), covered)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -2461,7 +2336,7 @@ class SerializedDecisionWorkerTest {
             canOpenNow = { true }
         )
         try {
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             assertTrue(outcomes.awaitCount(1))
             val first = outcomes.enforcementOutcomes.last()
             coordinator.onObservation(first.overlayVerdicts(), first.windowView, nowMs = 1_000L)
@@ -2478,7 +2353,7 @@ class SerializedDecisionWorkerTest {
 
             assertEquals(setOf(TARGET_PACKAGE), covered)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -2592,7 +2467,7 @@ class SerializedDecisionWorkerTest {
         }
         try {
             val t0 = approvalCapturedAtMs
-            worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = t0))
+            worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = t0))
             assertTrue(outcomes.awaitCount(1))
             observe(t0)
             assertEquals("the unapproved app must be covered first", setOf(TARGET_PACKAGE), covered)
@@ -2612,20 +2487,20 @@ class SerializedDecisionWorkerTest {
                     ).runtime.copy(evidencePolicy = ForegroundEvidencePolicySnapshot(setOf(launcher)))
                 )
             }
-            worker.submit(request(3L, 1L, TARGET_PACKAGE, capturedAtMs = t0 + 60_000L, runtimePublication = publication))
+            worker.submit(request(3L, TARGET_PACKAGE, capturedAtMs = t0 + 60_000L, runtimePublication = publication))
             assertTrue(outcomes.awaitCount(++count))
             observe(t0 + 60_000L)
             return covered.toSet()
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
     @Test
     fun goingHomeEndsTheAppAtTheHomeObservation() = withHomeWorker { repository, outcomes, worker ->
-        submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+        submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
         submitAndAwaitIdle(worker, outcomes, homeRequest(2L, 11_000L))
-        submitAndAwaitIdle(worker, outcomes, request(3L, 1L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
+        submitAndAwaitIdle(worker, outcomes, request(3L, OTHER_PACKAGE, capturedAtMs = ONE_HOUR_MS))
 
         assertEquals(11_000L, repository.targetSession().endedAtMs)
     }
@@ -2670,11 +2545,11 @@ class SerializedDecisionWorkerTest {
 
     @Test
     fun systemWindowInFrontKeepsTheAppThatIsStillListed() = withHomeWorker { repository, outcomes, worker ->
-        submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+        submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
         submitAndAwaitIdle(worker, outcomes, launcherRequest(2L, LAUNCHER_PACKAGE, setOf(TARGET_PACKAGE), 11_000L))
 
         assertEquals(1, repository.persistedSessions().size)
-        submitAndAwaitIdle(worker, outcomes, request(3L, 1L, TARGET_PACKAGE, capturedAtMs = 21_000L))
+        submitAndAwaitIdle(worker, outcomes, request(3L, TARGET_PACKAGE, capturedAtMs = 21_000L))
         assertEquals(20_000L, outcomes.targetUsedMillis(sourceOrder = 3L))
     }
 
@@ -2714,7 +2589,7 @@ class SerializedDecisionWorkerTest {
 
     @Test
     fun settlementWhileAtHomeDoesNotExtendTheAppThatLeft() = withHomeWorker { repository, outcomes, worker ->
-        submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+        submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
         submitAndAwaitIdle(worker, outcomes, homeRequest(2L, 11_000L))
         assertEquals(SubmissionResult.ACCEPTED, worker.submitSettlement(SettlementRequest(ONE_HOUR_MS)))
         assertTrue("the settlement did not finish", outcomes.awaitIdle(worker))
@@ -2725,7 +2600,7 @@ class SerializedDecisionWorkerTest {
     @Test
     fun failedSaveOnGoingHomeStillPublishesAndLaterEndsAtTheTimeItLeft() =
         withHomeWorker { repository, outcomes, worker ->
-            submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             repository.throwNextCheckpoint = true
             submitAndAwaitIdle(worker, outcomes, homeRequest(2L, 11_000L))
             // The cover lifts from this outcome, so a failed save must not swallow it.
@@ -2744,7 +2619,7 @@ class SerializedDecisionWorkerTest {
     /** After the app, one Home observation changed by [change] must leave the session counting. */
     private fun assertHomeObservationKeepsTheSession(change: (ForegroundFacts) -> ForegroundFacts) =
         withHomeWorker { repository, outcomes, worker ->
-            submitAndAwaitIdle(worker, outcomes, request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
+            submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             val home = homeRequest(2L, 11_000L)
             submitAndAwaitIdle(worker, outcomes, home.copy(observation = change(home.observation)))
 
@@ -2777,7 +2652,7 @@ class SerializedDecisionWorkerTest {
         try {
             block(repository, outcomes, worker)
         } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(1L)))
+            worker.stop(recoveryStop())
         }
     }
 
@@ -2788,7 +2663,6 @@ class SerializedDecisionWorkerTest {
         capturedAtMs: Long
     ): DecisionRequest = DecisionRequest(
         sourceOrderIdentity = SourceOrderIdentity(sourceOrder),
-        lifecycleGeneration = LifecycleGeneration(1L),
         reason = ObservationKind.REAL_EVENT,
         observation = ForegroundFacts(
             capturedAtWallMs = capturedAtMs,
@@ -2818,7 +2692,6 @@ class SerializedDecisionWorkerTest {
             RuntimeRevision(1L),
             usageTrackingDecision = AppUsageTrackingPolicy.decide(true, true)
         ),
-        lifecycleGeneration: LifecycleGeneration = LifecycleGeneration(1L),
         usageTrackingDecision: AppUsageTrackingDecision = AppUsageTrackingPolicy.decide(true, true),
         usageResetRepository: UsageResetRepository = RecordingUsageResetRepository(repository),
         onNonFatalError: (Throwable) -> Unit = {},
@@ -2826,7 +2699,6 @@ class SerializedDecisionWorkerTest {
         workerScope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
         firstWorkerOfConnection: Boolean = false
     ): SerializedDecisionWorker = SerializedDecisionWorker(
-        lifecycleGeneration = lifecycleGeneration,
         acceptedRuntime = acceptedRuntime.copy(
             runtime = acceptedRuntime.runtime.copy(
                 usageTrackingDecision = usageTrackingDecision
@@ -2843,13 +2715,11 @@ class SerializedDecisionWorkerTest {
 
     private fun request(
         sourceOrder: Long,
-        lifecycle: Long,
         packageName: String,
         capturedAtMs: Long = 1_000L,
         runtimePublication: RuntimePublication? = null
     ): DecisionRequest = DecisionRequest(
         sourceOrderIdentity = SourceOrderIdentity(sourceOrder),
-        lifecycleGeneration = LifecycleGeneration(lifecycle),
         reason = ObservationKind.REAL_EVENT,
         observation = ForegroundFacts(
             capturedAtWallMs = capturedAtMs,
@@ -2875,11 +2745,9 @@ class SerializedDecisionWorkerTest {
 
     private fun syntheticStaleRequest(
         sourceOrder: Long,
-        lifecycle: Long,
         capturedAtMs: Long
     ): DecisionRequest = DecisionRequest(
         sourceOrderIdentity = SourceOrderIdentity(sourceOrder),
-        lifecycleGeneration = LifecycleGeneration(lifecycle),
         reason = ObservationKind.SYNTHETIC_RECHECK,
         observation = ForegroundFacts(
             capturedAtWallMs = capturedAtMs,
@@ -2895,11 +2763,9 @@ class SerializedDecisionWorkerTest {
 
     private fun refreshRequest(
         sourceOrder: Long,
-        lifecycle: Long,
         runtimePublication: RuntimePublication? = null
     ): DecisionRequest = DecisionRequest(
         sourceOrderIdentity = SourceOrderIdentity(sourceOrder),
-        lifecycleGeneration = LifecycleGeneration(lifecycle),
         reason = ObservationKind.REFRESH,
         observation = ForegroundFacts(
             capturedAtWallMs = 2_000L,
@@ -3000,7 +2866,6 @@ class SerializedDecisionWorkerTest {
         capturedAtMs: Long
     ) = GuardianApprovalEvaluationRequest(
         sourceOrderIdentity = SourceOrderIdentity(sourceOrder),
-        lifecycleGeneration = LifecycleGeneration(1L),
         screenRequestId = "screen-$operationId",
         operationId = operationId,
         checkId = checkId,
@@ -3045,11 +2910,10 @@ class SerializedDecisionWorkerTest {
         usageTrackingDecision = usageTrackingDecision
     )
 
-    private fun recoveryStop(generation: LifecycleGeneration): RecoveryOnlyStop =
+    private fun recoveryStop(): RecoveryOnlyStop =
         RecoveryOnlyStop(
             requestedAtElapsedMs = 1_000L,
-            reason = StopReason.DESTROY,
-            lifecycleGeneration = generation
+            reason = StopReason.DESTROY
         )
 
     private class RecordingOutcomeSink : DecisionOutcomeSink {

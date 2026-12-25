@@ -647,9 +647,6 @@ internal object Ticket19ObserverRegistry {
         val activeReceiverCount = activeRegistrations.size
         val appRuleDestroyed = blocker?.let { readFieldOrNull(it, "destroyed") as? Boolean }
         val appRuleSetupReady = blocker?.let { readFieldOrNull(it, "setupReady") as? Boolean }
-        val appRuleLifecycleGeneration = blocker
-            ?.let { readFieldOrNull(it, "lifecycleGeneration") as? java.util.concurrent.atomic.AtomicLong }
-            ?.get()
         val serviceScopeActive = service
             ?.let { readFieldOrNull(it, "serviceScope") as? CoroutineScope }
             ?.isActive
@@ -668,7 +665,6 @@ internal object Ticket19ObserverRegistry {
                 put("servicePresent", service != null)
                 put("appRuleSetupReady", appRuleSetupReady ?: JSONObject.NULL)
                 put("appRuleDestroyed", appRuleDestroyed ?: JSONObject.NULL)
-                put("appRuleLifecycleGeneration", appRuleLifecycleGeneration ?: JSONObject.NULL)
                 put("serviceScopeActive", serviceScopeActive ?: JSONObject.NULL)
                 put("protectionScopeActive", protectionScopeActive ?: JSONObject.NULL)
                 put("activeReceiverCount", activeReceiverCount)

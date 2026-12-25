@@ -177,8 +177,7 @@ class AppRuleBlockerDestroyFaultRedTest {
             // Setup and teardown stay real. The framework read is deterministic through the
             // injected source, because the attached test service is not a real connection.
             installRecordingBlockOverlay(blocker) { service.covers += it }
-            val generation = (getField(blocker, "lifecycleGeneration") as AtomicLong).get()
-            publishInstalledRuntime(blocker, generation)
+            publishInstalledRuntime(blocker)
         }
 
         val oldBlocker = createBlocker()
@@ -1324,7 +1323,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 capturedCallback.set(callback)
                 true
             }
-            onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) }
+            onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L) }
             val callback = capturedCallback.get()
             check(callback != null) {
                 "handler callback was not captured"
@@ -1452,7 +1451,7 @@ class AppRuleBlockerDestroyFaultRedTest {
                 callbackFaultExecuted.countDown()
                 throw IllegalStateException("injected handler callback post failure")
             }
-            onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L, 0L) }
+            onMain { invokePrivate(blocker, "postVisibleApplicationCheck", 0L) }
             if (!callbackFaultExecuted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 return "callback post fault did not execute"
             }
