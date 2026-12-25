@@ -198,7 +198,8 @@ class KeywordBlocker : BaseBlocker() {
 
         // None blocked → schedule the soonest re-check across the matched groups
         var soonest = 0L
-        for (group in eligible) {
+        // Also the groups in extra time: an open page may send nothing when that time ends.
+        for (group in matched) {
             val recheck = computeNextRecheck(group)
             if (recheck > now && (soonest == 0L || recheck < soonest)) soonest = recheck
         }

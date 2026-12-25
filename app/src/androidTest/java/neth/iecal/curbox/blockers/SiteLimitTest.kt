@@ -86,8 +86,27 @@ class SiteLimitTest {
         )
     }
 
-    /** Runs [test] with the made up site open under its own limit, of which [usedMs] is already used. */
-    private fun onOpenSite(limitMinutes: Long, usedMs: Long = 0L, test: (RecordingService) -> Unit) {
+    @Test
+    fun anOpenPageIsBlockedAgainWhenItsExtraTimeEndsWithoutUsageTracking() =
+        onOpenSite(limitMinutes = 0, extraTimeMs = 4_000L, trackingOn = false) { service ->
+            assertTrue("blocked during the extra time", service.warnings.isEmpty())
+            assertTrue(
+                "no block screen although the extra time ended",
+                waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.warnings.isNotEmpty() }
+            )
+        }
+
+    /**
+     * Runs [test] with the made up site open under its own limit, of which [usedMs] is already
+     * used. [extraTimeMs] is what the block screen gave just before the site was opened.
+     */
+    private fun onOpenSite(
+        limitMinutes: Long,
+        usedMs: Long = 0L,
+        extraTimeMs: Long = 0L,
+        trackingOn: Boolean = true,
+        test: (RecordingService) -> Unit
+    ) {
         val before = runBlocking { store.data.first() }
         val group = KeywordGroup(
             id = UUID.randomUUID().toString(),
@@ -97,7 +116,7 @@ class SiteLimitTest {
             isActive = true
         )
         runBlocking {
-            store.updateData { it.copy(isWebsiteUsageTrackingEnabled = true) }
+            store.updateData { it.copy(isWebsiteUsageTrackingEnabled = trackingOn) }
             dataStore.updateKeywordBlockerConfig {
                 it.copy(isActive = true, keywordGroups = it.keywordGroups + group)
             }
@@ -114,6 +133,15 @@ class SiteLimitTest {
                 blocker.setupReceivers()
             }
             SystemClock.sleep(1_000L)
+            if (extraTimeMs > 0L) {
+                context.sendBroadcast(
+                    Intent(KeywordBlocker.INTENT_ACTION_REFRESH_KEYWORD_BLOCKER_COOLDOWN)
+                        .setPackage(context.packageName)
+                        .putExtra("result_id", group.id)
+                        .putExtra("selected_time", extraTimeMs)
+                )
+                SystemClock.sleep(1_000L)
+            }
             onMain {
                 tracker.setup(service) { observations.launch { blocker.onWebsiteObserved(it) } }
                 tracker.observeWebsite(browser, WebsiteUsageTracker.SiteInfo(site, site))
