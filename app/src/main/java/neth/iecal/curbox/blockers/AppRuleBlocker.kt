@@ -29,7 +29,6 @@ import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -225,7 +224,6 @@ class AppRuleBlocker(
      * be overtaken by an older one. It is a field, not a companion, so a destroyed blocker with
      * a slow read cannot hold up the next blocker.
      */
-    @OptIn(ExperimentalCoroutinesApi::class)
     private val refreshLane = Dispatchers.IO.limitedParallelism(1)
 
     /**
