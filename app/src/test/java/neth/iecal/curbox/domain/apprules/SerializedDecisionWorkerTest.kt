@@ -1687,41 +1687,6 @@ class SerializedDecisionWorkerTest {
     }
 
     @Test
-    fun lifecycleChangeDuringEvaluationPreventsStaleEvaluationPublication() {
-        val repository = RecordingRepository()
-        repository.evaluatorFailure = IllegalStateException("injected evaluator failure")
-        val outcomes = RecordingOutcomeSink()
-        val workerReference = AtomicReference<SerializedDecisionWorker>()
-        val worker = worker(
-            repository = repository,
-            sink = outcomes,
-            onNonFatalError = {
-                workerReference.get().beginLifecycle(
-                    lifecycleGeneration = LifecycleGeneration(2L),
-                    acceptedRuntime = acceptedRuntime(RuntimeRevision(2L))
-                )
-            }
-        )
-        workerReference.set(worker)
-        try {
-            assertEquals(
-                SubmissionResult.ACCEPTED,
-                worker.submit(request(1L, 1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
-            )
-            assertTrue(outcomes.awaitIdle(worker))
-            assertTrue(outcomes.evaluations.isEmpty())
-            assertTrue(outcomes.values.isEmpty())
-
-            repository.evaluatorFailure = null
-            worker.submit(request(2L, 2L, TARGET_PACKAGE, capturedAtMs = 2_000L))
-            assertTrue(outcomes.awaitCount(1))
-            assertFalse(outcomes.enforcementOutcomes.single().packageDecisions.single().isAllowed)
-        } finally {
-            worker.stop(recoveryStop(LifecycleGeneration(2L)))
-        }
-    }
-
-    @Test
     fun visibleSessionFlushCommitsBeforeEvaluationReadsPersistence() {
         val repository = RecordingRepository()
         val outcomes = RecordingOutcomeSink()
@@ -2178,7 +2143,7 @@ class SerializedDecisionWorkerTest {
     }
 
     @Test
-    fun staleLifecycleAndRuntimeRevisionCannotPublishSideEffects() {
+    fun stopDuringEvaluationPublishesNothing() {
         val repository = BlockingReadRepository()
         val outcomes = RecordingOutcomeSink()
         val worker = worker(repository, outcomes)
@@ -2186,36 +2151,14 @@ class SerializedDecisionWorkerTest {
             worker.submit(request(1L, 1L, TARGET_PACKAGE))
             assertTrue(repository.readStarted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
-            worker.beginLifecycle(
-                lifecycleGeneration = LifecycleGeneration(2L),
-                acceptedRuntime = acceptedRuntime(RuntimeRevision(2L))
-            )
+            worker.stop(recoveryStop(LifecycleGeneration(1L)))
             repository.releaseRead()
-            assertTrue(repository.firstReadFinished.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
             assertTrue(outcomes.awaitIdle(worker))
-            assertTrue("stale request published: ${outcomes.values}", outcomes.values.isEmpty())
-            assertTrue("stale request scheduled: ${outcomes.recheckPlans}", outcomes.recheckPlans.isEmpty())
-
-            val staleRevisionRequest = request(
-                sourceOrder = 2L,
-                lifecycle = 2L,
-                packageName = TARGET_PACKAGE,
-                runtimePublication = RuntimePublication(
-                    runtimeRevision = RuntimeRevision(1L),
-                    candidateRuntime = runtime()
-                )
-            )
-            assertEquals(SubmissionResult.ACCEPTED, worker.submit(staleRevisionRequest))
-            assertTrue(outcomes.awaitIdle(worker))
-            assertTrue("stale revision published: ${outcomes.values}", outcomes.values.isEmpty())
-            assertTrue("stale revision scheduled: ${outcomes.recheckPlans}", outcomes.recheckPlans.isEmpty())
-
-            worker.submit(request(3L, 2L, OTHER_PACKAGE, capturedAtMs = 2_000L))
-            assertTrue(outcomes.awaitCount(1))
-            assertEquals(RuntimeRevision(2L), outcomes.enforcementOutcomes.single().acceptedRuntimeRevision)
+            assertTrue("stopped worker published: ${outcomes.values}", outcomes.values.isEmpty())
+            assertTrue("stopped worker scheduled: ${outcomes.recheckPlans}", outcomes.recheckPlans.isEmpty())
         } finally {
             repository.releaseRead()
-            worker.stop(recoveryStop(LifecycleGeneration(2L)))
+            worker.stop(recoveryStop(LifecycleGeneration(1L)))
         }
     }
 
@@ -2247,6 +2190,7 @@ class SerializedDecisionWorkerTest {
                 outcomes.enforcementOutcomes.single().packageDecisions.single().isAllowed
             )
 
+            val plansAfterLatest = outcomes.recheckPlans.size
             assertEquals(
                 SubmissionResult.ACCEPTED,
                 worker.submit(
@@ -2267,6 +2211,7 @@ class SerializedDecisionWorkerTest {
                 1,
                 outcomes.enforcementOutcomes.size
             )
+            assertEquals("stale publication scheduled a recheck", plansAfterLatest, outcomes.recheckPlans.size)
 
             worker.submit(request(3L, 1L, TARGET_PACKAGE, capturedAtMs = 2_000L))
             assertTrue(outcomes.awaitCount(2))

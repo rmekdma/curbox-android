@@ -328,8 +328,8 @@ class AppRuleBlocker(
     private var packageScopeReader: AppRulePackageScopeReader? = null
     private var receiverLifecycle: AppRuleReceiverLifecycle? = null
     @Volatile private var setupReady = false
-    /** The connection generation that has set up but not yet applied its first settings; 0 if none. */
-    @Volatile private var awaitingSettingsGeneration = 0L
+    /** Set up but the first settings are not applied yet. Main thread only. */
+    private var awaitingFirstSettings = false
     @Volatile private var destroyed = false
     /** Set by the first [setup]. It never resets, so a blocker serves one connection. */
     private val setupStarted = AtomicBoolean(false)
@@ -561,7 +561,7 @@ class AppRuleBlocker(
         refreshPackageScope()
         // Enforcement starts when the first settings are applied. Until then every input is
         // dropped at captureLifecycleBoundary and the legacy usage tracker keeps recording.
-        awaitingSettingsGeneration = connectionGeneration
+        awaitingFirstSettings = true
         settingsJob = scope.launch {
             try {
                 collectSettingsWithRetry(
@@ -572,7 +572,7 @@ class AppRuleBlocker(
                     // Only while not ready: after that the applied rules keep working.
                     onReadFailure = {
                         postToOwner("rules off notice") {
-                            if (awaitingSettingsGeneration == connectionGeneration) setRulesOffNotice(true)
+                            if (awaitingFirstSettings) setRulesOffNotice(true)
                         }
                     }
                 ) { settings ->
@@ -631,7 +631,7 @@ class AppRuleBlocker(
     ): Boolean {
         if (destroyed ||
             lifecycleGeneration.get() != connectionGeneration ||
-            awaitingSettingsGeneration != connectionGeneration
+            !awaitingFirstSettings
         ) return false
         setRulesOffNotice(false)
         try {
@@ -653,7 +653,7 @@ class AppRuleBlocker(
             return true
         }
         appliedSettings = settings
-        awaitingSettingsGeneration = 0L
+        awaitingFirstSettings = false
         setupReady = true
         startNotificationTicker(connectionGeneration)
         updateLiveNotification()
@@ -1624,7 +1624,7 @@ class AppRuleBlocker(
     ) {
         checkOwner("publishLiveNotification")
         if (readEssentialPackages != null) {
-            writeEssentialPackages(readEssentialPackages, connectionGeneration)
+            writeEssentialPackages(readEssentialPackages)
         }
         val candidate = if (isReadyForChecks(connectionGeneration) &&
             recheckGeneration.get() == generation &&
@@ -1710,7 +1710,7 @@ class AppRuleBlocker(
         val requestedAtElapsedMs = observationElapsedRealtimeMs()
         val nextLifecycleGeneration = lifecycleGeneration.incrementAndGet()
         setupReady = false
-        awaitingSettingsGeneration = 0L
+        awaitingFirstSettings = false
         destroyed = true
         currentWorkerInstanceToken = null
         recheckGeneration.incrementAndGet()
@@ -1811,7 +1811,7 @@ class AppRuleBlocker(
         val pendingWakePackages = pendingWakeByPackage.keys
         try {
             val configuredEssentialPackages =
-                readEssentialPackagesForEvaluation(connectionGeneration)
+                readEssentialPackagesForEvaluation()
             val policy = ForegroundEvidencePolicySnapshot(
                 essentialPackages = configuredEssentialPackages +
                     setOf(service.packageName, Constants.SYSTEM_UI_PACKAGE_NAME)
@@ -3539,10 +3539,10 @@ class AppRuleBlocker(
         val reader = packageScopeReader ?: return false
         fun commit(essential: Set<String>, afterWrite: () -> Unit = {}): Boolean {
             if (!writeOnOwner) {
-                return writePackageScope(essential, connectionGeneration)
+                return writePackageScope(essential)
             }
             postToOwner("package scope") {
-                writePackageScope(essential, connectionGeneration)
+                writePackageScope(essential)
                 afterWrite()
             }
             return false
@@ -3560,14 +3560,9 @@ class AppRuleBlocker(
     }
 
     /** Returns true when the essential packages changed. */
-    private fun writePackageScope(
-        essential: Set<String>,
-        connectionGeneration: Long?
-    ): Boolean {
+    private fun writePackageScope(essential: Set<String>): Boolean {
         checkOwner("writePackageScope")
-        if (connectionGeneration != null && lifecycleGeneration.get() != connectionGeneration) {
-            return false
-        }
+        if (destroyed) return false
         val changed = essential != essentialPackages
         essentialPackages = essential
         return changed
@@ -3586,22 +3581,18 @@ class AppRuleBlocker(
         }
     }
 
-    /** Main thread only. False when the connection changed and nothing was stored. */
-    private fun writeEssentialPackages(packages: Set<String>, expectedConnectionGeneration: Long?): Boolean {
+    /** Main thread only. False after destroy, when nothing is stored. */
+    private fun writeEssentialPackages(packages: Set<String>): Boolean {
         checkOwner("writeEssentialPackages")
-        if (expectedConnectionGeneration != null &&
-            lifecycleGeneration.get() != expectedConnectionGeneration
-        ) return false
+        if (destroyed) return false
         essentialPackages = packages
         return true
     }
 
     /** Main thread only: reads and stores in one step for callers that already run on main. */
-    private fun readEssentialPackagesForEvaluation(
-        expectedConnectionGeneration: Long? = null
-    ): Set<String> {
+    private fun readEssentialPackagesForEvaluation(): Set<String> {
         val packages = readEssentialPackagesValue() ?: return essentialPackages
-        return if (writeEssentialPackages(packages, expectedConnectionGeneration)) packages else essentialPackages
+        return if (writeEssentialPackages(packages)) packages else essentialPackages
     }
 
     /**

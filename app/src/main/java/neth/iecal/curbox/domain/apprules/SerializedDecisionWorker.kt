@@ -110,7 +110,6 @@ enum class GuardianApprovalEvaluationStatus {
 enum class SubmissionResult {
     ACCEPTED,
     REJECTED_NOT_READY,
-    REJECTED_STALE,
     REJECTED_OVERLAP
 }
 
@@ -364,7 +363,7 @@ class SerializedDecisionWorker internal constructor(
     private val boundarySourceOrderIdentities = mutableMapOf<String, SourceOrderIdentity>()
     private var currentLifecycleGeneration = lifecycleGeneration
     @Volatile private var currentAcceptedRuntime = acceptedRuntime
-    private var evidenceModule = ForegroundEvidenceModule()
+    private val evidenceModule = ForegroundEvidenceModule()
     private var presenceEvidence = ForegroundPresenceEvidence()
     private val sessionPersistence = SerializedForegroundSessionPersistence(
         repository,
@@ -454,7 +453,7 @@ class SerializedDecisionWorker internal constructor(
                 return SubmissionResult.REJECTED_NOT_READY
             }
             if (request.lifecycleGeneration != currentLifecycleGeneration) {
-                return SubmissionResult.REJECTED_STALE
+                return SubmissionResult.REJECTED_NOT_READY
             }
             queuedWorkCount.incrementAndGet()
             return if (requests.trySend(Work.Decision(request)).isSuccess) {
@@ -485,7 +484,7 @@ class SerializedDecisionWorker internal constructor(
             return@synchronized SubmissionResult.REJECTED_NOT_READY
         }
         if (lifecycleGeneration != currentLifecycleGeneration) {
-            return@synchronized SubmissionResult.REJECTED_STALE
+            return@synchronized SubmissionResult.REJECTED_NOT_READY
         }
         queuedWorkCount.incrementAndGet()
         if (requests.trySend(work).isSuccess) {
@@ -540,26 +539,6 @@ class SerializedDecisionWorker internal constructor(
         }
     }
 
-
-    /**
-     * Installs a new connection generation. The lifecycle owner supplies both typed values; the
-     * worker never allocates or numerically compares either ordering domain.
-     */
-    internal fun beginLifecycle(
-        lifecycleGeneration: LifecycleGeneration,
-        acceptedRuntime: AcceptedRuleRuntimeSnapshot
-    ) {
-        synchronized(stateLock) {
-            currentLifecycleGeneration = lifecycleGeneration
-            currentAcceptedRuntime = acceptedRuntime
-            evidenceModule = ForegroundEvidenceModule()
-            presenceEvidence = ForegroundPresenceEvidence()
-            sessionPersistence.clear()
-            wallClockBoundaries.clear()
-            boundarySourceOrderIdentities.clear()
-            accepting.set(workerJob.isActive)
-        }
-    }
 
     /** True only while this worker can still consume queued foreground work. */
     internal fun isReadyForSubmission(): Boolean =
@@ -1718,10 +1697,6 @@ private class SerializedForegroundSessionPersistence(
                 )
             )
         }
-    }
-
-    fun clear() {
-        active.clear()
     }
 
     private suspend fun close(
