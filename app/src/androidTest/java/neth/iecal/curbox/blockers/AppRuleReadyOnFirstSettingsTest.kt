@@ -202,6 +202,24 @@ class AppRuleReadyOnFirstSettingsTest {
         check(held.get() > 0 && ObservationKind.REFRESH in fixture.kinds) { "the race did not happen" }
     }
 
+    @Test
+    fun theCoverStaysWhenTheWindowListOmitsTheAppInFront() = withDeniedAppCovered { fixture, input ->
+        // A slow verdict cannot hide a cover that was lifted by the read alone.
+        fixture.blocker.decisionOutcomeSinkObserver = { outcome ->
+            if (outcome is DecisionOutcome.EnforcementOutcome && outcome.packageDecisions.isNotEmpty()) {
+                Thread.sleep(SLOW_VERDICT_MS)
+            }
+        }
+        fixture.listed = setOf(HOME)
+        fixture.kinds.clear()
+        check(input.changes.tryEmit(deniedSettings())) { "the change was not accepted" }
+        Thread.sleep(2 * SLOW_VERDICT_MS)
+
+        check(ObservationKind.REFRESH in fixture.kinds) { "the screen was not read again" }
+        assertTrue("the app in front is not covered", fixture.windows.isCovered(DENIED))
+        assertEquals("the cover was lifted and put back", listOf(DENIED), fixture.windows.shown)
+    }
+
     /** Home is essential here, as on a real device, so it never gets a verdict of its own. */
     private fun withDeniedAppCovered(test: (Fixture, GatedInput) -> Unit) {
         val input = GatedInput(deniedSettings())
@@ -935,6 +953,8 @@ class AppRuleReadyOnFirstSettingsTest {
         val factoryCalls: Int get() = setups.get()
 
         @Volatile var front: String? = null
+        /** Set when the window list disagrees with [front], as on devices that omit the app in front. */
+        @Volatile var listed: Set<String>? = null
         @Volatile var display = DisplayState.UNLOCKED
         val kinds = CopyOnWriteArrayList<ObservationKind>()
         val windows = RecordingBlockOverlayWindows()
@@ -948,7 +968,7 @@ class AppRuleReadyOnFirstSettingsTest {
             val now = System.currentTimeMillis()
             val source = DeterministicForegroundObservationSource { trigger ->
                 kinds += trigger.kind
-                facts(trigger.requestedAtWallMs, trigger.requestedAtElapsedMs, trigger.kind, front, display)
+                facts(trigger.requestedAtWallMs, trigger.requestedAtElapsedMs, trigger.kind, front, display, listed)
             }
             blocker = AppRuleBlocker(
                 depsFactory = { host, context ->
@@ -1065,6 +1085,7 @@ class AppRuleReadyOnFirstSettingsTest {
         const val GROUP = "denied-group"
         const val HOME = "com.example.home"
         const val COVER_LEFT_BEHIND_MS = 5_000L
+        const val SLOW_VERDICT_MS = 1_500L
         const val WAIT_MS = 10_000L
         const val LATE_POST_MS = 300L
         const val SECOND_RETRY_WAIT_MS = 2_500L
@@ -1093,7 +1114,8 @@ class AppRuleReadyOnFirstSettingsTest {
             elapsedMs: Long,
             kind: ObservationKind,
             front: String?,
-            display: DisplayState
+            display: DisplayState,
+            listed: Set<String>?
         ): ForegroundFacts {
             val eventPackage = front.takeIf { kind == ObservationKind.REAL_EVENT }
             val readState = if (front == null) ForegroundReadState.EMPTY else ForegroundReadState.AVAILABLE
@@ -1108,7 +1130,7 @@ class AppRuleReadyOnFirstSettingsTest {
                 ),
                 activeRoot = ActiveRootFact(packageName = front, readState = readState),
                 applicationWindows = ApplicationWindowsFact(
-                    packages = setOfNotNull(front),
+                    packages = listed ?: setOfNotNull(front),
                     readState = readState
                 ),
                 displayState = display

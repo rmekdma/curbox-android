@@ -168,7 +168,7 @@ R7, R8, R12, R13의 결정 열이 가리키는 가림막 규칙은 §5에 있습
 
 **늦은 거부 판정**: 결정 worker의 거부 판정이 main에 도착했을 때, main이 이미 그 앱이 화면을 떠난 것을 봤다면 그 거부는 버립니다(`dropDeniedVerdictsForGonePackages`). 창 읽기가 신뢰할 수 있고 잠금 상태가 아니며 앱이 창 목록, active root, 마지막 실제 이벤트 어디에도 없을 때만 버리고, 증거가 부재를 증명하지 못하면 거부를 그대로 적용합니다. 그래서 사용자가 떠난 뒤 늦게 온 결과가 새 앱을 덮거나 Home을 보내거나 보호자 화면을 열지 않습니다.
 
-**revision과 현재 화면 확인**: runtime revision이 오르는 모든 발행(`applyAndSubmitRuntimePublication`)은 현재 화면 확인(`REFRESH`)도 함께 post합니다. revision만 올리던 보호자 refresh 같은 경로도 앞에 있는 거부 대상 앱을 다음 이벤트나 분 단위 재확인까지 기다리지 않고 다시 판정합니다. 다시 읽은 화면은 가림막의 걷기 대기에도 바로 반영합니다(`onScreenRead`). 홈만 보이면 판정할 앱이 없어 worker 결과가 오지 않기 때문입니다.
+**revision과 현재 화면 확인**: runtime revision이 오르는 모든 발행(`applyAndSubmitRuntimePublication`)은 현재 화면 확인(`REFRESH`)도 함께 post합니다. revision만 올리던 보호자 refresh 같은 경로도 앞에 있는 거부 대상 앱을 다음 이벤트나 분 단위 재확인까지 기다리지 않고 다시 판정합니다. 다시 읽은 화면은 가림막의 걷기 대기에도 바로 반영합니다(`onScreenRead`). 홈만 보이면 판정할 앱이 없어 worker 결과가 오지 않기 때문입니다. 창 목록에 없어도 앞에 보인다고 판정된 앱은 떠난 것으로 보지 않습니다.
 
 **짧은 창 처리**: 콜드 스타트 중 `com.google.android.gms` 같은 다른 패키지의 창이 잠깐 전면으로 관측될 수 있습니다. 그 관측의 허용 판정은 덮인 앱에 대한 것이 아니므로 가림막을 걷지 않고, 걷기 유예만 시작합니다. 유예 안에 거부된 앱이 다시 관측되면 가림막은 한 번도 사라지지 않습니다.
 

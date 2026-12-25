@@ -1715,20 +1715,22 @@ class AppRuleBlocker(
                 event = null,
                 kind = observationKind
             ) ?: return
-            // Home gets no check below, so the cover would not hear that the denied app left.
-            try {
-                blockOverlay?.onScreenRead(
-                    ForegroundWindowView.from(facts),
-                    observationElapsedRealtimeMs()
-                )
-            } catch (error: Throwable) {
-                logNonFatal(error)
-            }
             val result = foregroundEvidenceModule.classify(facts, policy)
             val moduleVisiblePackages = result.outcomes
                 .filterIsInstance<ForegroundEvidenceOutcome.Visible>()
                 .mapNotNull { it.packageName }
                 .distinct()
+            // Home gets no check below, so the cover would not hear that the denied app left.
+            try {
+                val view = ForegroundWindowView.from(facts)
+                blockOverlay?.onScreenRead(
+                    // Some window lists omit the app in front. It is still on screen.
+                    view.copy(applicationPackages = view.applicationPackages + moduleVisiblePackages),
+                    observationElapsedRealtimeMs()
+                )
+            } catch (error: Throwable) {
+                logNonFatal(error)
+            }
             val suspendedPackage = suspendedForegroundPackage.takeIf { foregroundEvidenceSuspended }
             // A suspended package is only resumed when the module reports that exact package.
             // If it disappeared while the display was off, a new package may be adopted only
