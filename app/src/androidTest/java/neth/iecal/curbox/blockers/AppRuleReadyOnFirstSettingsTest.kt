@@ -87,6 +87,82 @@ class AppRuleReadyOnFirstSettingsTest {
     }
 
     @Test
+    fun aRuleThatStartsDenyingWhileTheScreenIsOffLeavesTheScreenAlone() {
+        val fixture = ruleStartsDenying(DisplayState.SCREEN_OFF)
+        assertTrue("covered ${fixture.windows.shown}", fixture.windows.shown.isEmpty())
+        assertEquals("Home presses", 0, fixture.effects.homeCount.get())
+    }
+
+    @Test
+    fun aRuleThatStartsDenyingBehindTheLockScreenLeavesTheScreenAlone() {
+        val fixture = ruleStartsDenying(DisplayState.KEYGUARD)
+        assertTrue("covered ${fixture.windows.shown}", fixture.windows.shown.isEmpty())
+        assertEquals("Home presses", 0, fixture.effects.homeCount.get())
+    }
+
+    @Test
+    fun aRuleThatStartsDenyingTheAppInFrontCoversItAndSendsHome() {
+        val fixture = ruleStartsDenying(DisplayState.UNLOCKED)
+        assertEquals(setOf(DENIED), fixture.windows.shown.toSet())
+        assertEquals("Home presses", 1, fixture.effects.homeCount.get())
+    }
+
+    @Test
+    fun aSettingsChangeRightAfterWakeKeepsTheDeniedAppCovered() {
+        val input = GatedInput(deniedSettings())
+        Fixture(listOf(input)).use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            input.release()
+            awaitReady(fixture.blocker)
+            fixture.setupReceivers()
+            fixture.awaitCovered(DENIED)
+            fixture.turnScreenOff()
+            awaitQuiescent(fixture.blocker)
+            check(!fixture.windows.isCovered(DENIED)) { "the cover stayed on the dark screen" }
+            fixture.wakeAndUnlockWithoutUserPresent()
+            fixture.sendWindowEvent(DENIED)
+            fixture.awaitCovered(DENIED)
+            awaitQuiescent(fixture.blocker)
+
+            val shownBefore = fixture.windows.shown.size
+            check(input.changes.tryEmit(deniedSettings())) { "the change was not accepted" }
+            Thread.sleep(LATE_POST_MS) // the collector posts the change to main
+            awaitQuiescent(fixture.blocker)
+
+            assertTrue("the cover was lifted", fixture.windows.isCovered(DENIED))
+            assertEquals("the cover blinked", shownBefore, fixture.windows.shown.size)
+        }
+    }
+
+    /**
+     * An allowed app is used, the display turns to [display], and then a settings change denies
+     * that app. The app's window event is the last one the blocker gets. Returns the closed fixture.
+     */
+    private fun ruleStartsDenying(display: DisplayState): Fixture {
+        val input = GatedInput(Settings())
+        return Fixture(listOf(input)).also { it.use { fixture ->
+            fixture.front = DENIED
+            fixture.setup()
+            input.release()
+            awaitReady(fixture.blocker)
+            fixture.setupReceivers()
+            fixture.sendWindowEvent(DENIED)
+            awaitQuiescent(fixture.blocker)
+            check(fixture.effects.homeCount.get() == 0) { "the app was denied before the change" }
+
+            if (display != DisplayState.UNLOCKED) {
+                fixture.turnScreenOff()
+                awaitQuiescent(fixture.blocker)
+            }
+            fixture.display = display
+            check(input.changes.tryEmit(deniedSettings())) { "the change was not accepted" }
+            Thread.sleep(LATE_POST_MS) // the collector posts the change to main
+            awaitQuiescent(fixture.blocker)
+        } }
+    }
+
+    @Test
     fun inputBeforeFirstSettingsIsDropped() {
         Fixture(listOf(GatedInput(deniedSettings()))).use { fixture ->
             fixture.front = DENIED
@@ -798,6 +874,7 @@ class AppRuleReadyOnFirstSettingsTest {
         val factoryCalls: Int get() = setups.get()
 
         @Volatile var front: String? = null
+        @Volatile var display = DisplayState.UNLOCKED
         val kinds = CopyOnWriteArrayList<ObservationKind>()
         val windows = RecordingBlockOverlayWindows()
         val effects = RecordingEffects()
@@ -810,7 +887,7 @@ class AppRuleReadyOnFirstSettingsTest {
             val now = System.currentTimeMillis()
             val source = DeterministicForegroundObservationSource { trigger ->
                 kinds += trigger.kind
-                facts(trigger.requestedAtWallMs, trigger.requestedAtElapsedMs, trigger.kind, front)
+                facts(trigger.requestedAtWallMs, trigger.requestedAtElapsedMs, trigger.kind, front, display)
             }
             blocker = AppRuleBlocker(
                 depsFactory = { host, context ->
@@ -830,6 +907,8 @@ class AppRuleReadyOnFirstSettingsTest {
                 ownerPost = ownerPost
             ).apply {
                 notificationPublicationObserver = { publications += it }
+                screenInteractiveProvider = { display != DisplayState.SCREEN_OFF }
+                keyguardLockedProvider = { display == DisplayState.KEYGUARD }
             }
         }
 
@@ -856,6 +935,24 @@ class AppRuleReadyOnFirstSettingsTest {
                 android.content.Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)
                     .setPackage(context.packageName)
             )
+        }
+
+        fun turnScreenOff() {
+            display = DisplayState.SCREEN_OFF
+            service.deliverScreenOff()
+        }
+
+        /** The screen wakes on the lock screen, which is gone right after. USER_PRESENT does not come. */
+        fun wakeAndUnlockWithoutUserPresent() {
+            display = DisplayState.KEYGUARD
+            service.deliverScreenOn()
+            display = DisplayState.UNLOCKED
+        }
+
+        fun awaitCovered(packageName: String) {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+            while (!windows.isCovered(packageName) && System.nanoTime() < deadline) Thread.sleep(10L)
+            assertTrue("$packageName was never covered", windows.isCovered(packageName))
         }
 
         fun destroy() = instrumentation.runOnMainSync { blocker.onDestroy() }
@@ -926,7 +1023,13 @@ class AppRuleReadyOnFirstSettingsTest {
             )
         )
 
-        fun facts(wallMs: Long, elapsedMs: Long, kind: ObservationKind, front: String?): ForegroundFacts {
+        fun facts(
+            wallMs: Long,
+            elapsedMs: Long,
+            kind: ObservationKind,
+            front: String?,
+            display: DisplayState
+        ): ForegroundFacts {
             val eventPackage = front.takeIf { kind == ObservationKind.REAL_EVENT }
             val readState = if (front == null) ForegroundReadState.EMPTY else ForegroundReadState.AVAILABLE
             return ForegroundFacts(
@@ -943,7 +1046,7 @@ class AppRuleReadyOnFirstSettingsTest {
                     packages = setOfNotNull(front),
                     readState = readState
                 ),
-                displayState = DisplayState.UNLOCKED
+                displayState = display
             )
         }
     }

@@ -985,12 +985,14 @@ class AppRuleBlocker(
         val request = DecisionRequest(
             sourceOrderIdentity = sourceOrderIdentity,
             reason = ObservationKind.REFRESH,
+            // The worker still remembers the last app, so it must know when the screen is off or
+            // locked. Otherwise a rule change denies that app over the lock screen (R12, R13).
             observation = ForegroundFacts(
                 capturedAtWallMs = nowWallMs,
                 capturedAtElapsedMs = nowElapsedMs,
                 signal = SignalFact(kind = ObservationKind.REFRESH),
-                displayState = DisplayState.UNLOCKED
-            ),
+                displayState = displayStateNow()
+            ).heldUntilUserPresent(),
             runtimePublication = RuntimePublication(
                 runtimeRevision = runtimeRevision,
                 candidateRuntime = ruleRuntimeForWorker()
@@ -3525,16 +3527,17 @@ class AppRuleBlocker(
             requestedAtElapsedMs = observationElapsedRealtimeMs(),
             eventElapsedMs = event?.eventTime?.takeIf { it > 0L }
         )
-        val facts = source.capture(trigger)
-        val normalizedFacts = if (screenOnAwaitingUserPresent &&
-            facts.displayState == DisplayState.UNLOCKED
-        ) {
-            facts.copy(displayState = DisplayState.KEYGUARD, keyguardLatchedAfterWake = true)
-        } else {
-            facts
-        }
-        return CapturedForegroundObservation(trigger.sourceOrderIdentity, normalizedFacts)
+        val facts = source.capture(trigger).heldUntilUserPresent()
+        return CapturedForegroundObservation(trigger.sourceOrderIdentity, facts)
     }
+
+    /** After a wake an unlocked screen still counts as KEYGUARD until USER_PRESENT arrives. */
+    private fun ForegroundFacts.heldUntilUserPresent(): ForegroundFacts =
+        if (screenOnAwaitingUserPresent && displayState == DisplayState.UNLOCKED) {
+            copy(displayState = DisplayState.KEYGUARD, keyguardLatchedAfterWake = true)
+        } else {
+            this
+        }
 
     /**
      * SCREEN_OFF is a terminal framework signal. Its evidence must not be downgraded by a
@@ -3575,9 +3578,18 @@ class AppRuleBlocker(
     }
 
     private fun legacyDisplayState(): DisplayState {
+        val display = displayStateNow()
+        return if (screenOnAwaitingUserPresent && display == DisplayState.UNLOCKED) {
+            DisplayState.KEYGUARD
+        } else {
+            display
+        }
+    }
+
+    /** What the system reports now, before the wait for USER_PRESENT is applied. */
+    private fun displayStateNow(): DisplayState {
         val interactive = isScreenInteractive() ?: return DisplayState.UNKNOWN
         if (!interactive) return DisplayState.SCREEN_OFF
-        if (screenOnAwaitingUserPresent) return DisplayState.KEYGUARD
         return when (isDeviceKeyguardLocked()) {
             null -> DisplayState.UNKNOWN
             true -> DisplayState.KEYGUARD
