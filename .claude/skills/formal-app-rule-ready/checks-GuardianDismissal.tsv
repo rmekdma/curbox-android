@@ -1,6 +1,6 @@
 spec	label	constants	check	expect
 # a0-atcause holds only because A0 has no value-less cause (cs=0 everywhere). Its mutant is the A0 + one trigger rows a-u, a-w, a-g (violated). noRevCheck does not break A0 and was tried: it holds, so no row.
-# *-atcurrent (c1b-a): holds only because ARB:2811 and the send are one owner task. b-split-atcurrent draws the code before e0f48565 (check and send are two steps), b-vacuity-norev-atcurrent removes the 2811 check. No ab-split row: b-split already shows the window and ab only adds MaxVer=3 and PairBcast=FALSE.
+# *-atcurrent (c1b-a): holds only because ARB:2809 and the send are one owner task. b-split-atcurrent draws the code before e0f48565 (check and send are two steps), b-vacuity-norev-atcurrent removes the 2809 check. No ab-split row: b-split already shows the window and ab only adds MaxVer=3 and PairBcast=FALSE.
 # b rows use MaxVer=2 to stay fast. With MaxVer=3 both holds rows were run once (2026-12-24, 5593011 states, about 6 minutes each) and hold.
 GuardianDismissal	cur-atsend	MaxVer=3;PairBcast=TRUE;Bs={1,2};Us={3};Ws={1};Gs={1};StoreCheck=FALSE;SplitSend=FALSE;DropGuard="none"	INVARIANT DismissFreshAtSend	violated
 GuardianDismissal	a-atsend	MaxVer=3;PairBcast=FALSE;Bs={1,2};Us={3};Ws={1};Gs={1};StoreCheck=FALSE;SplitSend=FALSE;DropGuard="none"	INVARIANT DismissFreshAtSend	violated
