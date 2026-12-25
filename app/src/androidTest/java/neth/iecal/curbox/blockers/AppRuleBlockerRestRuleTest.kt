@@ -496,7 +496,7 @@ class AppRuleBlockerRestRuleTest {
         }
 
         fun reconnect() {
-            onMain { invokePrivate(blocker, "createDecisionWorker", 1L) }
+            onMain { invokePrivate(blocker, "createDecisionWorker") }
         }
 
         fun advance(millis: Long) = clock.advanceWhenQuiescent(blocker, millis)

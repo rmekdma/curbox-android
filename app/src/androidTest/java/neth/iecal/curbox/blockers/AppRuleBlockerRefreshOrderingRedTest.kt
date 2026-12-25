@@ -30,7 +30,6 @@ import neth.iecal.curbox.domain.apprules.DecisionRequest
 import neth.iecal.curbox.domain.apprules.DisplayState
 import neth.iecal.curbox.domain.apprules.ForegroundFacts
 import neth.iecal.curbox.domain.apprules.ForegroundReadState
-import neth.iecal.curbox.domain.apprules.LifecycleGeneration
 import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.RecoveryOnlyStop
 import neth.iecal.curbox.domain.apprules.RuntimePublication
@@ -64,7 +63,6 @@ class AppRuleBlockerRefreshOrderingRedTest {
         val fixture = createProductionHandoffFixture(initialSnapshot)
         val blocker = fixture.blocker
         val snapshotCoordinator = fixture.snapshotCoordinator
-        val lifecycleGeneration = getField(blocker, "lifecycleGeneration") as AtomicLong
         val recheckGeneration = getField(blocker, "recheckGeneration") as AtomicLong
         val timeline = fixture.timeline
         val visibleChecks = fixture.visibleChecks
@@ -113,10 +111,6 @@ class AppRuleBlockerRefreshOrderingRedTest {
             )
             val acceptedRuntime = acceptedRuntime(blocker)
             assertEquals(latestRevision, acceptedRuntime.runtimeRevision)
-            assertEquals(
-                1L,
-                getField(getField(blocker, "decisionWorker")!!, "currentLifecycleGeneration")
-            )
             timeline += "visible reconciliation allowed=" +
                 visibleChecks.singleOrNull()?.isAllowed +
                 " warningActivities=${fixture.covers.size}"
@@ -128,9 +122,6 @@ class AppRuleBlockerRefreshOrderingRedTest {
             if (finalGeneration != generationAfterLatestRefresh) {
                 failures += "final generation $finalGeneration differs from latest generation " +
                     generationAfterLatestRefresh
-            }
-            if (lifecycleGeneration.get() != 1L) {
-                failures += "lifecycle generation changed to ${lifecycleGeneration.get()}"
             }
             if (visibleChecks.size != 1) {
                 failures += "expected one visible check, observed ${visibleChecks.size}"
@@ -235,10 +226,6 @@ class AppRuleBlockerRefreshOrderingRedTest {
                 awaitCondition { visibleChecks.size == 1 }
             )
             assertEquals(noOpRevision, acceptedRuntime(blocker).runtimeRevision)
-            assertEquals(
-                1L,
-                getField(getField(blocker, "decisionWorker")!!, "currentLifecycleGeneration")
-            )
             assertTrue(
                 "the replacement visible evaluation must use the unchanged allow result",
                 visibleChecks.single().isAllowed
@@ -358,18 +345,16 @@ class AppRuleBlockerRefreshOrderingRedTest {
             )
             assertTrue(fixture.visibleChecks.single().isAllowed)
 
-            // Force same-generation recovery through the real foreground handoff path.
+            // Force same-connection recovery through the real foreground handoff path.
             stopWorker(fixture.blocker)
             val replacementRequest = foregroundRequest(
-                sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
-                lifecycleGeneration = LifecycleGeneration(1L)
+                sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity()
             )
             val replacementSubmission = onMain {
                 invokePrivateResult(
                     fixture.blocker,
                     "submitDecisionRequest",
                     replacementRequest,
-                    1L,
                     "foreground decision"
                 ) as SubmissionResult
             }
@@ -397,13 +382,11 @@ class AppRuleBlockerRefreshOrderingRedTest {
                     "submitDecisionRequest",
                     foregroundRequest(
                         sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
-                        lifecycleGeneration = LifecycleGeneration(1L),
                         runtimePublication = RuntimePublication(
                             runtimeRevision = revision1,
                             candidateRuntime = staleRuntime
                         )
                     ),
-                    1L,
                     "delayed revision 1 worker handoff"
                 ) as SubmissionResult
             }
@@ -413,10 +396,8 @@ class AppRuleBlockerRefreshOrderingRedTest {
                     fixture.blocker,
                     "submitDecisionRequest",
                     foregroundRequest(
-                        sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity(),
-                        lifecycleGeneration = LifecycleGeneration(1L)
+                        sourceOrderIdentity = fixture.sourceOrderSequencer.nextSourceOrderIdentity()
                     ),
-                    1L,
                     "post-stale foreground decision"
                 ) as SubmissionResult
             }
@@ -446,10 +427,6 @@ class AppRuleBlockerRefreshOrderingRedTest {
             }
             if (finalGeneration != generationAfterRevision2) {
                 failures += "host recheck generation moved from $generationAfterRevision2 to $finalGeneration"
-            }
-            val replacementWorker = getField(fixture.blocker, "decisionWorker") as SerializedDecisionWorker
-            if ((getField(replacementWorker, "currentLifecycleGeneration") as Number).toLong() != 1L) {
-                failures += "worker lifecycle generation was not 1"
             }
             if (fixture.visibleChecks.size != 3 || fixture.visibleChecks.any { !it.isAllowed }) {
                 failures += "visible results were ${fixture.visibleChecks.map { it.isAllowed }}"
@@ -632,18 +609,15 @@ class AppRuleBlockerRefreshOrderingRedTest {
             RecoveryOnlyStop(
                 requestedAtElapsedMs = NOW_MS,
                 reason = StopReason.REPLACEMENT,
-                lifecycleGeneration = LifecycleGeneration(1L)
             )
         )
     }
 
     private fun foregroundRequest(
         sourceOrderIdentity: SourceOrderIdentity,
-        lifecycleGeneration: LifecycleGeneration,
         runtimePublication: RuntimePublication? = null
     ): DecisionRequest = DecisionRequest(
         sourceOrderIdentity = sourceOrderIdentity,
-        lifecycleGeneration = lifecycleGeneration,
         reason = ObservationKind.REAL_EVENT,
         observation = ForegroundFacts(
             capturedAtWallMs = NOW_MS,

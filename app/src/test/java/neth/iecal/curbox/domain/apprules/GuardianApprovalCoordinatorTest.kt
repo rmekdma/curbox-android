@@ -20,7 +20,7 @@ class GuardianApprovalCoordinatorTest {
     @Test
     fun timeoutFencesLateResultAndRetryReusesReceiptWithANewCheckIdentity() {
         val coordinator = GuardianApprovalCoordinator()
-        assertTrue(coordinator.openScreen("screen-1", TARGET_PACKAGE, LifecycleGeneration(3L)))
+        assertTrue(coordinator.openScreen("screen-1", TARGET_PACKAGE))
         val workReceipt = GuardianApprovalWorkReceipt.Grant(
             receipt,
             GuardianApprovalGrantOrigin.DIRECT,
@@ -32,13 +32,7 @@ class GuardianApprovalCoordinatorTest {
         val expiredCheck = GuardianApprovalCoordinator.CheckIdentity(
             screenRequestId = "screen-1",
             operationId = "grant-1",
-            checkId = "check-1",
-            lifecycleGeneration = LifecycleGeneration(3L)
-        )
-        assertFalse(
-            coordinator.timeOutConfirmation(
-                expiredCheck.copy(lifecycleGeneration = LifecycleGeneration(2L))
-            )
+            checkId = "check-1"
         )
         assertTrue(coordinator.timeOutConfirmation(expiredCheck))
         assertFalse(coordinator.completeConfirmation(expiredCheck))
@@ -90,7 +84,7 @@ class GuardianApprovalCoordinatorTest {
 
     private fun newCheckingCoordinator(screenRequestId: String, checkId: String) =
         GuardianApprovalCoordinator().apply {
-            assertTrue(openScreen(screenRequestId, TARGET_PACKAGE, LifecycleGeneration(21L)))
+            assertTrue(openScreen(screenRequestId, TARGET_PACKAGE))
             assertTrue(
                 beginConfirmation(
                     screenRequestId,
@@ -109,14 +103,13 @@ class GuardianApprovalCoordinatorTest {
         GuardianApprovalCoordinator.CheckIdentity(
             screenRequestId,
             operationId = "operation-$checkId",
-            checkId = checkId,
-            lifecycleGeneration = LifecycleGeneration(21L)
+            checkId = checkId
         )
 
     @Test
     fun homeCancellationPreventsLateAllowFromCompletingTheScreenRequest() {
         val coordinator = GuardianApprovalCoordinator()
-        assertTrue(coordinator.openScreen("screen-2", TARGET_PACKAGE, LifecycleGeneration(4L)))
+        assertTrue(coordinator.openScreen("screen-2", TARGET_PACKAGE))
         val workReceipt = GuardianApprovalWorkReceipt.Grant(
             receipt,
             GuardianApprovalGrantOrigin.DIRECT,
@@ -131,8 +124,7 @@ class GuardianApprovalCoordinatorTest {
                 GuardianApprovalCoordinator.CheckIdentity(
                     "screen-2",
                     "grant-2",
-                    "check-1",
-                    LifecycleGeneration(4L)
+                    "check-1"
                 )
             )
         )
@@ -140,38 +132,25 @@ class GuardianApprovalCoordinatorTest {
     }
 
     @Test
-    fun rebindRestartsOnlyTheCurrentReceiptAndFencesThePreviousGenerationCheck() {
+    fun rebindRestartsOnlyTheCurrentReceiptAndFencesThePreviousCheck() {
         val coordinator = GuardianApprovalCoordinator()
-        val originalGeneration = LifecycleGeneration(12L)
-        val reconnectedGeneration = LifecycleGeneration(13L)
         val approval = GuardianApprovalWorkReceipt.Grant(
             grant = receipt,
             origin = GuardianApprovalGrantOrigin.DIRECT,
             useDayGenerationStartedAtMs = 7L
         )
-        assertTrue(coordinator.openScreen("screen-live", TARGET_PACKAGE, originalGeneration))
+        assertTrue(coordinator.openScreen("screen-live", TARGET_PACKAGE))
         assertTrue(coordinator.beginConfirmation("screen-live", "grant-live", "check-old", approval))
 
         assertTrue(coordinator.closeScreen("screen-live"))
-        assertTrue(coordinator.openScreen("screen-live", TARGET_PACKAGE, reconnectedGeneration))
+        assertTrue(coordinator.openScreen("screen-live", TARGET_PACKAGE))
         assertFalse(
             "a receipt from a previous screen must not be rebound under another request identity",
             coordinator.rebindConfirmation(
                 screenRequestId = "screen-old",
                 operationId = "grant-live",
                 checkId = "check-current",
-                receipt = approval,
-                lifecycleGeneration = reconnectedGeneration
-            )
-        )
-        assertFalse(
-            "an older service generation must not bind a current screen",
-            coordinator.rebindConfirmation(
-                screenRequestId = "screen-live",
-                operationId = "grant-live",
-                checkId = "check-current",
-                receipt = approval,
-                lifecycleGeneration = originalGeneration
+                receipt = approval
             )
         )
         assertTrue(
@@ -179,8 +158,7 @@ class GuardianApprovalCoordinatorTest {
                 screenRequestId = "screen-live",
                 operationId = "grant-live",
                 checkId = "check-current",
-                receipt = approval,
-                lifecycleGeneration = reconnectedGeneration
+                receipt = approval
             )
         )
         assertFalse(
@@ -189,8 +167,7 @@ class GuardianApprovalCoordinatorTest {
                 GuardianApprovalCoordinator.CheckIdentity(
                     "screen-live",
                     "grant-live",
-                    "check-old",
-                    originalGeneration
+                    "check-old"
                 )
             )
         )
@@ -208,8 +185,7 @@ class GuardianApprovalCoordinatorTest {
                 GuardianApprovalCoordinator.CheckIdentity(
                     "screen-live",
                     "grant-live",
-                    "check-current",
-                    reconnectedGeneration
+                    "check-current"
                 )
             )
         )
@@ -218,7 +194,7 @@ class GuardianApprovalCoordinatorTest {
     @Test
     fun lateConfirmationCannotReplaceOrCloseANewerApprovalOperation() {
         val coordinator = GuardianApprovalCoordinator()
-        assertTrue(coordinator.openScreen("screen-3", TARGET_PACKAGE, LifecycleGeneration(5L)))
+        assertTrue(coordinator.openScreen("screen-3", TARGET_PACKAGE))
         val directReceipt = GuardianApprovalWorkReceipt.Grant(
             receipt,
             GuardianApprovalGrantOrigin.DIRECT,
@@ -228,8 +204,7 @@ class GuardianApprovalCoordinatorTest {
         val oldCheck = GuardianApprovalCoordinator.CheckIdentity(
             "screen-3",
             "grant-3",
-            "check-1",
-            LifecycleGeneration(5L)
+            "check-1"
         )
         assertTrue(coordinator.completeConfirmation(oldCheck))
 
@@ -266,7 +241,7 @@ class GuardianApprovalCoordinatorTest {
             origin = GuardianApprovalGrantOrigin.ACCUMULATED_POOL,
             useDayGenerationStartedAtMs = 40L
         )
-        assertTrue(coordinator.openScreen("screen-5", TARGET_PACKAGE, LifecycleGeneration(7L)))
+        assertTrue(coordinator.openScreen("screen-5", TARGET_PACKAGE))
         assertTrue(coordinator.beginConfirmation("screen-5", "acc-1", "check-1", receipt))
         assertFalse(coordinator.beginConfirmation("screen-5", "acc-1", "check-1", receipt))
         assertFalse(
@@ -283,8 +258,7 @@ class GuardianApprovalCoordinatorTest {
         val firstCheck = GuardianApprovalCoordinator.CheckIdentity(
             screenRequestId = "screen-5",
             operationId = "acc-1",
-            checkId = "check-1",
-            lifecycleGeneration = LifecycleGeneration(7L)
+            checkId = "check-1"
         )
         assertTrue(coordinator.timeOutConfirmation(firstCheck))
         assertFalse(coordinator.completeConfirmation(firstCheck))
@@ -309,7 +283,7 @@ class GuardianApprovalCoordinatorTest {
             skipUntilMs = 200L,
             useDayGenerationStartedAtMs = 40L
         )
-        assertTrue(coordinator.openScreen("screen-6", TARGET_PACKAGE, LifecycleGeneration(8L)))
+        assertTrue(coordinator.openScreen("screen-6", TARGET_PACKAGE))
         assertTrue(coordinator.beginConfirmation("screen-6", "skip-1", "check-1", receipt))
 
         val current = coordinator.currentOwner()?.confirmation
@@ -318,8 +292,7 @@ class GuardianApprovalCoordinatorTest {
         val check = GuardianApprovalCoordinator.CheckIdentity(
             screenRequestId = "screen-6",
             operationId = "skip-1",
-            checkId = "check-1",
-            lifecycleGeneration = LifecycleGeneration(8L)
+            checkId = "check-1"
         )
         assertTrue(coordinator.completeConfirmation(check))
         assertFalse(coordinator.completeConfirmation(check))
@@ -328,8 +301,8 @@ class GuardianApprovalCoordinatorTest {
     @Test
     fun aNewScreenRequestReplacesTheOwnerAndTheOldRequestCannotCloseIt() {
         val coordinator = GuardianApprovalCoordinator()
-        assertTrue(coordinator.openScreen("screen-1", TARGET_PACKAGE, LifecycleGeneration(1L)))
-        assertTrue(coordinator.openScreen("screen-2", TARGET_PACKAGE, LifecycleGeneration(1L)))
+        assertTrue(coordinator.openScreen("screen-1", TARGET_PACKAGE))
+        assertTrue(coordinator.openScreen("screen-2", TARGET_PACKAGE))
 
         assertFalse(coordinator.closeScreen("screen-1"))
         assertEquals("screen-2", coordinator.currentOwner()?.screenRequestId)

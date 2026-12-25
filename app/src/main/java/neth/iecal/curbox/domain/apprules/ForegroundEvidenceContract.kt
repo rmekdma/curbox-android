@@ -1,6 +1,6 @@
 package neth.iecal.curbox.domain.apprules
 
-/** The source-order domain is intentionally distinct from runtime revisions and lifecycle generations. */
+/** The source-order domain is intentionally distinct from runtime revisions. */
 @JvmInline
 value class SourceOrderIdentity(val value: Long) {
     init {
@@ -12,13 +12,6 @@ value class SourceOrderIdentity(val value: Long) {
 value class RuntimeRevision(val value: Long) {
     init {
         require(value >= 0L) { "runtime revision must not be negative" }
-    }
-}
-
-@JvmInline
-value class LifecycleGeneration(val value: Long) {
-    init {
-        require(value >= 0L) { "lifecycle generation must not be negative" }
     }
 }
 

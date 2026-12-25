@@ -420,7 +420,6 @@ class UsageRecordRandomOrderTest {
             val result = worker.submit(
                 DecisionRequest(
                     sourceOrderIdentity = SourceOrderIdentity(sourceOrder),
-                    lifecycleGeneration = LifecycleGeneration(1L),
                     reason = facts.signal.kind,
                     observation = facts,
                     runtimePublication = publication
@@ -436,7 +435,6 @@ class UsageRecordRandomOrderTest {
         }
 
         private fun newWorker(first: Boolean) = SerializedDecisionWorker(
-            lifecycleGeneration = LifecycleGeneration(1L),
             acceptedRuntime = AcceptedRuleRuntimeSnapshot(runtime(), RuntimeRevision(revision)),
             repository = repository,
             outcomeSink = object : DecisionOutcomeSink {
@@ -463,7 +461,7 @@ class UsageRecordRandomOrderTest {
         )
 
         private fun stop(reason: StopReason) {
-            worker.stop(RecoveryOnlyStop(elapsed(), reason, LifecycleGeneration(1L)))
+            worker.stop(RecoveryOnlyStop(elapsed(), reason))
         }
 
         private fun brokenPromise(stepsRun: Int): Broken? {

@@ -27,7 +27,6 @@ import neth.iecal.curbox.domain.apprules.DisplayState
 import neth.iecal.curbox.domain.apprules.FakeWakeScheduler
 import neth.iecal.curbox.domain.apprules.GuardianApprovalCoordinator
 import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
-import neth.iecal.curbox.domain.apprules.LifecycleGeneration
 import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.RecheckPlanUpdate
 import neth.iecal.curbox.domain.apprules.RuntimeRevision
@@ -630,8 +629,7 @@ class AppRuleBlockerRecheckTest {
             )
         }
         coordinator.accept(snapshotWithFutureGlobalDeny)
-        setField(blocker, "lifecycleGeneration", java.util.concurrent.atomic.AtomicLong(1L))
-        publishInstalledRuntime(blocker, 0L)
+        publishInstalledRuntime(blocker)
         awaitQuiescent(blocker)
         assertTrue("runtime publication alone must not open approval", overlay.shown.isEmpty())
 
@@ -993,7 +991,6 @@ class AppRuleBlockerRecheckTest {
                 "applyRecheckPlan",
                 RecheckPlanUpdate(
                     sourceOrderIdentity = SourceOrderIdentity(1L),
-                    lifecycleGeneration = LifecycleGeneration(1L),
                     acceptedRuntimeRevision = RuntimeRevision(0L),
                     packageName = PACKAGE,
                     plan = AppRuleRecheckPlan(
@@ -1289,17 +1286,15 @@ class AppRuleBlockerRecheckTest {
         installRecordingBlockOverlay(blocker)
         setField(blocker, "setupReady", true)
         setField(blocker, "scope", CoroutineScope(SupervisorJob() + queuedDispatcher))
-        (getField(blocker, "lifecycleGeneration") as AtomicLong).set(1L)
 
         val screenRequestId = "screen-$PACKAGE"
         val operationId = "operation-${receipt::class.simpleName}"
         val firstCheckId = "check-1"
         val retryCheckId = "check-2"
-        val generation = LifecycleGeneration(1L)
         setField(blocker, "serviceConnectionId", TEST_GUARDIAN_CONNECTION_ID)
         val coordinator = getField(blocker, "guardianApprovalCoordinator")
             as GuardianApprovalCoordinator
-        assertTrue(onMain { coordinator.openScreen(screenRequestId, PACKAGE, generation) })
+        assertTrue(onMain { coordinator.openScreen(screenRequestId, PACKAGE) })
         val receiver = getField(blocker, "guardianReceiver") as android.content.BroadcastReceiver
 
         onMain {
@@ -1331,8 +1326,7 @@ class AppRuleBlockerRecheckTest {
                     GuardianApprovalCoordinator.CheckIdentity(
                         screenRequestId = screenRequestId,
                         operationId = operationId,
-                        checkId = firstCheckId,
-                        lifecycleGeneration = generation
+                        checkId = firstCheckId
                     )
                 )
             }
@@ -1395,17 +1389,11 @@ class AppRuleBlockerRecheckTest {
         connectionId: String
     ) {
         setField(blocker, "serviceConnectionId", connectionId)
-        val generation = (getField(blocker, "lifecycleGeneration") as AtomicLong)
-            .get().coerceAtLeast(1L)
         val coordinator = getField(blocker, "guardianApprovalCoordinator")
             as GuardianApprovalCoordinator
         assertTrue(
             onMain {
-                coordinator.openScreen(
-                    screenRequestId,
-                    packageName,
-                    LifecycleGeneration(generation)
-                )
+                coordinator.openScreen(screenRequestId, packageName)
             }
         )
     }
@@ -2265,7 +2253,6 @@ class AppRuleBlockerRecheckTest {
                     blocker,
                     "postVisibleApplicationCheck",
                     0L,
-                    0L,
                     ObservationKind.REFRESH,
                     0
                 )
@@ -2626,7 +2613,6 @@ class AppRuleBlockerRecheckTest {
                 "applyRecheckPlan",
                 RecheckPlanUpdate(
                     sourceOrderIdentity = SourceOrderIdentity(1L),
-                    lifecycleGeneration = LifecycleGeneration(1L),
                     acceptedRuntimeRevision = RuntimeRevision(0L),
                     packageName = PACKAGE,
                     plan = AppRuleRecheckPlan(
@@ -2649,7 +2635,6 @@ class AppRuleBlockerRecheckTest {
                 "applyRecheckPlan",
                 RecheckPlanUpdate(
                     sourceOrderIdentity = SourceOrderIdentity(1L),
-                    lifecycleGeneration = LifecycleGeneration(1L),
                     acceptedRuntimeRevision = RuntimeRevision(0L),
                     packageName = PACKAGE,
                     plan = null
@@ -2706,7 +2691,6 @@ class AppRuleBlockerRecheckTest {
                     "applyRecheckPlan",
                     RecheckPlanUpdate(
                         sourceOrderIdentity = SourceOrderIdentity(sourceOrder),
-                        lifecycleGeneration = LifecycleGeneration(1L),
                         acceptedRuntimeRevision = RuntimeRevision(0L),
                         packageName = PACKAGE,
                         plan = nextPlan
@@ -3254,7 +3238,6 @@ class AppRuleBlockerRecheckTest {
                 invokePrivate(
                     blocker,
                     "postVisibleApplicationCheck",
-                    0L,
                     0L
                 )
             }
@@ -3306,7 +3289,6 @@ class AppRuleBlockerRecheckTest {
             invokePrivate(
                 blocker,
                 "postVisibleApplicationCheck",
-                0L,
                 0L
             )
         }
@@ -3323,7 +3305,6 @@ class AppRuleBlockerRecheckTest {
             invokePrivate(
                 blocker,
                 "postVisibleApplicationCheck",
-                0L,
                 0L
             )
         }

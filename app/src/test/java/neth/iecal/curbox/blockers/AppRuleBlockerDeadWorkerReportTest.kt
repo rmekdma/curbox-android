@@ -10,7 +10,6 @@ import neth.iecal.curbox.domain.apprules.AcceptedRuleRuntimeSnapshot
 import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.DecisionOutcomeSink
-import neth.iecal.curbox.domain.apprules.LifecycleGeneration
 import neth.iecal.curbox.domain.apprules.RecoveryOnlyStop
 import neth.iecal.curbox.domain.apprules.RuleRuntimeSnapshot
 import neth.iecal.curbox.domain.apprules.RuntimeRevision
@@ -38,8 +37,7 @@ class AppRuleBlockerDeadWorkerReportTest {
 
     private fun stopRequest(reason: StopReason) = RecoveryOnlyStop(
         requestedAtElapsedMs = 0L,
-        reason = reason,
-        lifecycleGeneration = LifecycleGeneration(1L)
+        reason = reason
     )
 
     private fun retire(worker: SerializedDecisionWorker): Boolean = retireIfNotReady(
@@ -72,7 +70,6 @@ class AppRuleBlockerDeadWorkerReportTest {
     }
 
     private fun worker() = SerializedDecisionWorker(
-        lifecycleGeneration = LifecycleGeneration(1L),
         firstWorkerOfConnection = false,
         acceptedRuntime = AcceptedRuleRuntimeSnapshot(
             RuleRuntimeSnapshot(

@@ -130,16 +130,16 @@ internal fun FakeWakeScheduler.fireDueWakesWhenQuiescent(
  * Call it with no settings flow running. It runs its whole body on main, the way the owner
  * publishes, so the caller may be the test thread.
  */
-internal fun publishInstalledRuntime(blocker: AppRuleBlocker, connectionGeneration: Long) = onMain {
+internal fun publishInstalledRuntime(blocker: AppRuleBlocker) = onMain {
     val sequencer = getField(blocker, "sourceOrderSequencer")
         as neth.iecal.curbox.domain.apprules.ConnectionScopedSourceOrderSequencer
     val revision = (getField(blocker, "latestRuntimeRevision") as Number).toLong() + 1L
     setField(blocker, "latestRuntimeRevision", revision)
     val submit = AppRuleBlocker::class.java.declaredMethods.first {
-        it.name.startsWith("submitRuntimePublication") && it.parameterTypes.size == 3
+        it.name.startsWith("submitRuntimePublication") && it.parameterTypes.size == 2
     }
     submit.isAccessible = true
-    submit.invoke(blocker, connectionGeneration, sequencer.nextSourceOrderIdentity().value, revision)
+    submit.invoke(blocker, sequencer.nextSourceOrderIdentity().value, revision)
     Unit
 }
 

@@ -32,38 +32,33 @@ class GuardianApprovalCoordinator {
     data class Owner(
         val screenRequestId: String,
         val packageName: String,
-        val lifecycleGeneration: LifecycleGeneration,
         val confirmation: Confirmation? = null
     )
 
     data class CheckIdentity(
         val screenRequestId: String,
         val operationId: String,
-        val checkId: String,
-        val lifecycleGeneration: LifecycleGeneration
+        val checkId: String
     )
 
     private var owner: Owner? = null
 
     /**
      * Registers an open screen. Registering the current request again is accepted when its
-     * package and generation match, and a different request replaces the owner.
+     * package matches, and a different request replaces the owner.
      */
     fun openScreen(
         screenRequestId: String,
-        packageName: String,
-        lifecycleGeneration: LifecycleGeneration
+        packageName: String
     ): Boolean {
         if (screenRequestId.isBlank() || packageName.isBlank()) return false
         val current = owner
         if (current?.screenRequestId == screenRequestId) {
-            return current.packageName == packageName &&
-                current.lifecycleGeneration == lifecycleGeneration
+            return current.packageName == packageName
         }
         owner = Owner(
             screenRequestId = screenRequestId,
-            packageName = packageName,
-            lifecycleGeneration = lifecycleGeneration
+            packageName = packageName
         )
         return true
     }
@@ -131,13 +126,11 @@ class GuardianApprovalCoordinator {
         screenRequestId: String,
         operationId: String,
         checkId: String,
-        receipt: GuardianApprovalWorkReceipt,
-        lifecycleGeneration: LifecycleGeneration
+        receipt: GuardianApprovalWorkReceipt
     ): Boolean {
         val current = owner ?: return false
         if (current.screenRequestId != screenRequestId ||
-            operationId.isBlank() || checkId.isBlank() ||
-            current.lifecycleGeneration != lifecycleGeneration
+            operationId.isBlank() || checkId.isBlank()
         ) return false
 
         val previous = current.confirmation
@@ -226,7 +219,6 @@ class GuardianApprovalCoordinator {
         confirmation: Confirmation,
         identity: CheckIdentity
     ): Boolean = current.screenRequestId == identity.screenRequestId &&
-        current.lifecycleGeneration == identity.lifecycleGeneration &&
         confirmation.operationId == identity.operationId &&
         confirmation.checkId == identity.checkId
 

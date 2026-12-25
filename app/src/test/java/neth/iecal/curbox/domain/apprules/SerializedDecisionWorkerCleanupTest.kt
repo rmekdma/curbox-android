@@ -37,7 +37,7 @@ class SerializedDecisionWorkerCleanupTest {
     @After
     fun stopWorkers() {
         workers.forEach {
-            it.stop(RecoveryOnlyStop(0L, StopReason.DESTROY, LifecycleGeneration(1L)))
+            it.stop(RecoveryOnlyStop(0L, StopReason.DESTROY))
         }
     }
 
@@ -203,7 +203,6 @@ class SerializedDecisionWorkerCleanupTest {
     private fun worker(): SerializedDecisionWorker {
         val accepted = settings
         return SerializedDecisionWorker(
-            lifecycleGeneration = LifecycleGeneration(1L),
             firstWorkerOfConnection = false,
             acceptedRuntime = AcceptedRuleRuntimeSnapshot(
                 RuleRuntimeSnapshot(
@@ -242,7 +241,6 @@ class SerializedDecisionWorkerCleanupTest {
         val accepted = worker.submit(
             DecisionRequest(
                 sourceOrderIdentity = SourceOrderIdentity(sourceOrder),
-                lifecycleGeneration = LifecycleGeneration(1L),
                 reason = ObservationKind.REAL_EVENT,
                 observation = ForegroundFacts(
                     capturedAtWallMs = atMs,
