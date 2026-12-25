@@ -140,6 +140,7 @@ class DropDeniedVerdictsForGonePackagesTest {
             "the app is in front" to ForegroundPresenceEvidence(view(A), A, A),
             "the list omits the app in front" to ForegroundPresenceEvidence(view(B), A, A),
             "the app is behind a system window" to ForegroundPresenceEvidence(view(A), B, A),
+            "a keyboard is in front and the list omits the app" to ForegroundPresenceEvidence(view(B), "keyboard", A),
             "nothing is known to be in front" to ForegroundPresenceEvidence(view(B), null, A),
             "the list is partial" to ForegroundPresenceEvidence(view(B, reliable = false), B, A),
             "nothing was read yet" to ForegroundPresenceEvidence(null, null, A)

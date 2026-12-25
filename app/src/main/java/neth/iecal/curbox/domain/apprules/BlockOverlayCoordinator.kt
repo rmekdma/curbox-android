@@ -93,11 +93,12 @@ internal data class ForegroundPresenceEvidence(
             packageName != lastRealEventPackage
 
     /**
-     * True when a reliable read of an unlocked display shows another package in front and does not
-     * list [packageName]. Unlike [provesGone] it does not wait for a newer real event.
+     * True when a reliable read of an unlocked display shows another listed application in front and
+     * does not list [packageName]. A keyboard or the shade in front is no proof, because the app can
+     * be behind it. Unlike [provesGone] it does not wait for a newer real event.
      */
     fun showsAnotherInFront(packageName: String): Boolean =
-        listOmits(packageName) && activeRootPackage != null && activeRootPackage != packageName
+        listOmits(packageName) && activeRootPackage in view?.applicationPackages.orEmpty()
 
     private fun listOmits(packageName: String): Boolean {
         val view = view ?: return false
