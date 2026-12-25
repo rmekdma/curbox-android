@@ -1,8 +1,14 @@
 spec	label	constants	check	expect
-AutomaticLogin	before-fix	MaxTok=4;MaxRef=2;LostClaim="fail";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NoFalseManualLogin	violated
-AutomaticLogin	fixed	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NoFalseManualLogin OneLoginAtATime NewestLoginStays	holds
-AutomaticLogin	finding-shared	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT ManualLoginIsShared	violated
-AutomaticLogin	break-wait	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=TRUE;DropWriteGuard=FALSE	INVARIANT OneLoginAtATime	violated
-AutomaticLogin	break-write	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=TRUE	INVARIANT NewestLoginStays	violated
-AutomaticLogin	reach-share	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NeverShares	violated
-AutomaticLogin	reach-late-ok	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NeverLateThenOk	violated
+AutomaticLogin	before-fix	Actors={"a","b"};MaxTok=4;MaxRef=2;LostClaim="fail";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NoFalseManualLogin	violated
+AutomaticLogin	fixed	Actors={"a","b"};MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NoFalseManualLogin OneLoginAtATime NewestLoginStays	holds
+AutomaticLogin	finding-shared	Actors={"a","b"};MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT ManualLoginIsShared	violated
+AutomaticLogin	break-wait	Actors={"a","b"};MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=TRUE;DropWriteGuard=FALSE	INVARIANT OneLoginAtATime	violated
+AutomaticLogin	break-write	Actors={"a","b"};MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=TRUE	INVARIANT NewestLoginStays	violated
+AutomaticLogin	reach-share	Actors={"a","b"};MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NeverShares	violated
+AutomaticLogin	reach-late-ok	Actors={"a","b"};MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NeverLateThenOk	violated
+AutomaticLogin	before-fix-three	Actors={"a","b","c"};MaxTok=2;MaxRef=1;LostClaim="fail";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NoFalseManualLogin	violated
+AutomaticLogin	fixed-three	Actors={"a","b","c"};MaxTok=2;MaxRef=1;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NoFalseManualLogin OneLoginAtATime	holds
+AutomaticLogin	break-wait-three	Actors={"a","b","c"};MaxTok=2;MaxRef=1;LostClaim="retry";DropWait=TRUE;DropWriteGuard=FALSE	INVARIANT OneLoginAtATime	violated
+AutomaticLogin	reach-share-three	Actors={"a","b","c"};MaxTok=2;MaxRef=1;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NeverShares	violated
+AutomaticLogin	reach-late-ok-three	Actors={"a","b","c"};MaxTok=2;MaxRef=1;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NeverLateThenOk	violated
+AutomaticLogin	reach-three	Actors={"a","b","c"};MaxTok=2;MaxRef=1;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NeverAllSignIn	violated
