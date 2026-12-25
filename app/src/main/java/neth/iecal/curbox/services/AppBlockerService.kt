@@ -247,7 +247,11 @@ open class AppBlockerService : BaseBlockingService() {
                 if (BuildConfig.SUPPORTS_ANTI_UNINSTALL) {
                     add(Feature.ANTI_UNINSTALL to { antiUninstallBlocker.setupBlocker(this@AppBlockerService) })
                 }
-                add(Feature.REEL_USAGE to { reelUsageTracker.setup(this@AppBlockerService) })
+                add(Feature.REEL_USAGE to {
+                    reelUsageTracker.setup(this@AppBlockerService) { packageName ->
+                        if (isReady(Feature.REEL_BLOCKER)) reelBlocker.onReelOpen(packageName)
+                    }
+                })
                 add(Feature.REELS_COUNT to {
                     reelsCountTracker.setup(
                         this@AppBlockerService,

@@ -1,0 +1,130 @@
+package neth.iecal.curbox.blockers
+
+import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import neth.iecal.curbox.data.db.AppDatabase
+import neth.iecal.curbox.data.models.ReelBlockerConfig
+import neth.iecal.curbox.data.models.ReelTimeConfig
+import neth.iecal.curbox.data.models.ReelUsageConfig
+import neth.iecal.curbox.services.BaseBlockingService
+import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
+import neth.iecal.curbox.testing.AwakeScreenRule
+import neth.iecal.curbox.trackers.ReelUsageTracker
+import neth.iecal.curbox.ui.activity.WarningActivity
+import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.TimeTools
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.Rule
+import org.junit.runner.RunWith
+import java.time.LocalTime
+import java.util.concurrent.CopyOnWriteArrayList
+import neth.iecal.curbox.data.models.ReelBlocker as ReelBlockerSettings
+
+/**
+ * A short video that repeats sends no signal, so its time limit must hold without one.
+ *
+ * The test uses a supported app that is not installed, deletes that app's rows and puts the short
+ * video settings back. No video is opened.
+ */
+@RunWith(AndroidJUnit4::class)
+class ReelLimitTest {
+    @get:Rule
+    val awake = AwakeScreenRule()
+
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context: Context = instrumentation.targetContext
+    private val dataStore = DataStoreManager(context)
+    private val database = AppDatabase.getInstance(context)
+
+    @Test
+    fun aRepeatingVideoIsBlockedWhenTheTimeLimitIsUsedUp() {
+        assumeTrue("$REEL_APP is installed", context.packageManager.getLaunchIntentForPackage(REEL_APP) == null)
+        assumeTrue("skipped near midnight", LocalTime.now() < LocalTime.of(23, 58))
+        val before = runBlocking { dataStore.settings.first() }.reelBlockerConfig
+        // The limit covers every short video app, so time already used on the device counts too.
+        val limitMinutes = usedToday() / 60_000L + 1
+        val service = RecordingService()
+        val tracker = ReelUsageTracker()
+        val blocker = ReelBlocker()
+        runBlocking {
+            val fill = limitMinutes * 60_000L - usedToday() - LEFT_MS
+            database.reelUsageStatsDao()
+                .addTime(TimeTools.getCurrentDate(), REEL_APP, fill, System.currentTimeMillis())
+            dataStore.updateReelBlockerConfig(
+                ReelBlockerSettings(
+                    isActive = true,
+                    config = ReelBlockerConfig(
+                        schedule = ReelTimeConfig.allDay(),
+                        usage = ReelUsageConfig(uniformLimit = limitMinutes)
+                    )
+                )
+            )
+        }
+        try {
+            instrumentation.runOnMainSync {
+                service.attach(context)
+                blocker.setupBlocker(service)
+                blocker.setupReceivers()
+            }
+            SystemClock.sleep(1_000L)
+            tracker.setup(service, blocker::onReelOpen)
+            openVideo(tracker, blocker)
+            assertEquals("block screens before the limit", 0, service.warnings.size)
+
+            SystemClock.sleep(PAST_THREE_SAVES_MS)
+
+            assertTrue("no block screen although the limit was used up", service.warnings.isNotEmpty())
+        } finally {
+            tracker.onDestroy()
+            instrumentation.runOnMainSync { blocker.removeReceivers() }
+            database.openHelper.writableDatabase
+                .execSQL("DELETE FROM reel_usage_stats WHERE packageName = ?", arrayOf(REEL_APP))
+            runBlocking { dataStore.updateReelBlockerConfig(before) }
+        }
+    }
+
+    private fun openVideo(tracker: ReelUsageTracker, blocker: ReelBlocker) {
+        val event = AccessibilityFrameworkTestObjects.createEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+        event.packageName = REEL_APP
+        runBlocking { tracker.onEvent(event, "video") }
+        blocker.doViewBlockerCheck(event, "video")
+        AccessibilityFrameworkTestObjects.releaseEvent(event)
+    }
+
+    private fun usedToday(): Long = runBlocking {
+        database.reelUsageStatsDao().getForDate(TimeTools.getCurrentDate()).sumOf { it.totalTime }
+    }
+
+    /** A service that is not connected, with the video app in front. It records the block screens and opens none. */
+    private class RecordingService : BaseBlockingService() {
+        val warnings = CopyOnWriteArrayList<Intent>()
+
+        fun attach(context: Context) = attachBaseContext(context)
+
+        override fun startActivity(intent: Intent) {
+            if (intent.component?.className == WarningActivity::class.java.name) warnings += intent
+        }
+
+        @Suppress("DEPRECATION")
+        override fun getRootInActiveWindow(): AccessibilityNodeInfo? =
+            AccessibilityNodeInfo.obtain().apply { packageName = REEL_APP }
+    }
+
+    private companion object {
+        const val REEL_APP = "com.myinsta.android"
+        const val LEFT_MS = 3_000L
+
+        /** The tracker saves every 5 seconds. */
+        const val PAST_THREE_SAVES_MS = 17_000L
+    }
+}

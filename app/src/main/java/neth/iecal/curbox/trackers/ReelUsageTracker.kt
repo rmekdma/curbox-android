@@ -33,7 +33,8 @@ class ReelUsageTracker {
     private var activePackage: String? = null
     private var lastTickElapsedMs = 0L
 
-    fun setup(service: BaseBlockingService) {
+    /** [onReelOpen] gets the app of the open short video each time its time was saved. */
+    fun setup(service: BaseBlockingService, onReelOpen: (packageName: String) -> Unit = {}) {
         this.service = service
         dao = AppDatabase.getInstance(service).reelUsageStatsDao()
         crashLogger = CrashLogger(service)
@@ -42,10 +43,12 @@ class ReelUsageTracker {
             while (true) {
                 delay(HEARTBEAT_MS)
                 containFeatureStep {
-                    stateMutex.withLock {
+                    val openPackage = stateMutex.withLock {
                         flushActiveTime()
                         if (hasLeftActivePackage()) activePackage = null
+                        activePackage
                     }
+                    openPackage?.let(onReelOpen)
                 }
             }
         }

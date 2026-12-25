@@ -28,6 +28,7 @@ import neth.iecal.curbox.ui.activity.WarningActivity
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.TimerNotification
 import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
 
 class ReelBlocker : BaseBlocker() {
 
@@ -45,15 +46,14 @@ class ReelBlocker : BaseBlocker() {
     }
     private lateinit var service : BaseBlockingService
 
-    private var reelBlockerConfig: ReelBlocker = ReelBlocker(isActive = false)
+    @Volatile private var reelBlockerConfig: ReelBlocker = ReelBlocker(isActive = false)
     private var currentDailyCount: Int = 0
     @Volatile private var currentCountDate: String? = null
     private var settingsJob: Job? = null
     private val scope = featureScope(Dispatchers.IO)
     private var countJob: Job? = null
     
-    private val cooldownViewIdsList = mutableMapOf<String, Long>()
-    private var lastEventTimeStamp = 0L
+    private val cooldownViewIdsList = ConcurrentHashMap<String, Long>()
 
     private lateinit var notificationManager: TimerNotification
 
@@ -61,47 +61,38 @@ class ReelBlocker : BaseBlocker() {
         event: AccessibilityEvent?,
         dynamicComparator: String?
     ){
-        fun showWarningScreen(viewId: String){
-            if(service.isDelayOver(3000)) {
-                service.pressBack()
-
-                if (reelBlockerConfig.warningScreenConfig.isWarningDialogHidden) return
-                val dialogIntent = Intent(service, WarningActivity::class.java)
-                dialogIntent.flags =
-                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-                dialogIntent.putExtra("mode", Constants.WARNING_SCREEN_MODE_VIEW_BLOCKER)
-                dialogIntent.putExtra("result_id", viewId)
-                dialogIntent.putExtra(
-                    "warning_config",
-                    Gson().toJson(reelBlockerConfig.warningScreenConfig)
-                )
-                service.startActivity(dialogIntent)
-            }
-        }
         if (event == null || (event.eventType and TARGET_EVENTS_MASK) == 0) return
+        if (dynamicComparator == null) return
+        onReelOpen(event.packageName?.toString() ?: return)
+    }
 
-        if (!reelBlockerConfig.isActive ) {
-            return
-        }
+    /**
+     * Blocks the short video open in [packageName] if it is not allowed now. The event worker and the
+     * time tracker both call it, and two at once would go Back twice.
+     */
+    @Synchronized
+    fun onReelOpen(packageName: String) {
+        if (!reelBlockerConfig.isActive) return
+        if (packageName in reelBlockerConfig.excludedPackages) return
+        if (isCooldownActive(packageName) || areReelsAllowedNow()) return
+        showWarningScreen(packageName)
+    }
 
-        val pkg = event.packageName?.toString() ?: return
-        if (pkg in reelBlockerConfig.excludedPackages) return
+    private fun showWarningScreen(viewId: String) {
+        if (!service.isDelayOver(3000)) return
+        service.pressBack()
 
-        val viewId = pkg
-
-        if (dynamicComparator != null) {
-            if (isCooldownActive(viewId)) {
-                return
-            }
-
-            if (!areReelsAllowedNow()) {
-                showWarningScreen(viewId)
-                return
-            }
-        }
-        
-        lastEventTimeStamp = SystemClock.uptimeMillis()
-
+        if (reelBlockerConfig.warningScreenConfig.isWarningDialogHidden) return
+        val dialogIntent = Intent(service, WarningActivity::class.java)
+        dialogIntent.flags =
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        dialogIntent.putExtra("mode", Constants.WARNING_SCREEN_MODE_VIEW_BLOCKER)
+        dialogIntent.putExtra("result_id", viewId)
+        dialogIntent.putExtra(
+            "warning_config",
+            Gson().toJson(reelBlockerConfig.warningScreenConfig)
+        )
+        service.startActivity(dialogIntent)
     }
 
 
