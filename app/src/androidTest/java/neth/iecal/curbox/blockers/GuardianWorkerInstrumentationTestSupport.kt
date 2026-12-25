@@ -522,11 +522,17 @@ internal class RecordingService : BaseBlockingService() {
         onMain { receiver.onReceive(baseContext, Intent(Intent.ACTION_PACKAGE_ADDED)) }
     }
 
-    fun deliverUserPresent() {
+    fun deliverUserPresent() = deliverScreenAction(Intent.ACTION_USER_PRESENT)
+
+    fun deliverScreenOff() = deliverScreenAction(Intent.ACTION_SCREEN_OFF)
+
+    fun deliverScreenOn() = deliverScreenAction(Intent.ACTION_SCREEN_ON)
+
+    private fun deliverScreenAction(action: String) {
         val receiver = checkNotNull(
-            registeredReceivers.firstOrNull { (_, filter) -> filter.hasAction(Intent.ACTION_USER_PRESENT) }
-        ) { "no receiver for ACTION_USER_PRESENT was registered" }.first
-        onMain { receiver.onReceive(baseContext, Intent(Intent.ACTION_USER_PRESENT)) }
+            registeredReceivers.firstOrNull { (_, filter) -> filter.hasAction(action) }
+        ) { "no receiver for $action was registered" }.first
+        onMain { receiver.onReceive(baseContext, Intent(action)) }
     }
 
     override fun startActivity(intent: Intent) {

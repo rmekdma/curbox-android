@@ -10,11 +10,9 @@ import neth.iecal.curbox.domain.apprules.AcceptedRuleRuntimeSnapshot
 import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.DecisionOutcomeSink
-import neth.iecal.curbox.domain.apprules.RecoveryOnlyStop
 import neth.iecal.curbox.domain.apprules.RuleRuntimeSnapshot
 import neth.iecal.curbox.domain.apprules.RuntimeRevision
 import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
-import neth.iecal.curbox.domain.apprules.StopReason
 import neth.iecal.curbox.domain.apprules.UsageResetRepository
 import neth.iecal.curbox.domain.apprules.UsageResetRequest
 import neth.iecal.curbox.domain.apprules.UsageResetResult
@@ -35,14 +33,8 @@ class AppRuleBlockerDeadWorkerReportTest {
     @After
     fun tearDown() = workerScope.cancel()
 
-    private fun stopRequest(reason: StopReason) = RecoveryOnlyStop(
-        requestedAtElapsedMs = 0L,
-        reason = reason
-    )
-
     private fun retire(worker: SerializedDecisionWorker): Boolean = retireIfNotReady(
         worker = worker,
-        stopRequest = { stopRequest(StopReason.REPLACEMENT) },
         report = { reports += it }
     )
 
@@ -61,10 +53,8 @@ class AppRuleBlockerDeadWorkerReportTest {
     @Test
     fun aRunningWorkerAndARequestedStopAreNotReported() {
         assertFalse("a running worker is kept", retire(worker()))
-        listOf(StopReason.REPLACEMENT, StopReason.DESTROY).forEach { reason ->
-            val stopped = worker().also { it.stop(stopRequest(reason)) }
-            assertTrue(retire(stopped))
-        }
+        val stopped = worker().also { it.stop() }
+        assertTrue(retire(stopped))
 
         assertEquals(emptyList<Throwable>(), reports)
     }

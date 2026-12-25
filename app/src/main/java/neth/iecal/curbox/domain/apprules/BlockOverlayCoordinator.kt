@@ -7,14 +7,18 @@ package neth.iecal.curbox.domain.apprules
  *
  * [windowsReliable] is true only for a fresh, complete application window read. An empty or
  * partial read proves nothing about absence, so it never lifts a cover.
+ *
+ * [windowsRead] is false when nobody looked, as for a rule change. That says nothing about the
+ * screen, so it neither starts nor cancels a pending lift.
  */
 data class ForegroundWindowView(
     val displayState: DisplayState,
     val applicationPackages: Set<String>,
-    val windowsReliable: Boolean
+    val windowsReliable: Boolean,
+    val windowsRead: Boolean = true
 ) {
     companion object {
-        /** Used when an outcome carries no window read, for example in older fixtures. */
+        /** Default for fixtures that set no windows. Counts as an incomplete read. */
         val UNOBSERVED = ForegroundWindowView(
             displayState = DisplayState.UNLOCKED,
             applicationPackages = emptySet(),
@@ -186,8 +190,20 @@ class BlockOverlayCoordinator(
                 if (packageName in covered) startOpen(packageName)
             }
         }
+        if (view.windowsRead) trackMissing(view, nowMs, decided = verdicts.keys)
+    }
+
+    /**
+     * Starts or cancels a pending lift from a screen read on main. Decisions, the keyguard, and
+     * covers to put back stay with [onObservation].
+     */
+    fun onScreenRead(view: ForegroundWindowView, nowMs: Long) {
+        if (view.displayState == DisplayState.UNLOCKED) trackMissing(view, nowMs, decided = emptySet())
+    }
+
+    private fun trackMissing(view: ForegroundWindowView, nowMs: Long, decided: Set<String>) {
         var newlyMissing = false
-        covered.toList().filter { it !in verdicts }.forEach { packageName ->
+        covered.toList().filter { it !in decided }.forEach { packageName ->
             if (view.windowsReliable && packageName !in view.applicationPackages) {
                 if (missingSinceMs.putIfAbsent(packageName, nowMs) == null) newlyMissing = true
             } else {
@@ -230,7 +246,7 @@ class BlockOverlayCoordinator(
         }
     }
 
-    /** Lifts covers whose app has been missing for the whole grace period. */
+    /** Lifts covers whose app has been missing for the whole grace period, and checks the rest again. */
     fun onCheck(nowMs: Long) {
         missingSinceMs.entries.toList()
             .filter { nowMs - it.value >= liftGraceMs }
@@ -238,6 +254,9 @@ class BlockOverlayCoordinator(
                 missingSinceMs.remove(packageName)
                 uncover(packageName)
             }
+        // The timer and [nowMs] use different clocks, so a check can come 1ms early. On a quiet
+        // screen nothing else would check again, and the cover would stay over Home.
+        missingSinceMs.values.minOrNull()?.let { scheduleCheck(it + liftGraceMs - nowMs) }
     }
 
     /** Removes every cover. Covers removed this way are remembered for the next unlock. */

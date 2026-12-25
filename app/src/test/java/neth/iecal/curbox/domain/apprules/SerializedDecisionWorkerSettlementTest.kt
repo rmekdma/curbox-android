@@ -130,12 +130,7 @@ class SerializedDecisionWorkerSettlementTest {
             assertTrue(outcome.succeeded)
             assertTrue(reconciled)
         } finally {
-            worker.stop(
-                RecoveryOnlyStop(
-                    requestedAtElapsedMs = 0L,
-                    reason = StopReason.DESTROY
-                )
-            )
+            worker.stop()
         }
     }
 
@@ -151,12 +146,7 @@ class SerializedDecisionWorkerSettlementTest {
             usageResetRepository = FakeUsageResetRepository()
         )
 
-        worker.stop(
-            RecoveryOnlyStop(
-                requestedAtElapsedMs = 0L,
-                reason = StopReason.DESTROY
-            )
-        )
+        worker.stop()
 
         val submission = worker.submitSettlement(SettlementRequest(wallClockMs = 10_000L))
         assertEquals(SubmissionResult.REJECTED_NOT_READY, submission)
@@ -191,12 +181,7 @@ class SerializedDecisionWorkerSettlementTest {
             assertFalse(outcome.succeeded)
             assertTrue(worker.isReadyForSubmission())
         } finally {
-            worker.stop(
-                RecoveryOnlyStop(
-                    requestedAtElapsedMs = 0L,
-                    reason = StopReason.DESTROY
-                )
-            )
+            worker.stop()
         }
     }
 }

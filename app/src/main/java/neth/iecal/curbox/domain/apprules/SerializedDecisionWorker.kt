@@ -225,68 +225,10 @@ data class RecheckPlanUpdate(
     val expectedRegistrationSourceOrderIdentity: SourceOrderIdentity? = null
 )
 
-enum class StopReason {
-    DESTROY,
-    REPLACEMENT
-}
-
-sealed class StopRequest {
-    abstract val requestedAtElapsedMs: Long
-    abstract val reason: StopReason
-}
-
-data class RecoveryOnlyStop(
-    override val requestedAtElapsedMs: Long,
-    override val reason: StopReason
-) : StopRequest() {
-    init {
-        require(requestedAtElapsedMs >= 0L) { "elapsed time must not be negative" }
-    }
-}
-
-/** One absolute elapsed-time endpoint shared by every candidate drain stage. */
-data class TotalDrainDeadline(
-    val elapsedRealtimeMs: Long
-) {
-    init {
-        require(elapsedRealtimeMs >= 0L) { "drain deadline must not be negative" }
-    }
-}
-
-/** Candidate-only drain mode. Production remains recovery-only until D6 selects a budget. */
-data class DeadlineDrainStop(
-    override val requestedAtElapsedMs: Long,
-    val deadline: TotalDrainDeadline,
-    override val reason: StopReason
-) : StopRequest() {
-    init {
-        require(requestedAtElapsedMs >= 0L) { "elapsed time must not be negative" }
-        require(deadline.elapsedRealtimeMs >= requestedAtElapsedMs) {
-            "drain deadline must not precede stop request"
-        }
-    }
-}
-
-sealed class DrainResult {
-    data class RecoveryOnly(
-        val remainingWork: Boolean,
-        val durableRecoveryRequired: Boolean
-    ) : DrainResult()
-
-    data class DeadlineDrain(
-        val completed: Boolean,
-        val timedOut: Boolean,
-        val remainingWork: Boolean,
-        val durableRecoveryRequired: Boolean,
-        val completedAtElapsedMs: Long
-    ) : DrainResult()
-}
-
 /** Internal measurement of queued and currently executing worker work. */
 internal data class WorkerDrainSnapshot(
     val queuedWork: Int,
-    val inFlightWork: Int,
-    val inFlightDurableWork: Int
+    val inFlightWork: Int
 ) {
     val hasWork: Boolean
         get() = queuedWork > 0 || inFlightWork > 0
@@ -345,8 +287,6 @@ class SerializedDecisionWorker internal constructor(
     private val requests = Channel<Work>(Channel.UNLIMITED)
     private val queuedWorkCount = AtomicInteger(0)
     private val inFlightWorkCount = AtomicInteger(0)
-    private val inFlightDurableWorkCount = AtomicInteger(0)
-    private val drainMonitor = Object()
     private val stateLock = Any()
     private val pendingUsageResetPackages = mutableSetOf<String>()
     private val wallClockBoundaries = mutableMapOf<String, Long>()
@@ -400,7 +340,6 @@ class SerializedDecisionWorker internal constructor(
         try {
             for (work in requests) {
                 inFlightWorkCount.incrementAndGet()
-                inFlightDurableWorkCount.incrementAndGet()
                 queuedWorkCount.decrementAndGet()
                 try {
                     when (work) {
@@ -417,19 +356,12 @@ class SerializedDecisionWorker internal constructor(
                 } catch (error: Throwable) {
                     reportNonFatal(error)
                 } finally {
-                    inFlightDurableWorkCount.decrementAndGet()
                     inFlightWorkCount.decrementAndGet()
-                    synchronized(drainMonitor) {
-                        drainMonitor.notifyAll()
-                    }
                 }
             }
         } finally {
             discardQueuedWork()
             accepting.set(false)
-            synchronized(drainMonitor) {
-                drainMonitor.notifyAll()
-            }
         }
     }
 
@@ -524,43 +456,16 @@ class SerializedDecisionWorker internal constructor(
 
     internal fun drainSnapshot(): WorkerDrainSnapshot = WorkerDrainSnapshot(
         queuedWork = queuedWorkCount.get(),
-        inFlightWork = inFlightWorkCount.get(),
-        inFlightDurableWork = inFlightDurableWorkCount.get()
+        inFlightWork = inFlightWorkCount.get()
     )
 
-    /** Production currently uses recovery-only stop; it invalidates publication immediately. */
-    @Suppress("UNUSED_PARAMETER") // The request picks this stop mode by its type.
-    fun stop(request: RecoveryOnlyStop): DrainResult.RecoveryOnly {
-        invalidateForStop()
-        val snapshot = drainSnapshot()
-        workerJob.cancel()
-        return DrainResult.RecoveryOnly(
-            remainingWork = snapshot.hasWork,
-            durableRecoveryRequired = snapshot.hasWork
-        )
-    }
-
     /**
-     * Candidate measurement path. It waits against one absolute endpoint, then cancels any
-     * remaining worker work. It is deliberately not used by the production lifecycle yet.
+     * Invalidates publication at once and cancels the worker without waiting for queued or
+     * running work.
      */
-    fun stop(request: DeadlineDrainStop): DrainResult.DeadlineDrain {
+    fun stop() {
         invalidateForStop()
-        val completed = awaitWorkUntil(request.deadline)
-        val completedAt = elapsedRealtimeMs().coerceAtLeast(request.requestedAtElapsedMs)
-        // Capture durable recovery before cancellation cleanup can decrement the counters or
-        // close the channel. The timeout result is the handoff record for the next process.
-        val snapshotAtDeadline = drainSnapshot()
-        if (!completed) {
-            workerJob.cancel()
-        }
-        return DrainResult.DeadlineDrain(
-            completed = completed,
-            timedOut = !completed,
-            remainingWork = snapshotAtDeadline.hasWork,
-            durableRecoveryRequired = snapshotAtDeadline.hasWork,
-            completedAtElapsedMs = completedAt
-        )
+        workerJob.cancel()
     }
 
     private fun invalidateForStop() {
@@ -580,22 +485,6 @@ class SerializedDecisionWorker internal constructor(
         synchronized(stateLock) {
             pendingUsageResetPackages.clear()
         }
-    }
-
-    private fun awaitWorkUntil(deadline: TotalDrainDeadline): Boolean {
-        synchronized(drainMonitor) {
-            while (drainSnapshot().hasWork) {
-                val remainingMs = deadline.elapsedRealtimeMs - elapsedRealtimeMs()
-                if (remainingMs <= 0L) return false
-                try {
-                    drainMonitor.wait(remainingMs.coerceAtMost(50L))
-                } catch (error: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return false
-                }
-            }
-        }
-        return elapsedRealtimeMs() <= deadline.elapsedRealtimeMs
     }
 
     private suspend fun process(request: DecisionRequest) {
@@ -673,7 +562,7 @@ class SerializedDecisionWorker internal constructor(
                     } else {
                         PublicationStatus.DEFERRED
                     },
-                    windowView = ForegroundWindowView.from(request.observation)
+                    windowView = request.windowView()
                 )
             }
             return
@@ -760,7 +649,7 @@ class SerializedDecisionWorker internal constructor(
             packageDecisions = decisions,
             commitStatus = commitStatus,
             followUp = evaluable.firstOrNull()?.followUp ?: FollowUpKind.NONE,
-            windowView = ForegroundWindowView.from(request.observation),
+            windowView = request.windowView(),
             publicationStatus = PublicationStatus.PUBLISHED
         )
     }
@@ -1406,6 +1295,10 @@ class SerializedDecisionWorker internal constructor(
         }
     }
 
+
+    /** A rule change carries the display state only, so its empty window list was never read. */
+    private fun DecisionRequest.windowView(): ForegroundWindowView =
+        ForegroundWindowView.from(observation).copy(windowsRead = runtimePublication == null)
 
     private fun acceptRuntimePublication(request: DecisionRequest): AcceptedRuleRuntimeSnapshot? =
         synchronized(stateLock) {

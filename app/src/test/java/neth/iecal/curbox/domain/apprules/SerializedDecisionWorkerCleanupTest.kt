@@ -37,7 +37,7 @@ class SerializedDecisionWorkerCleanupTest {
     @After
     fun stopWorkers() {
         workers.forEach {
-            it.stop(RecoveryOnlyStop(0L, StopReason.DESTROY))
+            it.stop()
         }
     }
 

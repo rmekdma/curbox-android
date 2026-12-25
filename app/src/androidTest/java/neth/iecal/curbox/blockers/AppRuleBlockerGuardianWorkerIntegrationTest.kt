@@ -17,9 +17,7 @@ import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.GuardianApprovalCoordinator
 import neth.iecal.curbox.domain.apprules.GuardianApprovalEvaluationStatus
 import neth.iecal.curbox.domain.apprules.GuardianApprovalPolicyFingerprint
-import neth.iecal.curbox.domain.apprules.RecoveryOnlyStop
 import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
-import neth.iecal.curbox.domain.apprules.StopReason
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.DataStoreManager
@@ -988,12 +986,7 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
     }
 
     private fun stopWorker(blocker: AppRuleBlocker) {
-        (getField(blocker, "decisionWorker") as SerializedDecisionWorker).stop(
-            RecoveryOnlyStop(
-                requestedAtElapsedMs = android.os.SystemClock.elapsedRealtime(),
-                reason = StopReason.REPLACEMENT
-            )
-        )
+        (getField(blocker, "decisionWorker") as SerializedDecisionWorker).stop()
     }
 
     @Test
