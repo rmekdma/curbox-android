@@ -12,3 +12,14 @@ data class AutoDndGroup(
         return groupName
     }
 }
+
+/**
+ * Whether the hours of this group ask for Do Not Disturb at this moment. A day with no hours never
+ * does, the opposite of grayscale. Days count from 0 = Monday, unlike keywords and reels.
+ * [AutoDndGroup.autoTurnOnDnd] is the caller's to check.
+ */
+fun AutoDndGroup.silencesAt(dayOfWeek: Int, minuteOfDay: Int): Boolean {
+    val intervals =
+        if (timeConfig.isEveryday) timeConfig.everydayIntervals else timeConfig.dailyIntervals[dayOfWeek]
+    return intervals != null && intervals.any { it.contains(minuteOfDay) }
+}

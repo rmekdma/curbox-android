@@ -2,9 +2,6 @@ package neth.iecal.curbox.utils
 
 import com.google.gson.Gson
 import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
-import neth.iecal.curbox.data.models.AppBlockingType
-import neth.iecal.curbox.data.models.AppTimeConfig
-import neth.iecal.curbox.data.models.AppUsageConfig
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.domain.apprules.AppRuleMembershipResolver
@@ -17,10 +14,17 @@ import neth.iecal.curbox.data.models.KeywordBlocker
 import neth.iecal.curbox.data.models.KeywordGroup
 import neth.iecal.curbox.data.models.MindfulMessageConfig
 import neth.iecal.curbox.data.models.ReelBlocker
+import neth.iecal.curbox.data.models.ReelBlockerConfig
+import neth.iecal.curbox.data.models.ScheduledUsageConfig
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.data.models.SettingsChangeDelayConfig
-import neth.iecal.curbox.data.models.TimeInterval
 import neth.iecal.curbox.data.models.UiHiderConfig
+import neth.iecal.curbox.data.models.allowsAt
+import neth.iecal.curbox.data.models.graysAt
+import neth.iecal.curbox.data.models.limitMinutesOn
+import neth.iecal.curbox.data.models.limitOn
+import neth.iecal.curbox.data.models.restrictionAt
+import neth.iecal.curbox.data.models.silencesAt
 import neth.iecal.curbox.data.models.upgradeLegacyConfig
 import neth.iecal.curbox.hardcoded.allScripts
 
@@ -320,8 +324,27 @@ object RestrictionComparator {
         if (!warningConfig(o.warningScreenConfig, n.warningScreenConfig)) return false
         val oldConfig = o.config ?: return false
         val newConfig = n.config ?: return false
-        return appTimeCoverageSameOrWider(oldConfig.schedule, newConfig.schedule) &&
-            usageLimitSameOrLower(oldConfig.usage, newConfig.usage)
+        return (0..6).all { day ->
+            (0 until 24 * 60).all { minute ->
+                keywordConfigSameOrStricterAt(day, minute, oldConfig, newConfig)
+            }
+        }
+    }
+
+    /** Asks what the blocker asks, so the two cannot read a stored value in different ways. */
+    private fun keywordConfigSameOrStricterAt(
+        day: Int,
+        minute: Int,
+        old: ScheduledUsageConfig,
+        new: ScheduledUsageConfig
+    ): Boolean {
+        val before = old.restrictionAt(day, minute) ?: return true
+        val after = new.restrictionAt(day, minute) ?: return false
+        if (after.limitMinutes <= 0L) return true
+        if (before.limitMinutes <= 0L) return false
+        // Usage since a later start can be smaller, which lets more through under the same limit
+        return after.limitMinutes <= before.limitMinutes &&
+            after.windowStartMinute <= before.windowStartMinute
     }
 
     fun reelBlocker(old: ReelBlocker, new: ReelBlocker): Boolean {
@@ -333,15 +356,24 @@ object RestrictionComparator {
         if (!warningConfig(o.warningScreenConfig, n.warningScreenConfig)) return false
         val oldConfig = o.config ?: return false
         val newConfig = n.config ?: return false
-        val oldUsage = if (oldConfig.usage.isDailyUniform) List(7) { oldConfig.usage.uniformLimit } else oldConfig.usage.dailyLimits.toList()
-        val newUsage = if (newConfig.usage.isDailyUniform) List(7) { newConfig.usage.uniformLimit } else newConfig.usage.dailyLimits.toList()
-        val oldCount = if (oldConfig.reelCount.isDailyUniform) List(7) { oldConfig.reelCount.uniformLimit } else oldConfig.reelCount.dailyLimits.toList()
-        val newCount = if (newConfig.reelCount.isDailyUniform) List(7) { newConfig.reelCount.uniformLimit } else newConfig.reelCount.dailyLimits.toList()
-        return timeCoverageSameOrWider(
-            oldFor = { day -> if (oldConfig.schedule.isEveryday) oldConfig.schedule.everydayIntervals else oldConfig.schedule.dailyIntervals[day] ?: mutableListOf() },
-            newFor = { day -> if (newConfig.schedule.isEveryday) newConfig.schedule.everydayIntervals else newConfig.schedule.dailyIntervals[day] ?: mutableListOf() }
-        ) && newUsage.indices.all { newUsage[it] <= oldUsage[it] } &&
-            newCount.indices.all { newCount[it] <= oldCount[it] }
+        return (0..6).all { day -> reelConfigSameOrStricterOn(day, oldConfig, newConfig) }
+    }
+
+    /** Asks what the blocker asks, so the two cannot read a stored value in opposite ways. */
+    private fun reelConfigSameOrStricterOn(
+        day: Int,
+        old: ReelBlockerConfig,
+        new: ReelBlockerConfig
+    ): Boolean {
+        val noNewAllowedMinute = (0 until 24 * 60).all { minute ->
+            !new.schedule.allowsAt(day, minute) || old.schedule.allowsAt(day, minute)
+        }
+        // No limit counts as the highest one
+        return noNewAllowedMinute &&
+            (new.usage.limitMinutesOn(day) ?: Long.MAX_VALUE) <=
+            (old.usage.limitMinutesOn(day) ?: Long.MAX_VALUE) &&
+            (new.reelCount.limitOn(day) ?: Int.MAX_VALUE) <=
+            (old.reelCount.limitOn(day) ?: Int.MAX_VALUE)
     }
 
     fun grayscaleGroups(old: List<GrayscaleGroup>, new: List<GrayscaleGroup>): Boolean {
@@ -349,7 +381,7 @@ object RestrictionComparator {
             val n = new.find { it.groupId == o.groupId } ?: return@all false
             n.isActive &&
                 n.packages.containsAll(o.packages) &&
-                appTimeCoverageSameOrWider(o.timeConfig, n.timeConfig)
+                keepsEveryMinute(o::graysAt, n::graysAt)
         }
     }
 
@@ -357,8 +389,16 @@ object RestrictionComparator {
         return old.all { o ->
             val n = new.find { it.groupId == o.groupId } ?: return@all false
             (!o.autoTurnOnDnd || n.autoTurnOnDnd) &&
-                appTimeCoverageSameOrWider(o.timeConfig, n.timeConfig)
+                keepsEveryMinute(o::silencesAt, n::silencesAt)
         }
+    }
+
+    /** Every minute of the week that [old] restricts is still restricted by [new]. */
+    private fun keepsEveryMinute(
+        old: (dayOfWeek: Int, minuteOfDay: Int) -> Boolean,
+        new: (dayOfWeek: Int, minuteOfDay: Int) -> Boolean
+    ): Boolean = (0..6).all { day ->
+        (0 until 24 * 60).all { minute -> !old(day, minute) || new(day, minute) }
     }
 
     fun mindfulMessages(old: MindfulMessageConfig, new: MindfulMessageConfig): Boolean {
@@ -373,76 +413,6 @@ object RestrictionComparator {
             val n = new.allScripts().find { it.id == o.id } ?: return@all false
             n.isEnabled && n.packageName == o.packageName && n.source == o.source
         }
-    }
-
-    private fun blockingSetting(type: AppBlockingType, oldJson: String, newJson: String): Boolean {
-        if (oldJson == newJson) return true
-        return when (type) {
-            AppBlockingType.Usage -> {
-                val o = parse<AppUsageConfig>(oldJson) ?: return false
-                val n = parse<AppUsageConfig>(newJson) ?: return false
-                usageLimitSameOrLower(o, n)
-            }
-            AppBlockingType.Timed -> {
-                val o = parse<AppTimeConfig>(oldJson) ?: return false
-                val n = parse<AppTimeConfig>(newJson) ?: return false
-                appTimeCoverageSameOrWider(o, n)
-            }
-            // OnOpen has no comparable knobs; a changed config is treated as a reduction
-            AppBlockingType.OnOpen -> false
-        }
-    }
-
-    /**
-     * The intervals are the times when the restriction is in force, so stricter means the new
-     * intervals cover at least every minute the old ones did, on every day of the week.
-     */
-    private fun appTimeCoverageSameOrWider(old: AppTimeConfig, new: AppTimeConfig): Boolean {
-        return timeCoverageSameOrWider(
-            oldFor = { day -> if (old.isEveryday) old.everydayIntervals else old.dailyIntervals[day] ?: mutableListOf() },
-            newFor = { day -> if (new.isEveryday) new.everydayIntervals else new.dailyIntervals[day] ?: mutableListOf() }
-        )
-    }
-
-    private fun usageLimitSameOrLower(old: AppUsageConfig, new: AppUsageConfig): Boolean {
-        val oldLimits =
-            if (old.isDailyUniform) List(7) { old.uniformLimit } else old.dailyLimits.toList()
-        val newLimits =
-            if (new.isDailyUniform) List(7) { new.uniformLimit } else new.dailyLimits.toList()
-        return newLimits.indices.all { newLimits[it] <= oldLimits[it] }
-    }
-
-    private fun timeCoverageSameOrWider(
-        oldFor: (Int) -> List<TimeInterval>,
-        newFor: (Int) -> List<TimeInterval>
-    ): Boolean {
-        // Day keys are checked over 0..7 so both 0 based and Calendar style maps are covered
-        return (0..7).all { day -> covers(newFor(day), oldFor(day)) }
-    }
-
-    /** True when the union of [covering] contains every minute of every interval in [covered]. */
-    private fun covers(covering: List<TimeInterval>, covered: List<TimeInterval>): Boolean {
-        val merged = mergeRanges(covering.map { it.toMinuteRange() })
-        return covered.map { it.toMinuteRange() }
-            .filter { it.first < it.second }
-            .all { (start, end) -> merged.any { it.first <= start && end <= it.second } }
-    }
-
-    private fun TimeInterval.toMinuteRange(): Pair<Int, Int> =
-        Pair(startHour * 60 + startMinute, endHour * 60 + endMinute)
-
-    private fun mergeRanges(ranges: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
-        val sorted = ranges.filter { it.first < it.second }.sortedBy { it.first }
-        val merged = mutableListOf<Pair<Int, Int>>()
-        for (range in sorted) {
-            val last = merged.lastOrNull()
-            if (last != null && range.first <= last.second) {
-                merged[merged.size - 1] = Pair(last.first, maxOf(last.second, range.second))
-            } else {
-                merged.add(range)
-            }
-        }
-        return merged
     }
 
     fun warningConfig(o: AppBlockerWarningScreenConfig, n: AppBlockerWarningScreenConfig): Boolean {
@@ -521,7 +491,4 @@ object RestrictionComparator {
         }
         else -> true
     }
-
-    private inline fun <reified T> parse(json: String): T? =
-        runCatching { gson.fromJson(json, T::class.java) }.getOrNull()
 }

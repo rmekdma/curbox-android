@@ -1,18 +1,18 @@
 --------------------------- MODULE AutomaticLogin ---------------------------
-(* The automatic login that the Todo screen and the Todo monitor share.      *)
+(* The automatic login that every Todo lookup shares.                        *)
 (* Code: todo-plugin/src/main/java/neth/iecal/todo/RecoveringTodoApi.kt.     *)
 (* One action is one store transaction, one store read, or one network call. *)
 (* Names and line numbers = the sync commit in SKILL.md.                    *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
+    Actors,          \* lookups that run at the same time, see SKILL.md
     MaxTok,          \* Todo issues at most this many tokens
     MaxRef,          \* sessionRef values: MaxRef - 1 manual logins happen during the run
     LostClaim,       \* "fail": the code before the fix. "retry": a lost claim reads the store again
     DropWait,        \* break: recover does not wait for a live claim
     DropWriteGuard   \* break: a login result is stored without checking the claim
 
-Actors == {"screen", "monitor"}
 None == "none"
 
 VARIABLES
@@ -156,5 +156,6 @@ NewestLoginStays == tok = newest
 ManualLoginIsShared == \A a \in Actors : out[a] = "manual" /\ my[a].ref = ref => fail = "auth"
 (* Must be violated: the interesting paths are reachable. *)
 NeverShares == ~ \E a \in Actors : pc[a] = "again" /\ res[a] = 0 /\ my[a].ref = ref /\ gen > 0
+NeverAllSignIn == ~ \A a \in Actors : pc[a] = "store" /\ my[a].ref = ref
 NeverLateThenOk == ~ \E a \in Actors : a \in late /\ res[a] \in 1..MaxTok /\ out[a] = "ok" /\ ref = 1
 =============================================================================

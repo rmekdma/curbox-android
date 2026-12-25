@@ -1,7 +1,5 @@
 package neth.iecal.curbox.trackers
 
-import android.content.Context
-import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.CancellationException
@@ -30,28 +28,27 @@ class ReelUsageTracker {
 
     private lateinit var dao: ReelUsageStatsDao
     private lateinit var crashLogger: CrashLogger
-    private lateinit var powerManager: PowerManager
+    private lateinit var service: BaseBlockingService
     private var heartbeatJob: Job? = null
     private var activePackage: String? = null
     private var lastTickElapsedMs = 0L
 
-    fun setup(service: BaseBlockingService) {
+    /** [onReelOpen] gets the app of the open short video each time its time was saved. */
+    fun setup(service: BaseBlockingService, onReelOpen: (packageName: String) -> Unit = {}) {
+        this.service = service
         dao = AppDatabase.getInstance(service).reelUsageStatsDao()
         crashLogger = CrashLogger(service)
-        powerManager = service.getSystemService(Context.POWER_SERVICE) as PowerManager
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
             while (true) {
                 delay(HEARTBEAT_MS)
                 containFeatureStep {
-                    stateMutex.withLock {
-                        if (powerManager.isInteractive) {
-                            flushActiveTime()
-                        } else {
-                            flushActiveTime()
-                            activePackage = null
-                        }
+                    val openPackage = stateMutex.withLock {
+                        flushActiveTime()
+                        if (hasLeftActivePackage()) activePackage = null
+                        activePackage
                     }
+                    openPackage?.let(onReelOpen)
                 }
             }
         }
@@ -67,12 +64,18 @@ class ReelUsageTracker {
                     activePackage = packageName
                     lastTickElapsedMs = SystemClock.elapsedRealtime()
                 }
-            } else if (activePackage != null) {
+            } else if (activePackage != null && (packageName == activePackage || hasLeftActivePackage())) {
                 flushActiveTime()
                 activePackage = null
             }
         }
     }
+
+    /**
+     * A video that repeats sends no events, while the clock, a notification or Curbox's own counter do.
+     * So an event from another package alone does not mean the video was left.
+     */
+    private fun hasLeftActivePackage(): Boolean = activePackage?.let(service::hasLeft) == true
 
     fun onReelCounted(packageName: String) {
         scope.launch {

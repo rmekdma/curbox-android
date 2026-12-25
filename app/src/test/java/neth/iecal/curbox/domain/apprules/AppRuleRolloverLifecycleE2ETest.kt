@@ -93,8 +93,7 @@ class AppRuleRolloverLifecycleE2ETest {
             sessions = fridaySessions,
             overrides = fridayOverrides,
             zone = zone,
-            resetTime = resetTime,
-            availablePackages = setOf("com.game.app")
+            resetTime = resetTime
         )
         assertEquals(25L, fridayUnused)
 
@@ -263,8 +262,7 @@ class AppRuleRolloverLifecycleE2ETest {
             sessions = saturdayAllSessions,
             overrides = saturdayOverrides,
             zone = zone,
-            resetTime = resetTime,
-            availablePackages = setOf("com.game.app")
+            resetTime = resetTime
         )
         assertEquals(10L, satUnused)
 

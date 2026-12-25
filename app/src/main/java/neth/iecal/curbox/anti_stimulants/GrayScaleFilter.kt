@@ -18,7 +18,7 @@ import neth.iecal.curbox.services.collectLatestFeatureSettings
 import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.blockers.BaseBlocker
 import neth.iecal.curbox.data.models.GrayscaleGroup
-import neth.iecal.curbox.data.models.TimeInterval
+import neth.iecal.curbox.data.models.graysAt
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.GrayscaleControl
 import neth.iecal.curbox.utils.getCurrentKeyboardPackageName
@@ -35,6 +35,7 @@ class GrayScaleFilter : BaseBlocker() {
     private val grayscaleControl = GrayscaleControl()
     private var ignoredGrayScalePackages: List<String> = listOf()
     private var lastPackageName: String? = null
+    private var lastAppliedGrayscale = false
     private var settingsJob: Job? = null
     private val scope = featureScope(Dispatchers.IO)
     private val handler = Handler(Looper.getMainLooper())
@@ -55,56 +56,38 @@ class GrayScaleFilter : BaseBlocker() {
 
         lastPackageName = currentPackageName
 
+        applyGrayscale(currentPackageName, shouldGrayscale(currentPackageName))
+    }
+
+    private fun shouldGrayscale(packageName: String): Boolean {
         val now = Calendar.getInstance()
         val calDay = now.get(Calendar.DAY_OF_WEEK)
         // Monday=0, ..., Sunday=6 mapping (matches GrayscaleTimeSettingsFragment)
         val currentDay = if (calDay == Calendar.SUNDAY) 6 else calDay - 2
         val currentMinutes = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
 
-        var shouldGrayscale = false
+        return grayscaleGroups.any {
+            it.isActive && it.packages.contains(packageName) && it.graysAt(currentDay, currentMinutes)
+        }
+    }
 
-        // Don't grayscale Curbox itself to ensure usability
-            for (group in grayscaleGroups) {
-                if (!group.isActive) continue
-
-                if (group.packages.contains(currentPackageName)) {
-                    val config = group.timeConfig
-                    val intervals = if (config.isEveryday) {
-                        config.everydayIntervals
-                    } else {
-                        config.dailyIntervals[currentDay]
-                    }
-
-                    if (intervals == null || intervals.isEmpty()) {
-                        shouldGrayscale = true
-                        break
-                    } else {
-                        val isInInterval = intervals.any { isWithinInterval(currentMinutes, it) }
-                        if (isInInterval) {
-                            shouldGrayscale = true
-                            break
-                        }
-                    }
-                }
-            }
-
-        if (shouldGrayscale) {
-            AppLog.d("GrayScaleFilter", "Enabling monochrome for $currentPackageName")
+    private fun applyGrayscale(packageName: String, enable: Boolean) {
+        lastAppliedGrayscale = enable
+        if (enable) {
+            AppLog.d("GrayScaleFilter", "Enabling monochrome for $packageName")
             grayscaleControl.enableGrayscale(service)
         } else {
-            AppLog.d("GrayScaleFilter", "Disabling monochrome for $currentPackageName")
+            AppLog.d("GrayScaleFilter", "Disabling monochrome for $packageName")
             grayscaleControl.disableGrayscale(service)
         }
     }
 
-    private fun isWithinInterval(currentMinutes: Int, interval: TimeInterval): Boolean {
-        val start = interval.startHour * 60 + interval.startMinute
-        val end = interval.endHour * 60 + interval.endMinute
-        return if (start <= end) {
-            currentMinutes in start until end
-        } else {
-            currentMinutes >= start || currentMinutes < end
-        }
+    // Hours can start or end while the same app stays open, which sends no event for a new package.
+    // Applying only a changed answer leaves alone what the user toggled by hand in between.
+    private fun recheckLastPackage() {
+        val packageName = lastPackageName ?: return
+        val enable = shouldGrayscale(packageName)
+        if (enable != lastAppliedGrayscale) applyGrayscale(packageName, enable)
     }
 
     fun setup(service: BaseBlockingService) {
@@ -145,6 +128,10 @@ class GrayScaleFilter : BaseBlocker() {
     fun setupReceivers() {
         val filter = IntentFilter().apply {
             addAction(INTENT_ACTION_REFRESH_GRAYSCALE)
+            // System clock ticks, because a handler timer stops counting in deep sleep
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
         }
         ContextCompat.registerReceiver(
             service,
@@ -170,6 +157,9 @@ class GrayScaleFilter : BaseBlocker() {
                 if (intent == null) return
                 when (intent.action) {
                     INTENT_ACTION_REFRESH_GRAYSCALE -> setup(service)
+                    Intent.ACTION_TIME_TICK,
+                    Intent.ACTION_TIME_CHANGED,
+                    Intent.ACTION_TIMEZONE_CHANGED -> recheckLastPackage()
                 }
             }
         }

@@ -18,53 +18,72 @@ fun AppTimeConfig.activeWindow(nowMs: Long = System.currentTimeMillis()): Active
     val today = now.get(Calendar.DAY_OF_WEEK) - 1
     val currentMinute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
 
+    val hit = intervalAt(today, currentMinute) ?: return null
+    val interval = hit.interval
+    val start = interval.startHour * 60 + interval.startMinute
+    val end = interval.endHour * 60 + interval.endMinute
+
+    if (!hit.startedYesterday) {
+        val startCalendar = (now.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, interval.startHour.coerceAtMost(23))
+            set(Calendar.MINUTE, interval.startMinute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val endCalendar = (startCalendar.clone() as Calendar).apply {
+            if (start > end) add(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, interval.endHour.coerceAtMost(23))
+            set(Calendar.MINUTE, interval.endMinute)
+            if (interval.endHour == 24) {
+                set(Calendar.HOUR_OF_DAY, 0)
+                add(Calendar.DAY_OF_MONTH, 1)
+            }
+        }
+        return ActiveTimeGroupWindow(startCalendar.timeInMillis, endCalendar.timeInMillis)
+    }
+    val startCalendar = (now.clone() as Calendar).apply {
+        add(Calendar.DAY_OF_MONTH, -1)
+        set(Calendar.HOUR_OF_DAY, interval.startHour.coerceAtMost(23))
+        set(Calendar.MINUTE, interval.startMinute)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val endCalendar = (now.clone() as Calendar).apply {
+        set(Calendar.HOUR_OF_DAY, interval.endHour)
+        set(Calendar.MINUTE, interval.endMinute)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return ActiveTimeGroupWindow(startCalendar.timeInMillis, endCalendar.timeInMillis)
+}
+
+/** The interval that makes a schedule active at some moment. */
+data class ScheduleHit(val interval: TimeInterval, val startedYesterday: Boolean) {
+    /** Where the window opens, in minutes from that moment's midnight. Negative for yesterday. */
+    val windowStartMinute: Int
+        get() = interval.startHour.coerceAtMost(23) * 60 + interval.startMinute -
+            if (startedYesterday) 24 * 60 else 0
+}
+
+/**
+ * The first interval of the day that holds this minute, or else one of the previous day's
+ * overnight intervals that has not ended yet. Days count from 0 = Sunday.
+ */
+fun AppTimeConfig.intervalAt(dayOfWeek: Int, minuteOfDay: Int): ScheduleHit? {
     fun intervalsFor(day: Int): List<TimeInterval> =
         if (isEveryday) everydayIntervals else dailyIntervals[day] ?: emptyList()
 
-    val previousDay = (today + 6) % 7
-    intervalsFor(today).forEach { interval ->
+    intervalsFor(dayOfWeek).forEach { interval ->
         val start = interval.startHour * 60 + interval.startMinute
         val end = interval.endHour * 60 + interval.endMinute
-        val active = if (start <= end) currentMinute in start until end
-        else currentMinute >= start
-        if (active) {
-            val startCalendar = (now.clone() as Calendar).apply {
-                set(Calendar.HOUR_OF_DAY, interval.startHour.coerceAtMost(23))
-                set(Calendar.MINUTE, interval.startMinute)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            val endCalendar = (startCalendar.clone() as Calendar).apply {
-                if (start > end) add(Calendar.DAY_OF_MONTH, 1)
-                set(Calendar.HOUR_OF_DAY, interval.endHour.coerceAtMost(23))
-                set(Calendar.MINUTE, interval.endMinute)
-                if (interval.endHour == 24) {
-                    set(Calendar.HOUR_OF_DAY, 0)
-                    add(Calendar.DAY_OF_MONTH, 1)
-                }
-            }
-            return ActiveTimeGroupWindow(startCalendar.timeInMillis, endCalendar.timeInMillis)
-        }
+        val active = if (start <= end) minuteOfDay in start until end
+        else minuteOfDay >= start
+        if (active) return ScheduleHit(interval, startedYesterday = false)
     }
-    intervalsFor(previousDay).forEach { interval ->
+    intervalsFor((dayOfWeek + 6) % 7).forEach { interval ->
         val start = interval.startHour * 60 + interval.startMinute
         val end = interval.endHour * 60 + interval.endMinute
-        if (start > end && currentMinute < end) {
-            val startCalendar = (now.clone() as Calendar).apply {
-                add(Calendar.DAY_OF_MONTH, -1)
-                set(Calendar.HOUR_OF_DAY, interval.startHour.coerceAtMost(23))
-                set(Calendar.MINUTE, interval.startMinute)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            val endCalendar = (now.clone() as Calendar).apply {
-                set(Calendar.HOUR_OF_DAY, interval.endHour)
-                set(Calendar.MINUTE, interval.endMinute)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            return ActiveTimeGroupWindow(startCalendar.timeInMillis, endCalendar.timeInMillis)
-        }
+        if (start > end && minuteOfDay < end) return ScheduleHit(interval, startedYesterday = true)
     }
     return null
 }

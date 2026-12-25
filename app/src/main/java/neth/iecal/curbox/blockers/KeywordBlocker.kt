@@ -31,8 +31,8 @@ import neth.iecal.curbox.R
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.data.models.AppUsageConfig
-import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.data.models.KeywordGroup
+import neth.iecal.curbox.data.models.keywordLimitOn
 import neth.iecal.curbox.data.models.upgradeLegacyKeywordGroupConfigs
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.trackers.WebsiteObservation
@@ -47,7 +47,6 @@ import neth.iecal.curbox.utils.nextChangeAfter
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Calendar
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 class KeywordBlocker : BaseBlocker() {
@@ -82,6 +81,7 @@ class KeywordBlocker : BaseBlocker() {
     private var lastBlockedTarget = ""
     private var blockSuppressedUntil = 0L
     @Volatile private var lastWebsiteObservation: WebsiteObservation? = null
+    @Volatile private var scheduleRecheck: (timeMs: Long) -> Unit = {}
 
     fun compileKeywords(keywords: Collection<String>): Pair<List<Regex>, List<String>> =
         KeywordMatcher.compileKeywords(keywords)
@@ -104,37 +104,6 @@ class KeywordBlocker : BaseBlocker() {
     private fun matchesGroup(group: KeywordGroup, urlIdentifier: String): Boolean {
         val patterns = groupPatternMap[group.id] ?: return false
         return matchesPatterns(patterns, urlIdentifier)
-    }
-
-    // TODO: instead of this approach, add a datastore obj that automatically setups up focus mode blocker in the regular observer
-    fun isFocusWebsiteBlocked(
-        packageName: String,
-        compiledKeywords: Pair<List<Regex>, List<String>>,
-        blockMode: FocusBlockMode
-    ): Boolean {
-        val date = TimeTools.getCurrentDate()
-        val latest = runBlocking(Dispatchers.IO) {
-            AppDatabase.getInstance(service).websiteStatsDao()
-                .getStatsForPackage(date, packageName)
-                .maxByOrNull { it.lastVisited }
-        } ?: return false
-
-        if (latest.lastVisited < System.currentTimeMillis() - 5000) return false
-        val urlIdentifier = latest.urlIdentifier.ifEmpty { return false }
-
-        if (blockMode == FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED && isInternalBrowserPage(urlIdentifier)) return false
-
-        val matched = matchesPatterns(compiledKeywords, urlIdentifier)
-        return if (blockMode == FocusBlockMode.BLOCK_SELECTED) matched else !matched
-    }
-
-    private fun isInternalBrowserPage(url: String): Boolean {
-        val lower = url.lowercase(Locale.ROOT)
-        return lower.startsWith("chrome://") || lower.startsWith("about:") ||
-               lower.contains("newtab") || lower.contains("bookmarks") ||
-               lower.contains("history") || lower.startsWith("search") ||
-               lower.endsWith("url") || lower.contains("Search Google or type URL") ||
-               !lower.contains('.') || lower.contains("null")
     }
 
     fun checkIfUnsupportedBrowser(event: AccessibilityEvent?) {
@@ -234,9 +203,7 @@ class KeywordBlocker : BaseBlocker() {
             if (recheck > now && (soonest == 0L || recheck < soonest)) soonest = recheck
         }
         if (soonest > now) {
-            scope.launch {
-                service.dataStoreManager.updateNextWebsiteRecheckTime(soonest)
-            }
+            scheduleRecheck(soonest)
         }
     }
 
@@ -313,8 +280,7 @@ class KeywordBlocker : BaseBlocker() {
         }
     }
 
-    // Returns when this group should next be re-checked (0 if no re-check is needed). The caller is
-    // responsible for persisting the soonest value across all matched groups.
+    // Returns when this group should next be re-checked (0 if no re-check is needed).
     private fun computeNextRecheck(group: KeywordGroup): Long {
         val now = System.currentTimeMillis()
         val config = group.config ?: return 0L
@@ -343,24 +309,20 @@ class KeywordBlocker : BaseBlocker() {
     }
 
     private fun limitForToday(config: AppUsageConfig): Long =
-        if (config.isDailyUniform) {
-            config.uniformLimit
-        } else {
-            config.dailyLimits[Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1]
-        }
+        config.keywordLimitOn(Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1)
 
     private var configJob: Job? = null
 
-    fun setupBlocker(service: BaseBlockingService, watchSettings: Boolean = true) {
+    /** [scheduleRecheck] asks for the open website to reach [onWebsiteObserved] again at that wall clock time. */
+    fun setupBlocker(service: BaseBlockingService, scheduleRecheck: (timeMs: Long) -> Unit = {}) {
         this.service = service
+        this.scheduleRecheck = scheduleRecheck
         this.browserBlocker = BrowserBlocker(service)
         this.prefs = service.getSharedPreferences("keyword_blocker_prefs", Context.MODE_PRIVATE)
         if (!::notificationManager.isInitialized) {
             notificationManager = TimerNotification(service, COOLDOWN_NOTIFICATION_ID)
         }
         loadPersistedData()
-
-        if (!watchSettings) return
 
         configJob?.cancel()
         configJob = scope.launch {
@@ -553,7 +515,7 @@ class KeywordBlocker : BaseBlocker() {
         override fun onReceive(context: Context?, intent: Intent?) {
             containFeatureStep {
                 when (intent?.action) {
-                    INTENT_ACTION_REFRESH_CONFIG -> setupBlocker(service)
+                    INTENT_ACTION_REFRESH_CONFIG -> setupBlocker(service, scheduleRecheck)
                     INTENT_ACTION_REFRESH_KEYWORD_BLOCKER_COOLDOWN -> handleCooldownIntent(intent)
                 }
             }

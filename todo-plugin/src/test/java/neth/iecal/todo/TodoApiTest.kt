@@ -38,7 +38,7 @@ class TodoApiTest {
         server.start()
         try {
             val api = HttpTodoApi(server.url("/").toString())
-            assertEquals(1L, TodoAwardLookup(api).minutes(TodoSession("123", "synthetic"), "Child", "20261105"))
+            assertEquals(1L, awardMinutes(api, TodoSession("123", "synthetic"), "Child", "20261105"))
             repeat(3) { server.takeRequest() }
             val korean = server.takeRequest()
             val math = server.takeRequest()
@@ -85,7 +85,7 @@ class TodoApiTest {
         server.enqueue(MockResponse().setBody("""{"result":true,"data":{"contentsHistory":{"daily":[{}]},"learningSecondsByCategory":{"course":120}}}"""))
         server.start()
         try {
-            assertEquals(2L, TodoAwardLookup(HttpTodoApi(server.url("/").toString())).minutes(TodoSession("123", "synthetic"), "Child", "20261202"))
+            assertEquals(2L, awardMinutes(HttpTodoApi(server.url("/").toString()), TodoSession("123", "synthetic"), "Child", "20261202"))
         } finally { server.shutdown() }
     }
 
@@ -99,7 +99,7 @@ class TodoApiTest {
         server.start()
         try {
             val failure = assertThrows(TodoApiException::class.java) {
-                TodoAwardLookup(HttpTodoApi(server.url("/").toString())).minutes(TodoSession("123", "synthetic"), "Child", "20261105")
+                awardMinutes(HttpTodoApi(server.url("/").toString()), TodoSession("123", "synthetic"), "Child", "20261105")
             }
             assertEquals(LearningFailure.INVALID_DATA, failure.kind)
         } finally { server.shutdown() }

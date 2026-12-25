@@ -665,7 +665,7 @@ class AppRuleEvaluatorTest {
     }
 
     @Test
-    fun computeUnusedGuardianMinutesMatchesAllAppsRuleAgainstAvailablePackages() {
+    fun settlementChargesAnAllAppsRuleForAnAppThatIsNoLongerListed() {
         val allAppsRule = rule(allowedMinutes = 30).copy(
             rolloverEnabled = true,
             scope = neth.iecal.curbox.data.models.AppRuleScope(includeAllApps = true)
@@ -688,11 +688,74 @@ class AppRuleEvaluatorTest {
             useDayId = "2026-08-17",
             sessions = listOf(s),
             overrides = overrides,
-            zone = zone,
-            availablePackages = setOf("com.other.unlisted.app")
+            zone = zone
         )
 
         assertEquals(15L, unused)
+    }
+
+    @Test
+    fun settlementDoesNotReturnExtraTimeSpentWhileAGroupConditionWasUnmet() {
+        val math = AppRuleAppGroup.create("Math", listOf("com.example.math"))
+        val rule = rule(allowedMinutes = 30).copy(
+            rolloverEnabled = true,
+            usageConditionEnabled = true,
+            contributorGroupIds = setOf(math.id),
+            contributorGroupConditionMinutes = mapOf(math.id to 10L)
+        )
+
+        // The group condition is unmet, so the base allowance is 0 and all 20 minutes
+        // of use after the grant came out of the 20 granted minutes.
+        assertEquals(0L, settleAfterSpendingTheGrant(AppRuleSnapshot(listOf(group, math), listOf(rule))))
+    }
+
+    @Test
+    fun settlementIgnoresContributorUseFromBeforeTheAppJoinedTheGroup() {
+        val empty = AppRuleAppGroup.create("Math", emptyList())
+        val joinedAt = Instant.parse("2026-08-17T09:30:00Z").toEpochMilli()
+        val rule = rule(allowedMinutes = 30).copy(
+            rolloverEnabled = true,
+            usageConditionEnabled = true,
+            usageConditionMinutes = 10,
+            contributorGroupIds = setOf(empty.id)
+        )
+        val snapshot = AppGroupMembershipTimeline.apply(
+            previous = AppRuleSnapshot(listOf(group, empty), listOf(rule)),
+            proposed = AppRuleSnapshot(
+                listOf(group, empty.copy(selectedPackages = listOf("com.example.math"))),
+                listOf(rule)
+            ),
+            effectiveAtByGroup = mapOf(empty.id to joinedAt)
+        )
+        val mathBeforeJoining = ForegroundSession(
+            useDayId = "2026-08-17",
+            packageName = "com.example.math",
+            startedAtMs = Instant.parse("2026-08-17T09:00:00Z").toEpochMilli(),
+            endedAtMs = Instant.parse("2026-08-17T09:10:00Z").toEpochMilli()
+        )
+
+        // The 10 minutes came before the app joined, so the condition stayed unmet.
+        assertEquals(0L, settleAfterSpendingTheGrant(snapshot, listOf(mathBeforeJoining)))
+    }
+
+    /** 20 minutes granted at 09:40, then 20 minutes of the target app. */
+    private fun settleAfterSpendingTheGrant(
+        snapshot: AppRuleSnapshot,
+        otherSessions: List<ForegroundSession> = emptyList()
+    ): Long {
+        val rule = snapshot.appRules.single()
+        val grantedAt = now - 50 * 60_000L
+        return AppRuleEvaluator.computeUnusedGuardianMinutes(
+            rule = rule,
+            snapshot = snapshot,
+            useDayId = "2026-08-17",
+            sessions = otherSessions + session("com.example.reader", 20 * 60_000L),
+            overrides = AppRuleOverrideState(
+                useDayId = "2026-08-17",
+                grants = listOf(AppRuleGuardianGrant(rule.id, "2026-08-17", grantedAt, 20 * 60_000L))
+            ),
+            zone = zone
+        )
     }
 
     @Test

@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.models.KeywordBlocker
 import neth.iecal.curbox.data.models.KeywordGroup
+import neth.iecal.curbox.data.models.keywordLimitOn
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.KeywordMatcher
 import neth.iecal.curbox.utils.TimeTools
@@ -66,10 +67,8 @@ class KeywordBlockerViewModel(application: Application) : AndroidViewModel(appli
         return (limitMillis - used).coerceAtLeast(0L)
     }
 
-    private fun limitForToday(config: AppUsageConfig): Long {
-        return if (config.isDailyUniform) config.uniformLimit
-        else config.dailyLimits[Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1]
-    }
+    private fun limitForToday(config: AppUsageConfig): Long =
+        config.keywordLimitOn(Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1)
 
     init {
         viewModelScope.launch {

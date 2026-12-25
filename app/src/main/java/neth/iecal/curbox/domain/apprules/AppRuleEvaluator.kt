@@ -58,6 +58,20 @@ object AppRuleEvaluator {
         val guardianRemainingMillis: Long
     )
 
+    private data class UseDayAccounting(
+        val contributorUsageMillis: Long,
+        val conditionRequiredMillis: Long,
+        val conditionProgresses: List<AppRuleConditionProgress>,
+        val isConditionMet: Boolean,
+        val directAllowanceMillis: Long,
+        val earnedAllowanceMillis: Long,
+        val baseAllowanceMillis: Long,
+        val guardianAllowanceMillis: Long,
+        val usageIntervals: List<SessionInterval>,
+        val effectiveUsageIntervals: List<SessionInterval>,
+        val allocation: AllowanceAllocation
+    )
+
     private data class ContributorResolution(
         val packages: Set<String>,
         val packagesByGroupId: Map<String, Set<String>> = emptyMap(),
@@ -197,183 +211,45 @@ object AppRuleEvaluator {
         membershipEssentialExcludedPackages: Set<String> = emptySet()
     ): AppRuleEvaluation {
         val activeWindow = AppRuleSchedule.activeWindow(rule, nowMs, zone)
-        val sessionList = sessions.toList()
-        val directAllowanceMillis = rule.allowedMinutes
-            .coerceAtLeast(0L)
-            .coerceAtMost(Long.MAX_VALUE / MILLIS_PER_MINUTE) * MILLIS_PER_MINUTE
-        val conditionRequiredMillis = rule.usageConditionMinutes
-            .coerceAtLeast(0L)
-            .coerceAtMost(Long.MAX_VALUE / MILLIS_PER_MINUTE) * MILLIS_PER_MINUTE
-        val contributorUsageMillis = usageMillisForPackages(
-            sessions = sessionList,
-            packageNames = contributorPackages,
+        val accounting = accountForUseDay(
+            rule = rule,
+            targetPackages = targetPackages,
             useDayId = useDayId,
+            sessions = sessions.toList(),
             nowMs = nowMs,
             zone = zone,
             useDayCalculator = useDayCalculator,
             useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
-            membershipPredicate = membershipResolver?.let { resolver ->
-                { packageName: String, atMs: Long ->
-                    packageName in resolver.contributorPackagesAt(rule, atMs)
-                }
-            },
-            membershipBoundaries = membershipResolver
-                ?.targetAndContributorBoundaries(rule)
-                .orEmpty()
+            contributorPackages = contributorPackages,
+            contributorPackagesByGroupId = contributorPackagesByGroupId,
+            contributorGroupNamesById = contributorGroupNamesById,
+            missingContributorGroupIds = missingContributorGroupIds,
+            overrides = overrides,
+            membershipResolver = membershipResolver,
+            membershipEssentialExcludedPackages = membershipEssentialExcludedPackages
         )
-        val conditionProgresses = mutableListOf<AppRuleConditionProgress>()
-        val totalConditionMet = !rule.usageConditionEnabled || conditionRequiredMillis <= 0L || contributorUsageMillis >= conditionRequiredMillis
-        if (rule.usageConditionEnabled && conditionRequiredMillis > 0L) {
-            conditionProgresses += AppRuleConditionProgress(
-                conditionId = AppRuleConditionProgress.CONDITION_ID_TOTAL,
-                conditionName = "",
-                currentMillis = contributorUsageMillis,
-                requiredMillis = conditionRequiredMillis,
-                isMet = totalConditionMet,
-                isTotalCondition = true
-            )
-        }
-
-        val effectiveGroupConditions = rule.effectiveContributorGroupConditionMinutes()
-        var groupConditionsMet = true
-        rule.effectiveContributorGroupIds().forEach { groupId ->
-            val requiredMinutes = effectiveGroupConditions[groupId] ?: 0L
-            if (requiredMinutes <= 0L) return@forEach
-            val isMissing = groupId in missingContributorGroupIds
-            val groupRequiredMillis = requiredMinutes.coerceAtMost(Long.MAX_VALUE / MILLIS_PER_MINUTE) * MILLIS_PER_MINUTE
-            val groupUsageMillis = if (isMissing) {
-                0L
-            } else {
-                usageMillisForPackages(
-                    sessions = sessionList,
-                    packageNames = contributorPackagesByGroupId[groupId].orEmpty(),
-                    useDayId = useDayId,
-                    nowMs = nowMs,
-                    zone = zone,
-                    useDayCalculator = useDayCalculator,
-                    useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
-                    membershipPredicate = membershipResolver?.let { resolver ->
-                        { packageName: String, atMs: Long ->
-                            packageName in resolver.packagesForGroupAt(groupId, atMs)
-                        }
-                    },
-                    membershipBoundaries = membershipResolver?.targetAndContributorBoundaries(rule).orEmpty()
-                )
-            }
-            val isMet = !isMissing && groupUsageMillis >= groupRequiredMillis
-            if (!isMet) {
-                groupConditionsMet = false
-            }
-            if (rule.usageConditionEnabled) {
-                conditionProgresses += AppRuleConditionProgress(
-                    conditionId = groupId,
-                    conditionName = contributorGroupNamesById[groupId].orEmpty(),
-                    currentMillis = groupUsageMillis,
-                    requiredMillis = groupRequiredMillis,
-                    isMet = isMet,
-                    isTotalCondition = false
-                )
-            }
-        }
-        val isConditionMet = !rule.usageConditionEnabled || (totalConditionMet && groupConditionsMet)
+        val contributorUsageMillis = accounting.contributorUsageMillis
+        val conditionProgresses = accounting.conditionProgresses
+        val isConditionMet = accounting.isConditionMet
+        val earnedAllowanceMillis = accounting.earnedAllowanceMillis
+        val allowanceMillis = accounting.baseAllowanceMillis
+        val guardianAllowanceMillis = accounting.guardianAllowanceMillis
+        val allocation = accounting.allocation
+        val directAllowanceMillis = accounting.directAllowanceMillis
+        val conditionRequiredMillis = accounting.conditionRequiredMillis
         val hasMissingContributor = missingContributorGroupIds.isNotEmpty()
-        val earnedAllowanceMillis = if (
-            rule.earnedAllowanceEnabled && isConditionMet && !hasMissingContributor
-        ) {
-            contributorUsageMillis
-        } else {
-            0L
-        }
-        val allowanceMillis = if (hasMissingContributor || !isConditionMet) {
-            0L
-        } else {
-            safeAdd(directAllowanceMillis, earnedAllowanceMillis)
-        }
         val validationErrors = missingContributorGroupIds.map { groupId ->
             "App rule ${rule.id} references a missing contributor app group $groupId"
         }
-        val activeOverrides = AppRuleGuardianOverrides.normalize(
-            overrides,
-            useDayId,
-            nowMs,
-            useDayGenerationStartedAtMs
-        )
         val isSkipped = AppRuleGuardianOverrides.isSkipped(
-            activeOverrides,
+            overrides,
             rule.id,
             useDayId,
             nowMs,
             useDayGenerationStartedAtMs
         )
-        val grants = if (rule.guardianExtraTimeAllowed) {
-            AppRuleGuardianOverrides.grantsForRule(
-                activeOverrides,
-                rule.id,
-                useDayId,
-                nowMs,
-                useDayGenerationStartedAtMs
-            )
-        } else {
-            emptyList()
-        }
-        val skipIntervals = AppRuleGuardianOverrides.skipsForRule(
-            activeOverrides,
-            rule.id,
-            useDayId,
-            nowMs,
-            useDayGenerationStartedAtMs
-        )
-        val guardianAllowanceMillis = grants.fold(0L) { total, grant ->
-            safeAdd(total, grant.grantedMillis)
-        }
-        val usageWindows = AppRuleSchedule.usageWindowsForUseDay(
-            rule,
-            useDayId,
-            zone,
-            useDayCalculator.resetTime
-        )
-        // A package may be represented by more than one persisted row after a process restart or
-        // a visibility reconciliation. Merge its intervals first so duplicate rows cannot charge
-        // the same visible package twice.
-        val intervalsByPackage = sessionIntervals(
-            sessions = sessionList,
-            useDayId = useDayId,
-            nowMs = nowMs,
-            useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
-            candidatePackages = targetPackages,
-            membershipPredicate = membershipResolver?.let { resolver ->
-                { packageName: String, atMs: Long ->
-                    packageName in resolver.targetPackagesAt(
-                        rule,
-                        atMs,
-                        // Time already used must stay charged after the app is uninstalled or
-                        // before the listing catches up, so today's listing does not filter it.
-                        launchablePackages = setOf(packageName),
-                        essentialExcludedPackages = membershipEssentialExcludedPackages
-                    )
-                }
-            },
-            membershipBoundaries = membershipResolver
-                ?.targetAndContributorBoundaries(rule)
-                .orEmpty()
-        )
-        val usageIntervals = intervalsByPackage.values.flatMap { intervals ->
-            mergeIntervals(intervals).flatMap { interval ->
-                usageWindows.mapNotNull { window ->
-                    val start = maxOf(interval.start, window.startMs)
-                    val end = minOf(interval.end, window.endMs)
-                    if (start < end) SessionInterval(interval.packageName, start, end) else null
-                }
-            }
-        }.sortedBy { it.start }
-        val (effectiveUsageIntervals, allocation) = allocateWithSkips(
-            usageIntervals = usageIntervals,
-            skipIntervals = skipIntervals,
-            baseAllowanceMillis = allowanceMillis,
-            grants = grants
-        )
-        val usedMillis = effectiveUsageIntervals.sumOf { it.end - it.start }
-        val skippedUsageMillis = usageIntervals.sumOf { it.end - it.start } - usedMillis
+        val usedMillis = accounting.effectiveUsageIntervals.sumOf { it.end - it.start }
+        val skippedUsageMillis = accounting.usageIntervals.sumOf { it.end - it.start } - usedMillis
         if (activeWindow == null) {
             return AppRuleEvaluation(
                 ruleId = rule.id,
@@ -430,6 +306,201 @@ object AppRuleEvaluator {
             conditionProgresses = conditionProgresses,
             isAllowanceExhausted = isAllowanceExhausted,
             earnedAllowanceEnabled = rule.earnedAllowanceEnabled
+        )
+    }
+
+    /**
+     * What [rule] has counted on [useDayId] up to [nowMs]: contributor conditions, the allowance
+     * they open, the charged use and what is left of each grant. Live decisions and the end of day
+     * settlement both read it, so settlement cannot return time the rule already charged.
+     */
+    private fun accountForUseDay(
+        rule: AppRule,
+        targetPackages: Set<String>,
+        useDayId: String,
+        sessions: List<ForegroundSession>,
+        nowMs: Long,
+        zone: ZoneId,
+        useDayCalculator: UseDayCalculator,
+        useDayGenerationStartedAtMs: Long,
+        contributorPackages: Set<String>,
+        contributorPackagesByGroupId: Map<String, Set<String>>,
+        contributorGroupNamesById: Map<String, String>,
+        missingContributorGroupIds: Set<String>,
+        overrides: AppRuleOverrideState,
+        membershipResolver: AppRuleMembershipResolver?,
+        membershipEssentialExcludedPackages: Set<String>
+    ): UseDayAccounting {
+        val directAllowanceMillis = rule.allowedMinutes
+            .coerceAtLeast(0L)
+            .coerceAtMost(Long.MAX_VALUE / MILLIS_PER_MINUTE) * MILLIS_PER_MINUTE
+        val conditionRequiredMillis = rule.usageConditionMinutes
+            .coerceAtLeast(0L)
+            .coerceAtMost(Long.MAX_VALUE / MILLIS_PER_MINUTE) * MILLIS_PER_MINUTE
+        val contributorUsageMillis = usageMillisForPackages(
+            sessions = sessions,
+            packageNames = contributorPackages,
+            useDayId = useDayId,
+            nowMs = nowMs,
+            zone = zone,
+            useDayCalculator = useDayCalculator,
+            useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
+            membershipPredicate = membershipResolver?.let { resolver ->
+                { packageName: String, atMs: Long ->
+                    packageName in resolver.contributorPackagesAt(rule, atMs)
+                }
+            },
+            membershipBoundaries = membershipResolver
+                ?.targetAndContributorBoundaries(rule)
+                .orEmpty()
+        )
+        val conditionProgresses = mutableListOf<AppRuleConditionProgress>()
+        val totalConditionMet = !rule.usageConditionEnabled || conditionRequiredMillis <= 0L || contributorUsageMillis >= conditionRequiredMillis
+        if (rule.usageConditionEnabled && conditionRequiredMillis > 0L) {
+            conditionProgresses += AppRuleConditionProgress(
+                conditionId = AppRuleConditionProgress.CONDITION_ID_TOTAL,
+                conditionName = "",
+                currentMillis = contributorUsageMillis,
+                requiredMillis = conditionRequiredMillis,
+                isMet = totalConditionMet,
+                isTotalCondition = true
+            )
+        }
+
+        val effectiveGroupConditions = rule.effectiveContributorGroupConditionMinutes()
+        var groupConditionsMet = true
+        rule.effectiveContributorGroupIds().forEach { groupId ->
+            val requiredMinutes = effectiveGroupConditions[groupId] ?: 0L
+            if (requiredMinutes <= 0L) return@forEach
+            val isMissing = groupId in missingContributorGroupIds
+            val groupRequiredMillis = requiredMinutes.coerceAtMost(Long.MAX_VALUE / MILLIS_PER_MINUTE) * MILLIS_PER_MINUTE
+            val groupUsageMillis = if (isMissing) {
+                0L
+            } else {
+                usageMillisForPackages(
+                    sessions = sessions,
+                    packageNames = contributorPackagesByGroupId[groupId].orEmpty(),
+                    useDayId = useDayId,
+                    nowMs = nowMs,
+                    zone = zone,
+                    useDayCalculator = useDayCalculator,
+                    useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
+                    membershipPredicate = membershipResolver?.let { resolver ->
+                        { packageName: String, atMs: Long ->
+                            packageName in resolver.packagesForGroupAt(groupId, atMs)
+                        }
+                    },
+                    membershipBoundaries = membershipResolver?.targetAndContributorBoundaries(rule).orEmpty()
+                )
+            }
+            val isMet = !isMissing && groupUsageMillis >= groupRequiredMillis
+            if (!isMet) {
+                groupConditionsMet = false
+            }
+            if (rule.usageConditionEnabled) {
+                conditionProgresses += AppRuleConditionProgress(
+                    conditionId = groupId,
+                    conditionName = contributorGroupNamesById[groupId].orEmpty(),
+                    currentMillis = groupUsageMillis,
+                    requiredMillis = groupRequiredMillis,
+                    isMet = isMet,
+                    isTotalCondition = false
+                )
+            }
+        }
+        val isConditionMet = !rule.usageConditionEnabled || (totalConditionMet && groupConditionsMet)
+        val hasMissingContributor = missingContributorGroupIds.isNotEmpty()
+        val earnedAllowanceMillis = if (
+            rule.earnedAllowanceEnabled && isConditionMet && !hasMissingContributor
+        ) {
+            contributorUsageMillis
+        } else {
+            0L
+        }
+        val allowanceMillis = if (hasMissingContributor || !isConditionMet) {
+            0L
+        } else {
+            safeAdd(directAllowanceMillis, earnedAllowanceMillis)
+        }
+        val grants = if (rule.guardianExtraTimeAllowed) {
+            AppRuleGuardianOverrides.grantsForRule(
+                overrides,
+                rule.id,
+                useDayId,
+                nowMs,
+                useDayGenerationStartedAtMs
+            )
+        } else {
+            emptyList()
+        }
+        val skipIntervals = AppRuleGuardianOverrides.skipsForRule(
+            overrides,
+            rule.id,
+            useDayId,
+            nowMs,
+            useDayGenerationStartedAtMs
+        )
+        val guardianAllowanceMillis = grants.fold(0L) { total, grant ->
+            safeAdd(total, grant.grantedMillis)
+        }
+        val usageWindows = AppRuleSchedule.usageWindowsForUseDay(
+            rule,
+            useDayId,
+            zone,
+            useDayCalculator.resetTime
+        )
+        // A package may be represented by more than one persisted row after a process restart or
+        // a visibility reconciliation. Merge its intervals first so duplicate rows cannot charge
+        // the same visible package twice.
+        val intervalsByPackage = sessionIntervals(
+            sessions = sessions,
+            useDayId = useDayId,
+            nowMs = nowMs,
+            useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
+            candidatePackages = targetPackages,
+            membershipPredicate = membershipResolver?.let { resolver ->
+                { packageName: String, atMs: Long ->
+                    packageName in resolver.targetPackagesAt(
+                        rule,
+                        atMs,
+                        // Time already used must stay charged after the app is uninstalled or
+                        // before the listing catches up, so today's listing does not filter it.
+                        launchablePackages = setOf(packageName),
+                        essentialExcludedPackages = membershipEssentialExcludedPackages
+                    )
+                }
+            },
+            membershipBoundaries = membershipResolver
+                ?.targetAndContributorBoundaries(rule)
+                .orEmpty()
+        )
+        val usageIntervals = intervalsByPackage.values.flatMap { intervals ->
+            mergeIntervals(intervals).flatMap { interval ->
+                usageWindows.mapNotNull { window ->
+                    val start = maxOf(interval.start, window.startMs)
+                    val end = minOf(interval.end, window.endMs)
+                    if (start < end) SessionInterval(interval.packageName, start, end) else null
+                }
+            }
+        }.sortedBy { it.start }
+        val (effectiveUsageIntervals, allocation) = allocateWithSkips(
+            usageIntervals = usageIntervals,
+            skipIntervals = skipIntervals,
+            baseAllowanceMillis = allowanceMillis,
+            grants = grants
+        )
+        return UseDayAccounting(
+            contributorUsageMillis = contributorUsageMillis,
+            conditionRequiredMillis = conditionRequiredMillis,
+            conditionProgresses = conditionProgresses,
+            isConditionMet = isConditionMet,
+            directAllowanceMillis = directAllowanceMillis,
+            earnedAllowanceMillis = earnedAllowanceMillis,
+            baseAllowanceMillis = allowanceMillis,
+            guardianAllowanceMillis = guardianAllowanceMillis,
+            usageIntervals = usageIntervals,
+            effectiveUsageIntervals = effectiveUsageIntervals,
+            allocation = allocation
         )
     }
 
@@ -717,6 +788,7 @@ object AppRuleEvaluator {
         return AllowanceAllocation(baseRemaining, guardianUsed, guardianRemaining)
     }
 
+    /** Whole minutes of [rule]'s grants on [useDayId] that its use that day did not spend. */
     fun computeUnusedGuardianMinutes(
         rule: AppRule,
         snapshot: AppRuleSnapshot,
@@ -726,98 +798,31 @@ object AppRuleEvaluator {
         zone: ZoneId = ZoneId.systemDefault(),
         resetTime: UseDayResetTime = UseDayResetTime(),
         useDayGenerationStartedAtMs: Long = 0L,
-        availablePackages: Set<String> = emptySet(),
         essentialExcludedPackages: Set<String> = emptySet()
     ): Long {
         if (!rule.guardianExtraTimeAllowed || !rule.rolloverEnabled) return 0L
-        val activeOverrides = AppRuleGuardianOverrides.normalize(
-            overrides,
-            useDayId,
-            nowMs = Long.MAX_VALUE,
-            useDayGenerationStartedAtMs
-        )
-        val grants = AppRuleGuardianOverrides.grantsForRule(
-            activeOverrides,
-            rule.id,
-            useDayId,
-            nowMs = Long.MAX_VALUE,
-            useDayGenerationStartedAtMs
-        )
-        if (grants.isEmpty()) return 0L
-
-        val membershipResolver = AppRuleMembershipResolver(snapshot)
-        val targetPackages = membershipResolver.targetPackagesAt(
-            rule = rule,
-            atMs = Long.MAX_VALUE,
-            launchablePackages = availablePackages,
-            essentialExcludedPackages = essentialExcludedPackages
-        )
         val contributorResolution = resolveContributors(snapshot, rule)
         if (contributorResolution.missingGroupIds.isNotEmpty()) return 0L
 
-        val sessionList = sessions.toList()
-        val conditionRequiredMillis = rule.usageConditionMinutes
-            .coerceAtLeast(0L)
-            .coerceAtMost(Long.MAX_VALUE / MILLIS_PER_MINUTE) * MILLIS_PER_MINUTE
-        val contributorUsageMillis = usageMillisForPackages(
-            sessions = sessionList,
-            packageNames = contributorResolution.packages,
+        val accounting = accountForUseDay(
+            rule = rule,
+            // Target membership comes from the resolver at each moment of use.
+            targetPackages = emptySet(),
             useDayId = useDayId,
+            sessions = sessions.toList(),
             nowMs = Long.MAX_VALUE,
             zone = zone,
             useDayCalculator = ConfigurableUseDayCalculator(zone, resetTime),
-            useDayGenerationStartedAtMs = useDayGenerationStartedAtMs
-        )
-        val isConditionMet = !rule.usageConditionEnabled || contributorUsageMillis >= conditionRequiredMillis
-
-        val directAllowanceMillis = rule.allowedMinutes
-            .coerceAtLeast(0L)
-            .coerceAtMost(Long.MAX_VALUE / MILLIS_PER_MINUTE) * MILLIS_PER_MINUTE
-        val earnedAllowanceMillis = if (rule.earnedAllowanceEnabled) {
-            contributorUsageMillis.coerceAtLeast(0L)
-        } else 0L
-        val baseAllowanceMillis = if (rule.usageConditionEnabled && !isConditionMet) 0L else safeAdd(directAllowanceMillis, earnedAllowanceMillis)
-
-        val usageWindows = AppRuleSchedule.usageWindowsForUseDay(rule, useDayId, zone, resetTime)
-        val intervalsByPackage = sessionIntervals(
-            sessions = sessionList,
-            useDayId = useDayId,
-            nowMs = Long.MAX_VALUE,
             useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
-            candidatePackages = targetPackages,
-            membershipPredicate = { packageName: String, atMs: Long ->
-                packageName in membershipResolver.targetPackagesAt(
-                    rule,
-                    atMs,
-                    launchablePackages = availablePackages,
-                    essentialExcludedPackages = essentialExcludedPackages
-                )
-            },
-            membershipBoundaries = membershipResolver.targetAndContributorBoundaries(rule)
+            contributorPackages = contributorResolution.packages,
+            contributorPackagesByGroupId = contributorResolution.packagesByGroupId,
+            contributorGroupNamesById = contributorResolution.groupNamesById,
+            missingContributorGroupIds = contributorResolution.missingGroupIds,
+            overrides = overrides,
+            membershipResolver = AppRuleMembershipResolver(snapshot),
+            membershipEssentialExcludedPackages = essentialExcludedPackages
         )
-        val usageIntervals = intervalsByPackage.values.flatMap { intervals ->
-            mergeIntervals(intervals).flatMap { interval ->
-                usageWindows.mapNotNull { window ->
-                    val start = maxOf(interval.start, window.startMs)
-                    val end = minOf(interval.end, window.endMs)
-                    if (start < end) SessionInterval(interval.packageName, start, end) else null
-                }
-            }
-        }.sortedBy { it.start }
-        val skipIntervals = AppRuleGuardianOverrides.skipsForRule(
-            activeOverrides,
-            rule.id,
-            useDayId,
-            nowMs = Long.MAX_VALUE,
-            useDayGenerationStartedAtMs
-        )
-        val (_, allocation) = allocateWithSkips(
-            usageIntervals = usageIntervals,
-            skipIntervals = skipIntervals,
-            baseAllowanceMillis = baseAllowanceMillis,
-            grants = grants
-        )
-        return allocation.guardianRemainingMillis / MILLIS_PER_MINUTE
+        return accounting.allocation.guardianRemainingMillis / MILLIS_PER_MINUTE
     }
 
     private fun allocateWithSkips(

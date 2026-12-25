@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import androidx.core.app.NotificationCompat
@@ -190,6 +191,17 @@ open class BaseBlockingService : AccessibilityService() {
     override fun onInterrupt() {
     }
 
+
+    /**
+     * Whether the user is no longer in [packageName]: the screen is off or another app is in front.
+     * An unknown front app, as during a window change, counts as still there. Reads the active window,
+     * so ask only while something is being timed.
+     */
+    fun hasLeft(packageName: String): Boolean {
+        if (!getSystemService(PowerManager::class.java).isInteractive) return true
+        val frontPackage = rootInActiveWindow?.packageName?.toString() ?: return false
+        return frontPackage != packageName
+    }
 
     fun isDelayOver( delay: Int): Boolean {
         val currentTime = SystemClock.uptimeMillis().toFloat()

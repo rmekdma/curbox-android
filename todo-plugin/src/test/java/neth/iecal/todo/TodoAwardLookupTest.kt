@@ -15,14 +15,13 @@ class TodoAwardLookupTest {
                 return DailyReport(0, emptyMap())
             }
         }
-        val lookup = TodoAwardLookup(api)
         val session = TodoSession("a", "token")
-        assertEquals(0L, lookup.minutes(session, "Child", "20261105"))
+        assertEquals(0L, awardMinutes(api, session, "Child", "20261105"))
         assertThrows(TodoApiException::class.java) {
-            lookup.minutes(session, "Child", "20261105", mapOf(Subject.MATH to "different"))
+            awardMinutes(api, session, "Child", "20261105", mapOf(Subject.MATH to "different"))
         }
         failEnglish = true
-        assertThrows(TodoApiException::class.java) { lookup.minutes(session, "Child", "20261105") }
+        assertThrows(TodoApiException::class.java) { awardMinutes(api, session, "Child", "20261105") }
     }
     @Test fun `fractional seconds are added before rounding`() {
         val api = object : TodoApi {
@@ -31,7 +30,7 @@ class TodoAwardLookupTest {
             override fun report(session: TodoSession, subject: Subject, userId: String, date: String) =
                 DailyReport(0, mapOf("course" to java.math.BigDecimal("14.99")))
         }
-        assertEquals(0L, TodoAwardLookup(api).minutes(TodoSession("a", "token"), "Child", "20261105"))
+        assertEquals(0L, awardMinutes(api, TodoSession("a", "token"), "Child", "20261105"))
     }
 
     @Test fun `missing duration fails instead of returning zero`() {
@@ -41,7 +40,7 @@ class TodoAwardLookupTest {
             override fun report(session: TodoSession, subject: Subject, userId: String, date: String) = DailyReport(0)
         }
         assertThrows(TodoApiException::class.java) {
-            TodoAwardLookup(api).minutes(TodoSession("a", "token"), "Child", "20261105")
+            awardMinutes(api, TodoSession("a", "token"), "Child", "20261105")
         }
     }
 
@@ -54,6 +53,6 @@ class TodoAwardLookupTest {
                 return DailyReport(0, if (subject == Subject.MATH) mapOf("study" to java.math.BigDecimal("15"), "etc" to java.math.BigDecimal("500")) else mapOf("study" to java.math.BigDecimal("15")))
             }
         }
-        assertEquals(1L, TodoAwardLookup(api).minutes(TodoSession("a", "token"), "Child", "20261105"))
+        assertEquals(1L, awardMinutes(api, TodoSession("a", "token"), "Child", "20261105"))
     }
 }

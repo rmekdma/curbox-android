@@ -2,6 +2,8 @@ package neth.iecal.todo
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import neth.iecal.curbox.learning.TodoRegistrationScope
 
 data class MonitorAccountSnapshot(
     val catalogFailure: LearningFailure? = null,
@@ -102,6 +104,8 @@ interface LearningStore {
     fun updateMonitor(change: (StoredLearning) -> MonitorState?): StoredLearning?
     /** Applies an auth update against the latest document. The action must not wait on the network. */
     fun <T> authTransaction(action: (StoredLearning) -> Pair<StoredLearning, T>): T
+    /** Runs a settings transaction only while this registration and session remain current. */
+    suspend fun <T> withRegistration(scope: TodoRegistrationScope, action: suspend () -> T): T?
     fun clearSessions()
     fun readSession(ref: String): TodoSession
     fun writeSession(ref: String, session: TodoSession)
@@ -131,6 +135,10 @@ class MemoryLearningStore : LearningStore {
         document = next
         updates.value = next
         return result
+    }
+    // The lock keeps the document unchanged until the action ends. runBlocking lets it be held across a suspend action.
+    override suspend fun <T> withRegistration(scope: TodoRegistrationScope, action: suspend () -> T): T? = synchronized(this) {
+        if (scope.isCurrent(document)) runBlocking { action() } else null
     }
     @Synchronized override fun clearSessions() { sessions.clear() }
     @Synchronized override fun readSession(ref: String) = (sessions[ref] ?: throw LearningSessionUnavailableException()).copy(storageRef = ref)

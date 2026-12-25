@@ -98,8 +98,7 @@ class AppRuleRolloverCoordinator(
                     overrides = overrideState,
                     zone = currentZone,
                     resetTime = resetTime,
-                    useDayGenerationStartedAtMs = generationStartedAtMs,
-                    availablePackages = sessions.map { it.packageName }.toSet()
+                    useDayGenerationStartedAtMs = generationStartedAtMs
                 )
 
                 val reconciliation = AppRuleRolloverPolicy.reconcileSettlement(

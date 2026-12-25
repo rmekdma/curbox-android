@@ -8,9 +8,9 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.collectFeatureSettings
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.WebsiteStatsDao
@@ -39,37 +39,46 @@ class WebsiteUsageTracker {
 
     // All timing state is read and written on the main thread (accessibility
     // events, the heartbeat and rechecks all post here) so it never races.
+    // currentPackage is also read by the event worker, to skip its check while no site is open.
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var currentPackage: String? = null
+    @Volatile private var currentPackage: String? = null
     private var currentDomain: String? = null
     private var currentUrlIdentifier: String? = null
     private var domainStartTimeMs: Long = 0L
     private var onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
+    private var onWebsiteSeen: (urlIdentifier: String) -> Unit = {}
 
-    private var recheckJob: Job? = null
     @Volatile private var trackingEnabled = true
 
     private val heartbeat = object : Runnable {
         override fun run() {
             saveSession()
+            scope.launch { containFeatureStep { endSiteIfLeft(); startSiteInFront() } }
             mainHandler.postDelayed(this, HEARTBEAT_MS)
         }
     }
 
+    /**
+     * [onWebsiteSeen] gets every read of the front browser's address, on the reading thread, also
+     * when the address did not change or usage tracking is off, but not while the user types it.
+     * [onWebsiteObserved] gets changes only.
+     */
     fun setup(
         service: BaseBlockingService,
+        onWebsiteSeen: (urlIdentifier: String) -> Unit = {},
         onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
     ) {
         this.service = service
+        this.onWebsiteSeen = onWebsiteSeen
         this.onWebsiteObserved = onWebsiteObserved
         val db = AppDatabase.getInstance(service)
         this.websiteStatsDao = db.websiteStatsDao()
-        startObservingRecheckTime()
+        startObservingTrackingSetting()
         mainHandler.postDelayed(heartbeat, HEARTBEAT_MS)
     }
 
-    private fun startObservingRecheckTime() {
+    private fun startObservingTrackingSetting() {
         scope.launch {
             collectFeatureSettings(service.dataStoreManager.settings) { settings ->
                 val enabled = settings.isWebsiteUsageTrackingEnabled
@@ -81,27 +90,20 @@ class WebsiteUsageTracker {
                         !wasEnabled -> resumeUsageSession()
                     }
                 }
-                val nextRecheck = settings.nextWebsiteRecheckTime
-                if (nextRecheck > System.currentTimeMillis()) {
-                    scheduleRecheck(nextRecheck)
-                }
             }
         }
     }
 
-    private fun scheduleRecheck(recheckTime: Long) {
-        recheckJob?.cancel()
-        recheckJob = scope.launch {
-            val delayMs = recheckTime - System.currentTimeMillis()
-            if (delayMs > 0) {
-                kotlinx.coroutines.delay(delayMs)
-                AppLog.d("WebsiteUsageTracker", "Executing scheduled recheck")
-                mainHandler.post {
-                    saveSession()
-                    emitCurrentObservation()
-                }
-            }
-        }
+    private val recheck = Runnable {
+        AppLog.d("WebsiteUsageTracker", "Executing scheduled recheck")
+        saveSession()
+        emitCurrentObservation()
+    }
+
+    /** Saves the time of the open site and reports the site again at [timeMs], in place of an earlier request. */
+    fun recheckAt(timeMs: Long) {
+        mainHandler.removeCallbacks(recheck)
+        mainHandler.postDelayed(recheck, timeMs - System.currentTimeMillis())
     }
 
     private fun filterOutUrlFromPlainText(inputText: String?): String? {
@@ -140,7 +142,7 @@ class WebsiteUsageTracker {
         val packageName = event.packageName?.toString() ?: return
         
         if (!URL_BAR_ID_LIST.containsKey(packageName)) {
-            mainHandler.post { leaveCurrentWebsite() }
+            endSiteIfLeft()
             return
         }
 
@@ -153,34 +155,85 @@ class WebsiteUsageTracker {
         }
 
         val rootNode = service.rootInActiveWindow ?: return
-        val urlBarInfo = URL_BAR_ID_LIST[packageName] ?: return
-
 
         AppLog.d("w source node",event.source.toString())
+        val siteInfo = readSite(packageName, rootNode, event) ?: return
+        // The listener goes Back, which would hit the other app when this browser is not in front.
+        if (rootNode.packageName?.toString() == packageName) reportSeen(siteInfo)
+        mainHandler.post { observeWebsite(packageName, siteInfo) }
+    }
+
+    /**
+     * A keyboard, a notification or the clock also send events, so an event from another app alone
+     * does not mean the browser was left.
+     */
+    private fun endSiteIfLeft() {
+        val sitePackage = currentPackage ?: return
+        if (!service.hasLeft(sitePackage)) return
+        mainHandler.post { if (currentPackage == sitePackage) leaveCurrentWebsite() }
+    }
+
+    /** Coming back to a page that stays still sends no browser event that would start its time again. */
+    private fun startSiteInFront() {
+        val rootNode = service.rootInActiveWindow ?: return
+        val frontPackage = rootNode.packageName?.toString() ?: return
+        if (service.hasLeft(frontPackage)) return
+        val siteInfo = readSite(frontPackage, rootNode, event = null) ?: return
+        mainHandler.post { observeWebsite(frontPackage, siteInfo) }
+    }
+
+    /**
+     * Reads the address bar of the browser in front again and reports it to onWebsiteSeen only.
+     * Does nothing before [setup] or when no supported browser is in front. Returns at once.
+     */
+    fun rereadFrontWebsite() {
+        if (!::service.isInitialized) return
+        scope.launch {
+            val rootNode = service.rootInActiveWindow ?: return@launch
+            val packageName = rootNode.packageName?.toString() ?: return@launch
+            val siteInfo = readSite(packageName, rootNode, event = null) ?: return@launch
+            reportSeen(siteInfo)
+        }
+    }
+
+    private fun reportSeen(siteInfo: SiteInfo) {
+        // Half of an allowed address looks like another site, so going Back would stop the typing.
+        if (!siteInfo.isBeingTyped) onWebsiteSeen(siteInfo.urlIdentifier)
+    }
+
+    private fun readSite(
+        packageName: String,
+        rootNode: AccessibilityNodeInfo,
+        event: AccessibilityEvent?
+    ): SiteInfo? {
+        val urlBarInfo = URL_BAR_ID_LIST[packageName] ?: return null
         try {
             val nodes = AccessibilityHelper.findElementById(
                 rootNode,
                 urlBarInfo.displayUrlBarId
             ) ?: AccessibilityHelper.findElementById(
-                event.source,
+                event?.source,
                 urlBarInfo.displayUrlBarId
-            ) ?: return
+            ) ?: return null
             AppLog.d("found node",nodes.toString())
             val text = (nodes.text ?: nodes.contentDescription).toString()
+            if (text.isEmpty()) return null
 
-            if (text.isNotEmpty()) {
-                val filteredUrl = filterOutUrlFromPlainText(text)
-                val siteInfo = extractSiteInfo(filteredUrl?:text)
-                if (siteInfo.domain.isNotEmpty()) {
-                    mainHandler.post { observeWebsite(packageName, siteInfo) }
-                }
-            }
+            val filteredUrl = filterOutUrlFromPlainText(text)
+            return extractSiteInfo(filteredUrl?:text)
+                .copy(isBeingTyped = nodes.isFocused)
+                .takeIf { it.domain.isNotEmpty() }
         } catch (e: Exception) {
             Log.e("WebsiteUsageTracker", "Failed to find node", e)
+            return null
         }
     }
 
-    internal data class SiteInfo(val domain: String, val urlIdentifier: String)
+    internal data class SiteInfo(
+        val domain: String,
+        val urlIdentifier: String,
+        val isBeingTyped: Boolean = false
+    )
     private data class HourSlice(val date: String, val hour: Int, val durationMs: Long)
 
     /** A browser of [packageName] shows [siteInfo]. Main thread only. */
@@ -353,7 +406,7 @@ class WebsiteUsageTracker {
 
     fun onDestroy() {
         mainHandler.removeCallbacks(heartbeat)
-        recheckJob?.cancel()
+        mainHandler.removeCallbacks(recheck)
         // Stores the last stretch and clears the site, so a later recheck has nothing to add.
         // The scope stays alive because that store runs on it.
         leaveCurrentWebsite()
