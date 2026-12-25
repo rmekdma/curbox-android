@@ -31,7 +31,6 @@ import neth.iecal.curbox.R
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.data.models.AppUsageConfig
-import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.data.models.KeywordGroup
 import neth.iecal.curbox.data.models.keywordLimitOn
 import neth.iecal.curbox.data.models.upgradeLegacyKeywordGroupConfigs
@@ -48,7 +47,6 @@ import neth.iecal.curbox.utils.nextChangeAfter
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Calendar
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 class KeywordBlocker : BaseBlocker() {
@@ -105,37 +103,6 @@ class KeywordBlocker : BaseBlocker() {
     private fun matchesGroup(group: KeywordGroup, urlIdentifier: String): Boolean {
         val patterns = groupPatternMap[group.id] ?: return false
         return matchesPatterns(patterns, urlIdentifier)
-    }
-
-    // TODO: instead of this approach, add a datastore obj that automatically setups up focus mode blocker in the regular observer
-    fun isFocusWebsiteBlocked(
-        packageName: String,
-        compiledKeywords: Pair<List<Regex>, List<String>>,
-        blockMode: FocusBlockMode
-    ): Boolean {
-        val date = TimeTools.getCurrentDate()
-        val latest = runBlocking(Dispatchers.IO) {
-            AppDatabase.getInstance(service).websiteStatsDao()
-                .getStatsForPackage(date, packageName)
-                .maxByOrNull { it.lastVisited }
-        } ?: return false
-
-        if (latest.lastVisited < System.currentTimeMillis() - 5000) return false
-        val urlIdentifier = latest.urlIdentifier.ifEmpty { return false }
-
-        if (blockMode == FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED && isInternalBrowserPage(urlIdentifier)) return false
-
-        val matched = matchesPatterns(compiledKeywords, urlIdentifier)
-        return if (blockMode == FocusBlockMode.BLOCK_SELECTED) matched else !matched
-    }
-
-    private fun isInternalBrowserPage(url: String): Boolean {
-        val lower = url.lowercase(Locale.ROOT)
-        return lower.startsWith("chrome://") || lower.startsWith("about:") ||
-               lower.contains("newtab") || lower.contains("bookmarks") ||
-               lower.contains("history") || lower.startsWith("search") ||
-               lower.endsWith("url") || lower.contains("Search Google or type URL") ||
-               !lower.contains('.') || lower.contains("null")
     }
 
     fun checkIfUnsupportedBrowser(event: AccessibilityEvent?) {
@@ -348,7 +315,7 @@ class KeywordBlocker : BaseBlocker() {
 
     private var configJob: Job? = null
 
-    fun setupBlocker(service: BaseBlockingService, watchSettings: Boolean = true) {
+    fun setupBlocker(service: BaseBlockingService) {
         this.service = service
         this.browserBlocker = BrowserBlocker(service)
         this.prefs = service.getSharedPreferences("keyword_blocker_prefs", Context.MODE_PRIVATE)
@@ -356,8 +323,6 @@ class KeywordBlocker : BaseBlocker() {
             notificationManager = TimerNotification(service, COOLDOWN_NOTIFICATION_ID)
         }
         loadPersistedData()
-
-        if (!watchSettings) return
 
         configJob?.cancel()
         configJob = scope.launch {

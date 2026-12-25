@@ -21,7 +21,6 @@ import kotlinx.coroutines.withContext
 import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.data.models.ManualFocusGroup
-import neth.iecal.curbox.hardcoded.URL_BAR_ID_LIST
 import neth.iecal.curbox.services.AppBlockerService
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.AppSuspendHelper
@@ -61,22 +60,22 @@ class FocusModeBlocker : BaseBlocker() {
 
     private data class ManualFocusModeData(
         val focusGroupData: ManualFocusGroup,
-        val endTimeInMillis: Long
+        val endTimeInMillis: Long,
+        val websitePatterns: Pair<List<Regex>, List<String>>?
     )
 
     companion object {
         const val INTENT_ACTION_REFRESH_FOCUS_MODE = "neth.iecal.curbox.refresh.focus_mode"
         const val INTENT_ACTION_UNSUSPEND_ALL = "neth.iecal.curbox.unsuspend_all_apps"
         private const val HOME_GATE_MS = 1000
+        private const val BACK_INTERVAL_MS = 1500L
     }
 
     @Volatile private var focusModeData: ManualFocusModeData? = null
     private var lastBlockTime = 0L
-    private var lastWebsiteCheckTime = 0L
+    private var requestWebsiteReread: () -> Unit = {}
     private lateinit var service: AppBlockerService
     private lateinit var notificationManager: TimerNotification
-    private val keywordBlocker = KeywordBlocker()
-    private var focusKeywordsPatterns = Pair(emptyList<Regex>(), emptyList<String>())
 
     @Volatile private var essentialPackages: Set<String> = emptySet()
     @Volatile private var homePackages: Set<String> = emptySet()
@@ -120,6 +119,7 @@ class FocusModeBlocker : BaseBlocker() {
     private fun turnOffFocusMode() {
         val groupId = focusModeData?.focusGroupData?.groupId
         focusModeData = null
+        mainHandler.removeCallbacks(websiteReread)
         scope.launch {
             if (!service.dataStoreManager.setManualFocusStateToInactive()) {
                 // A locked session replaced the one held here. The settings may not change again,
@@ -163,26 +163,40 @@ class FocusModeBlocker : BaseBlocker() {
             if (focusModeSendsHome(focus.focusGroupData, homePackages, packageName, eventType)) {
                 service.pressHome()
                 AppLog.d("focus mode", "home pressed $packageName")
-                return
-            }
-
-            if (focus.focusGroupData.keywords.isNotEmpty() &&
-                URL_BAR_ID_LIST.containsKey(packageName)) {
-
-                val now = System.currentTimeMillis()
-                // Throttle website checks to every 400ms within the same app to preserve performance
-                if (now - lastWebsiteCheckTime > 400) {
-                    lastWebsiteCheckTime = now
-                    if (keywordBlocker.isFocusWebsiteBlocked(packageName, focusKeywordsPatterns, focus.focusGroupData.blockMode)) {
-                        if (now - lastBlockTime > 1500) {
-                            service.pressBack()
-                            AppLog.d("focus mode","back pressed")
-                            lastBlockTime = now
-                        }
-                    }
-                }
             }
         }
+    }
+
+    /**
+     * A browser shows [urlIdentifier] now. Goes Back when the focus session blocks that site.
+     * Safe to call from any thread.
+     */
+    fun onWebsiteSeen(urlIdentifier: String) {
+        val focus = focusModeData ?: return
+        if (!focusModeBlocksWebsite(focus.websitePatterns, focus.focusGroupData.blockMode, urlIdentifier)) return
+        mainHandler.post { containFeatureStep { leaveBlockedWebsite(focus) } }
+    }
+
+    private fun leaveBlockedWebsite(judgedBy: ManualFocusModeData) {
+        val focus = focusModeData ?: return
+        // Any settings write replaces the data, also within one session. Dropping the verdict
+        // there could leave a page that sends no more events open, so read it again.
+        if (focus !== judgedBy) {
+            requestWebsiteReread()
+            return
+        }
+        if (focus.endTimeInMillis < System.currentTimeMillis()) return
+
+        val now = SystemClock.uptimeMillis()
+        if (!service.isDelayOver(HOME_GATE_MS) || now - lastBlockTime <= BACK_INTERVAL_MS) {
+            val readyAt = maxOf(service.lastBackPressTimeStamp + HOME_GATE_MS, lastBlockTime + BACK_INTERVAL_MS)
+            mainHandler.removeCallbacks(websiteReread)
+            mainHandler.postDelayed(websiteReread, readyAt - now + 100L)
+            return
+        }
+        service.pressBack()
+        AppLog.d("focus mode", "back pressed")
+        lastBlockTime = now
     }
 
     /**
@@ -201,7 +215,13 @@ class FocusModeBlocker : BaseBlocker() {
             service.rootInActiveWindow?.packageName?.toString()?.let {
                 checkPackage(it, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
             }
+            // A browser opened within the gate may send nothing more either.
+            if (focusModeData?.websitePatterns != null) requestWebsiteReread()
         }
+    }
+    // Reads the address bar again instead of judging a remembered one: the user may have left.
+    private val websiteReread = Runnable {
+        containFeatureStep { if (focusModeData != null) requestWebsiteReread() }
     }
 
     fun setupReceivers() {
@@ -219,6 +239,7 @@ class FocusModeBlocker : BaseBlocker() {
 
     fun removeReceivers() {
         mainHandler.removeCallbacks(appInFrontCheck)
+        mainHandler.removeCallbacks(websiteReread)
         settingsJob?.cancel()
         containFeatureStep { dndRequest.end() }
         if (this::notificationManager.isInitialized) {
@@ -227,10 +248,11 @@ class FocusModeBlocker : BaseBlocker() {
         service.unregisterReceiver(refreshReceiver)
     }
 
-    fun setupFocusMode(service: BaseBlockingService) {
+    /** [requestWebsiteReread] asks for the address in the front browser to reach [onWebsiteSeen]. */
+    fun setupFocusMode(service: BaseBlockingService, requestWebsiteReread: () -> Unit = {}) {
         if (service !is AppBlockerService) return
         this.service = service
-        keywordBlocker.setupBlocker(service, watchSettings = false)
+        this.requestWebsiteReread = requestWebsiteReread
         if (!this::notificationManager.isInitialized) {
             notificationManager = TimerNotification(service)
         }
@@ -278,8 +300,11 @@ class FocusModeBlocker : BaseBlocker() {
                     currentFocusingGroup
                 }
                 homePackages = getHomePackageNames(service.packageManager)
-                focusModeData = ManualFocusModeData(effectiveGroup, settings.activeManualFocusGroupId.second)
-                focusKeywordsPatterns = keywordBlocker.compileKeywords(effectiveGroup.keywords)
+                focusModeData = ManualFocusModeData(
+                    effectiveGroup,
+                    settings.activeManualFocusGroupId.second,
+                    focusWebsitePatterns(effectiveGroup.keywords)
+                )
                 withContext(Dispatchers.Main) {
                     notificationManager.startTimer(
                         focusModeData!!.endTimeInMillis - System.currentTimeMillis(),

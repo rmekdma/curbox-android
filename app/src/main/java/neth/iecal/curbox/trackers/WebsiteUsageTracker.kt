@@ -46,6 +46,7 @@ class WebsiteUsageTracker {
     private var currentUrlIdentifier: String? = null
     private var domainStartTimeMs: Long = 0L
     private var onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
+    private var onWebsiteSeen: (urlIdentifier: String) -> Unit = {}
 
     private var recheckJob: Job? = null
     @Volatile private var trackingEnabled = true
@@ -57,11 +58,18 @@ class WebsiteUsageTracker {
         }
     }
 
+    /**
+     * [onWebsiteSeen] gets every read of the front browser's address, on the reading thread, also
+     * when the address did not change or usage tracking is off, but not while the user types it.
+     * [onWebsiteObserved] gets changes only.
+     */
     fun setup(
         service: BaseBlockingService,
+        onWebsiteSeen: (urlIdentifier: String) -> Unit = {},
         onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
     ) {
         this.service = service
+        this.onWebsiteSeen = onWebsiteSeen
         this.onWebsiteObserved = onWebsiteObserved
         val db = AppDatabase.getInstance(service)
         this.websiteStatsDao = db.websiteStatsDao()
@@ -153,34 +161,66 @@ class WebsiteUsageTracker {
         }
 
         val rootNode = service.rootInActiveWindow ?: return
-        val urlBarInfo = URL_BAR_ID_LIST[packageName] ?: return
-
 
         AppLog.d("w source node",event.source.toString())
+        val siteInfo = readSite(packageName, rootNode, event) ?: return
+        // The listener goes Back, which would hit the other app when this browser is not in front.
+        if (rootNode.packageName?.toString() == packageName) reportSeen(siteInfo)
+        mainHandler.post { observeWebsite(packageName, siteInfo) }
+    }
+
+    /**
+     * Reads the address bar of the browser in front again and reports it to onWebsiteSeen only.
+     * Does nothing before [setup] or when no supported browser is in front. Returns at once.
+     */
+    fun rereadFrontWebsite() {
+        if (!::service.isInitialized) return
+        scope.launch {
+            val rootNode = service.rootInActiveWindow ?: return@launch
+            val packageName = rootNode.packageName?.toString() ?: return@launch
+            val siteInfo = readSite(packageName, rootNode, event = null) ?: return@launch
+            reportSeen(siteInfo)
+        }
+    }
+
+    private fun reportSeen(siteInfo: SiteInfo) {
+        // Half of an allowed address looks like another site, so going Back would stop the typing.
+        if (!siteInfo.isBeingTyped) onWebsiteSeen(siteInfo.urlIdentifier)
+    }
+
+    private fun readSite(
+        packageName: String,
+        rootNode: AccessibilityNodeInfo,
+        event: AccessibilityEvent?
+    ): SiteInfo? {
+        val urlBarInfo = URL_BAR_ID_LIST[packageName] ?: return null
         try {
             val nodes = AccessibilityHelper.findElementById(
                 rootNode,
                 urlBarInfo.displayUrlBarId
             ) ?: AccessibilityHelper.findElementById(
-                event.source,
+                event?.source,
                 urlBarInfo.displayUrlBarId
-            ) ?: return
+            ) ?: return null
             AppLog.d("found node",nodes.toString())
             val text = (nodes.text ?: nodes.contentDescription).toString()
+            if (text.isEmpty()) return null
 
-            if (text.isNotEmpty()) {
-                val filteredUrl = filterOutUrlFromPlainText(text)
-                val siteInfo = extractSiteInfo(filteredUrl?:text)
-                if (siteInfo.domain.isNotEmpty()) {
-                    mainHandler.post { observeWebsite(packageName, siteInfo) }
-                }
-            }
+            val filteredUrl = filterOutUrlFromPlainText(text)
+            return extractSiteInfo(filteredUrl?:text)
+                .copy(isBeingTyped = nodes.isFocused)
+                .takeIf { it.domain.isNotEmpty() }
         } catch (e: Exception) {
             Log.e("WebsiteUsageTracker", "Failed to find node", e)
+            return null
         }
     }
 
-    internal data class SiteInfo(val domain: String, val urlIdentifier: String)
+    internal data class SiteInfo(
+        val domain: String,
+        val urlIdentifier: String,
+        val isBeingTyped: Boolean = false
+    )
     private data class HourSlice(val date: String, val hour: Int, val durationMs: Long)
 
     /** A browser of [packageName] shows [siteInfo]. Main thread only. */

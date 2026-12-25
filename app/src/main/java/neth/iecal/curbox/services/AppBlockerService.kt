@@ -227,7 +227,12 @@ open class AppBlockerService : BaseBlockingService() {
         } catch (t: Throwable) { cleanupPlugins(); crashLogger.logNonFatalError(Exception(t)) }
         failedFeatures = runContainedSteps(
             steps = buildList {
-                add(Feature.FOCUS_MODE to { focusModeBlocker.setupFocusMode(this@AppBlockerService) })
+                add(Feature.FOCUS_MODE to {
+                    focusModeBlocker.setupFocusMode(
+                        this@AppBlockerService,
+                        websiteUsageTracker::rereadFrontWebsite
+                    )
+                })
                 add(Feature.AUTO_DND to { autoDnd.setup(this@AppBlockerService) })
                 add(Feature.REEL_BLOCKER to { reelBlocker.setupBlocker(this@AppBlockerService) })
                 add(Feature.REEL_SCRIPT to { reelScriptRunner.setup(this@AppBlockerService) })
@@ -250,7 +255,15 @@ open class AppBlockerService : BaseBlockingService() {
                 })
                 add(Feature.MINDFUL_MESSAGE to { mindfulMessage.setup(this@AppBlockerService) })
                 add(Feature.WEBSITE_USAGE to {
-                    websiteUsageTracker.setup(this@AppBlockerService) { observation ->
+                    websiteUsageTracker.setup(
+                        this@AppBlockerService,
+                        onWebsiteSeen = { urlIdentifier ->
+                            // A focus mode failure must not stop the tracker or the other features.
+                            containFeatureStep {
+                                if (isReady(Feature.FOCUS_MODE)) focusModeBlocker.onWebsiteSeen(urlIdentifier)
+                            }
+                        }
+                    ) { observation ->
                         websiteObservationChannel.trySend(observation)
                     }
                 })
