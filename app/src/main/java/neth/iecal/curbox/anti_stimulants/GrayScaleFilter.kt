@@ -9,9 +9,13 @@ import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
+import androidx.annotation.WorkerThread
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.collectLatestFeatureSettings
 import neth.iecal.curbox.services.featureScope
@@ -36,7 +40,7 @@ class GrayScaleFilter : BaseBlocker() {
     private var ignoredGrayScalePackages: List<String> = listOf()
     private var lastPackageName: String? = null
     private var lastAppliedGrayscale = false
-    private var frontLookPending = false
+    @Volatile private var frontLookPending = false
     private var settingsJob: Job? = null
     private val scope = featureScope(Dispatchers.IO)
     private val handler = Handler(Looper.getMainLooper())
@@ -54,22 +58,21 @@ class GrayScaleFilter : BaseBlocker() {
         // for the signals skipped in between.
         if (frontLookPending) return
         frontLookPending = true
-        followAppInFront()
-        handler.postDelayed(secondLook, SECOND_LOOK_MS)
-    }
-
-    private val secondLook = Runnable {
-        frontLookPending = false
-        followAppInFront()
-    }
-
-    /** Off the main thread, because reading the window waits up to 5 seconds for an app that hangs. */
-    private fun followAppInFront() {
         scope.launch {
-            containFeatureStep {
-                val packageName = service.rootInActiveWindow?.packageName?.toString()
-                if (packageName != null) handler.post { containFeatureStep { switchTo(packageName) } }
-            }
+            followAppInFront()
+            delay(SECOND_LOOK_MS)
+            frontLookPending = false
+            followAppInFront()
+        }
+    }
+
+    /** Not on the main thread, because reading the window waits up to 5 seconds for an app that hangs. */
+    @WorkerThread
+    private fun followAppInFront() = containFeatureStep {
+        val packageName = service.rootInActiveWindow?.packageName?.toString() ?: return@containFeatureStep
+        handler.post {
+            // The service can end while the window is read. Nothing would undo a color set after that.
+            if (scope.isActive) containFeatureStep { switchTo(packageName) }
         }
     }
 
@@ -130,7 +133,7 @@ class GrayScaleFilter : BaseBlocker() {
                 // Force a check for the current package to apply changes immediately
                 handler.post {
                     lastPackageName = null // Reset to force re-check
-                    followAppInFront()
+                    scope.launch { followAppInFront() }
                 }
             }
         }
@@ -158,7 +161,7 @@ class GrayScaleFilter : BaseBlocker() {
         } catch (e: Exception) {
             // Ignored
         }
-        settingsJob?.cancel()
+        scope.cancel()
         handler.removeCallbacksAndMessages(null)
     }
 
@@ -172,7 +175,7 @@ class GrayScaleFilter : BaseBlocker() {
                     Intent.ACTION_TIME_CHANGED,
                     Intent.ACTION_TIMEZONE_CHANGED -> {
                         // Moving between two still halves of a split screen may send no signal.
-                        followAppInFront()
+                        scope.launch { followAppInFront() }
                         recheckLastPackage()
                     }
                 }
