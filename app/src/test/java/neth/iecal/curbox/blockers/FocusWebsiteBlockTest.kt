@@ -23,8 +23,31 @@ class FocusWebsiteBlockTest {
 
     @Test
     fun allowListModeLeavesTheBrowsersOwnPagesAlone() {
-        listOf("chrome://flags.page", "about:blank.page", "Type web address").forEach {
+        listOf(
+            "chrome://flags.page",
+            "about:blank.page",
+            "Type web address",
+            // What Chrome's address bar said on a new tab, chrome://history and chrome://version.
+            "Search Google or type URL",
+            "Search Google or type URL. Connection is not secure",
+            "chrome://version. Connection is not secure",
+            "Google 검색 또는 URL 입력. 연결이 안전하지 않음"
+        ).forEach {
             assertFalse(it, focusModeBlocksWebsite(reddit, BLOCK_ALL_EXCEPT_SELECTED, it))
+        }
+    }
+
+    @Test
+    fun allowListModeBlocksASiteWhoseAddressOnlyLooksLikeABrowserPage() {
+        listOf(
+            "history.example.com",
+            "search.example.com",
+            "example.org/bookmarks",
+            "example.org/newtab",
+            "nullsite.example",
+            "example.org/curl"
+        ).forEach {
+            assertTrue(it, focusModeBlocksWebsite(reddit, BLOCK_ALL_EXCEPT_SELECTED, it))
         }
     }
 

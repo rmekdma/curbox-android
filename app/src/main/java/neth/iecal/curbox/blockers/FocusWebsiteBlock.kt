@@ -2,7 +2,6 @@ package neth.iecal.curbox.blockers
 
 import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.utils.KeywordMatcher
-import java.util.Locale
 
 /** The compiled website list of a focus group, or null when the group lists none. */
 internal fun focusWebsitePatterns(keywords: Collection<String>): Pair<List<Regex>, List<String>>? =
@@ -25,11 +24,12 @@ internal fun focusModeBlocksWebsite(
     return if (blockMode == FocusBlockMode.BLOCK_SELECTED) matched else !matched
 }
 
-private fun isInternalBrowserPage(url: String): Boolean {
-    val lower = url.lowercase(Locale.ROOT)
-    return lower.startsWith("chrome://") || lower.startsWith("about:") ||
-           lower.contains("newtab") || lower.contains("bookmarks") ||
-           lower.contains("history") || lower.startsWith("search") ||
-           lower.endsWith("url") || lower.contains("Search Google or type URL") ||
-           !lower.contains('.') || lower.contains("null")
-}
+/**
+ * An address read from the bar has a dot and neither spaces nor a scheme. Anything else is the
+ * bar's own text, such as its hint, in any language.
+ */
+private fun isInternalBrowserPage(url: String): Boolean =
+    '.' !in url || url.any(Char::isWhitespace) || BROWSER_PAGE_SCHEME.containsMatchIn(url)
+
+/** chrome://, brave://, about: and the like. Only the start counts: a site can carry an address in its query. */
+private val BROWSER_PAGE_SCHEME = Regex("^(?:[a-z][a-z0-9+.-]*://|about:)", RegexOption.IGNORE_CASE)
