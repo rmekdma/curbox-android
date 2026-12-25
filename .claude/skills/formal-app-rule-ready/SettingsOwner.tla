@@ -2,13 +2,13 @@
 \* What this model is: one AppRuleBlocker connection (one instance, single-use setup) and the
 \* main looper that owns its enforcement state. Settings VALUES reach the owner only from the
 \* settings collector. The FIRST value the collector delivers makes the connection ready
-\* (applyFirstSettings, ARB:615-650); there is no separate initial read (removed by SC2,
+\* (applyFirstSettings, ARB:610-645); there is no separate initial read (removed by SC2,
 \* 5cfa52a5). Not modelled: the app rule override records and the session ledger. The prepare step
 \* that compacted the override records before the collector started is gone (30f93946). Compaction now happens only
 \* inside the write of an approval, and the decision worker deletes old ledger rows after it stores
 \* a settlement (80a638fb). Neither is a step here; the store simply starts at version 1.
-\* The model describes the code since 508928c1..5a68144b, checked at d43f3ba9 (C1a 2b, 2c, 2d, 04d, c1b-a to c1b-f, A2, ticket 10, SC3 and SC4 are in), one
-\* connection only. ARB = AppRuleBlocker.kt at d43f3ba9. c1b-c..e removed runtimeLock, decisionWorkerLock,
+\* The model describes the code since 508928c1..5a68144b, checked at b17f12bf (C1a 2b, 2c, 2d, 04d, c1b-a to c1b-f, A2, ticket 10, SC3 and SC4 are in), one
+\* connection only. ARB = AppRuleBlocker.kt at b17f12bf. c1b-c..e removed runtimeLock, decisionWorkerLock,
 \* wakeSchedulerLock, the coordinator lock and the external effect permits; that changed no step here,
 \* because each main step (Observe/CollPost, RunTask, GateDecide, Timeout task, ...) is one posted owner task and
 \* the IO steps (GateRead, the Timeout delay) only read or wait and then post. checkOwner is debug only.
@@ -16,25 +16,25 @@
 \* author's scratch notes (cited by ADR 4) is a different model.
 \*
 \* Messages to the owner (main looper, one task = one atomic step, FIFO):
-\*   coll v  : settings value from the collector (ARB:561-598). Owner applies it, revision+1
-\*             (applyAndSubmitRuntimePublication ARB:949, latestRuntimeRevision+1, ARB:953).
-\*   trig    : value-less "re-evaluate with the applied settings" (refresh broadcast ARB:1691-1716,
-\*             guardian refresh ARB:2599-2636 (launchGuardianRuntimeRefresh 2599-2612, trigger post 2614-2636), both -> publishTriggerPublication ARB:990, which
-\*             republishes appliedSettings ARB:993). Owner revision+1, applied unchanged.
+\*   coll v  : settings value from the collector (ARB:556-593). Owner applies it, revision+1
+\*             (applyAndSubmitRuntimePublication ARB:930, latestRuntimeRevision+1, ARB:934).
+\*   trig    : value-less "re-evaluate with the applied settings" (refresh broadcast ARB:1659-1684,
+\*             guardian refresh ARB:2567-2604 (launchGuardianRuntimeRefresh 2567-2580, trigger post 2582-2604), both -> publishTriggerPublication ARB:971, which
+\*             republishes appliedSettings ARB:974). Owner revision+1, applied unchanged.
 \*   (DropGuard "guardPostsValue" only) gval v : guardian reads the store on IO and posts the value.
 \*             That is the guardian refresh before 89bb423f (removed code, kept as a vacuity variant).
 \* No off-main reservation and no `<=` rejection of settings: revision is a counter the owner bumps.
 \*
 \* Guardian check (GuardianApprovalCoordinator): CHECKING -> ALLOWED (offered) / TIMED_OUT / FAILED.
 \* Every owner task while the check is CHECKING or ALLOWED produces an outcome whose settings are
-\* the owner's applied settings. Freshness gate (classifyGuardianOutcome ARB:3156-3170):
-\* before ALLOWED the outcome launcher reads the store on IO (GateRead, ARB:2803) and the handler
+\* the owner's applied settings. Freshness gate (classifyGuardianOutcome ARB:3124-3138):
+\* before ALLOWED the outcome launcher reads the store on IO (GateRead, ARB:2771) and the handler
 \* compares it with the outcome's settings (GateDecide). Since C1a-2c (f4af5eea) the compare, the
-\* gates after it and the offer are ONE main task (ARB:2804 post, handler 2839-2904, offer 2906-3013),
-\* so GateDecide is one atomic step. Before 2c they ran on IO in several runtimeLock blocks. Since c1b-d1/e there is no lock or permit: the gate (ARB:2935) and the re-check before the offer (2961, offer 2970) are plain calls in that one task. Mismatch: no publish of the read value, no failure; the check keeps
+\* gates after it and the offer are ONE main task (ARB:2772 post, handler 2807-2872, offer 2874-2981),
+\* so GateDecide is one atomic step. Before 2c they ran on IO in several runtimeLock blocks. Since c1b-d1/e there is no lock or permit: the gate (ARB:2903) and the re-check before the offer (2929, offer 2938) are plain calls in that one task. Mismatch: no publish of the read value, no failure; the check keeps
 \* waiting for the collector's value, which re-evaluates. Timeout may end the wait at any time.
 \* Gate order in the code: CHECK_NOT_CURRENT, WORKER_REPLACED, SUPERSEDED, SETTINGS_DIFFER, MATCH.
-\* SUPERSEDED (outcome.acceptedRuntimeRevision != latestRuntimeRevision, ARB:3167) ends the outcome
+\* SUPERSEDED (outcome.acceptedRuntimeRevision != latestRuntimeRevision, ARB:3135) ends the outcome
 \* with no trigger and no failure (9b820411); the newer publication already queued a new outcome.
 \* GateDecide models it with o.rev # rev. WORKER_REPLACED is not modeled (one worker only).
 \* GateRead and GateDecide are separate steps (a read and a send are separate steps, rule 2), so
@@ -49,7 +49,7 @@
 \* Step size: Observe and CollPost are separate (the handler suspends between), so the posted
 \* value may be lagging relative to the store.
 \* Readiness: the first "coll" task the owner runs sets ready. The owner then applies every later
-\* collector value (applyFirstSettings returns false once ready, ARB:619, so the same post
+\* collector value (applyFirstSettings returns false once ready, ARB:614, so the same post
 \* runs applyAndSubmitRuntimePublication). The retired variant with the initial read is in
 \* retired/SettingsOwnerInitRead/ (line numbers there are 87850621).
 EXTENDS Naturals, Sequences, FiniteSets
@@ -94,7 +94,7 @@ StoreWrite ==
                    failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
                    allowedSent, allowedAfterMismatch, trigRan>>
 
-\* ---- collector (ARB:561-598), strictly sequential ----
+\* ---- collector (ARB:556-593), strictly sequential ----
 Observe(v) ==
     /\ coll.st = "idle" /\ v <= store
     /\ IF DropGuard = "collReorder" THEN v # seen ELSE seen < v
@@ -118,8 +118,8 @@ CollPost ==
                    failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
                    allowedSent, allowedAfterMismatch, trigRan>>
 
-\* ---- refresh broadcast (ARB:1691-1716): posts a value-less trigger when ready ----
-\* An app install takes the same step (packageReceiver ARB:3365-3386): it posts one owner task that
+\* ---- refresh broadcast (ARB:1659-1684): posts a value-less trigger when ready ----
+\* An app install takes the same step (packageReceiver ARB:3333-3354): it posts one owner task that
 \* publishes the trigger (28d0e4ae). The code does so only when the essential apps differ from the set
 \* the worker last got, so the model allows more triggers than the code does.
 BPost(j) ==
@@ -138,8 +138,8 @@ GStart ==
                    allowedSent, allowedAfterMismatch, trigRan>>
 
 \* Timeout bounds the wait: it may end a CHECKING or OFFERED check at any time.
-\* Code: the delay runs on IO (ARB:2447-2458) and then posts timeOutGuardianConfirmationIfCurrent
-\* (ARB:3082) to main as one task (C1a-2b, 43fe9f69): the phase change and the result broadcast are
+\* Code: the delay runs on IO (ARB:2415-2426) and then posts timeOutGuardianConfirmationIfCurrent
+\* (ARB:3050) to main as one task (C1a-2b, 43fe9f69): the phase change and the result broadcast are
 \* atomic, and the task re-checks that the check is still current, so the model's 'any time' covers the
 \* IO-to-main gap. OFFERED is included because the coordinator times it out too
 \* (GuardianApprovalCoordinator.kt:208-211). Until d24e307e the model had CHECKING only, which
@@ -150,7 +150,7 @@ Timeout ==
                    failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
                    allowedSent, allowedAfterMismatch, trigRan>>
 
-\* Every code caller goes through launchGuardianRuntimeRefresh (ARB:2599): check start, reopen after
+\* Every code caller goes through launchGuardianRuntimeRefresh (ARB:2567): check start, reopen after
 \* a rejected offer, WORKER_REPLACED, evaluation-window expiry (call sites in SKILL.md). Some of them now
 \* run inside the main outcome task (C1a-2c). The model allows a launch at any time while checking.
 GLaunch(i) ==
@@ -177,7 +177,7 @@ GPost(i) ==
                    failedByRuntime, allowedThenFailed, freshGateBad, freshSendBad, freshRevBad, mismatched,
                    allowedSent, allowedAfterMismatch, trigRan>>
 
-\* ---- freshness gate (GateRead ARB:2803 on IO; GateDecide = main task ARB:2804-3013, classify 2858, gate 2935, re-gate 2961, offer 2970) ----
+\* ---- freshness gate (GateRead ARB:2771 on IO; GateDecide = main task ARB:2772-2981, classify 2826, gate 2903, re-gate 2929, offer 2938) ----
 GateRead(o) ==
     /\ o \in outs /\ o.st = "new"
     /\ outs' = (outs \ {o}) \cup {[o EXCEPT !.st = "read", !.gv = store]}
@@ -210,7 +210,7 @@ GateDecide(o) ==
 
 \* ---- owner (main looper) runs one task atomically ----
 \* Since 04b37c8e (FO3) applyAndSubmitRuntimePublication also posts a visible application check
-\* (ARB:969). It is a later main task, and its worker request carries no publication: it changes
+\* (ARB:950). It is a later main task, and its worker request carries no publication: it changes
 \* neither rev nor applied and starts no guardian evaluation, so it has no step here.
 RunTask ==
     /\ queue # <<>>
@@ -261,7 +261,7 @@ SettingsConverge == Quiescent => applied = store
 NoRuntimeRefusalFail == ~failedByRuntime
 NoAllowedThenFailed == ~allowedThenFailed
 \* Observable: every ALLOWED was sent for an outcome whose settings equal the store value read by
-\* the gate (ARB:2803 read, SETTINGS_DIFFER at ARB:3169).
+\* the gate (ARB:2771 read, SETTINGS_DIFFER at ARB:3137).
 AllowedFresh == ~freshGateBad
 \* Stronger, expected violated: equals the store at the send instant (read-then-send window).
 AllowedFreshAtSend == ~freshSendBad
