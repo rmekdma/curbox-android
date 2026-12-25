@@ -92,6 +92,9 @@ class InitialMonitor(
             var running: Job? = null
             var pending = false
             var restartInitial: java.util.concurrent.atomic.AtomicBoolean? = null
+            // Whether the last job found nothing to do, such as a goal already reached. It leaves no
+            // start time, so it still counts as due. Its end alone must not start the next one.
+            val foundNothing = java.util.concurrent.atomic.AtomicBoolean()
             var observedDate = today()
             while (isActive) {
                 val waitMillis = current?.let { control ->
@@ -104,6 +107,7 @@ class InitialMonitor(
                 val zone = ZoneId.of("Asia/Seoul")
                 val nextMidnight = java.time.Instant.ofEpochMilli(wall).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
                 val untilMidnight = (nextMidnight - wall).coerceAtLeast(1)
+                var onlyAnEmptyJobEnded = false
                 select<Unit> {
                     controls.onReceive { control ->
                         val old = current
@@ -120,6 +124,7 @@ class InitialMonitor(
                     }
                     finished.onReceive {
                         if (restartInitial?.get() == true) pending = true
+                        onlyAnEmptyJobEnded = foundNothing.get()
                         running = null
                         restartInitial = null
                     }
@@ -144,7 +149,8 @@ class InitialMonitor(
                     val subject = if (observation.screen == Screen.UNLOCKED) subjectPackages.subjectFor((observation.foreground as? Foreground.Confirmed)?.packageName) else null
                     val doc = withContext(Dispatchers.IO) { store.read() }
                     val interval = runCatching { BigInteger(control.interval).multiply(BigInteger.valueOf(1_000)).min(BigInteger.valueOf(Long.MAX_VALUE)).toLong() }.getOrDefault(60_000)
-                    val due = doc.monitor.cycleOwner != owner || elapsed() - doc.monitor.cycleStartedElapsedMillis >= interval
+                    val due = !onlyAnEmptyJobEnded &&
+                        (doc.monitor.cycleOwner != owner || elapsed() - doc.monitor.cycleStartedElapsedMillis >= interval)
                     val autoRetry = doc.authFailure != null && doc.authFailure != LearningFailure.AUTHENTICATION && now() >= doc.authRetryAfter && due
                     val initial = pending || autoRetry
                     if (doc.authFailure != LearningFailure.AUTHENTICATION &&
@@ -154,6 +160,7 @@ class InitialMonitor(
                         restartInitial = restart.takeIf { initial }
                         val requestDateEpoch = dateEpoch.get()
                         val requestConnectionEpoch = connectionEpoch.get()
+                        foundNothing.set(false)
                         running = launch(Dispatchers.IO) {
                             cycleMutex.withLock {
                                 val cycle = if (initial) null else RegularCycle()
@@ -172,6 +179,12 @@ class InitialMonitor(
                                             initialize(control.copy(child = child, registration = registration), host, subject, regularCycle, restart, dateEpoch, requestDateEpoch, connectionEpoch, requestConnectionEpoch)
                                         }
                                     }
+                                }
+                                // A first check asked for by a change may still be followed by a regular one.
+                                if (autoRetry || !initial) {
+                                    val after = store.read().monitor
+                                    foundNothing.set(after.cycleOwner == doc.monitor.cycleOwner &&
+                                        after.cycleStartedElapsedMillis == doc.monitor.cycleStartedElapsedMillis)
                                 }
                             }
                         }.also { job -> job.invokeOnCompletion { finished.trySend(Unit) } }

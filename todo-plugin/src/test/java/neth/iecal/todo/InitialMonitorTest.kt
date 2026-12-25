@@ -692,6 +692,73 @@ class InitialMonitorTest {
         } finally { job.cancelAndJoin() }
     }
 
+    @Test fun aReachedGoalDoesNotKeepTheMonitorBusy() = runBlocking {
+        val store = MemoryLearningStore()
+        val child = TodoChild("Sample", mapOf(Subject.MATH to "m"))
+        val session = TodoSession("account", "token")
+        store.writeSession("session", session)
+        val claim = store.claim()
+        assertTrue(store.commit(claim.revision, LearningState(children = listOf(child), accountId = "account"), "session"))
+        val api = object : TodoApi {
+            override fun signIn(email: String, password: String) = session
+            override fun catalog(session: TodoSession) = listOf(child)
+            override fun report(session: TodoSession, subject: Subject, userId: String, date: String) = DailyReport(5)
+        }
+        val host = object : CurboxHost {
+            override val observations = MutableStateFlow(HostObservation(connection = Connection.CONNECTED, accessibilityEnabled = true))
+            override suspend fun refreshObservation() = observations.value
+        }
+        val clock = java.util.concurrent.atomic.AtomicLong(1000)
+        val permissionChecks = AtomicInteger()
+        val screen = testLearningScreen(api, store)
+        screen.restore()
+        screen.toggleMonitor("Sample")
+        val job = launch { InitialMonitor(api, store, MutableStateFlow(NotificationPermission(true)), { permissionChecks.incrementAndGet(); true }, { _, _ -> }, elapsed = clock::get).run(host) }
+        try {
+            withTimeout(5000) { store.changes.first { it.monitor.reports["Sample" to Subject.MATH]?.value?.count == 5 } }
+            clock.set(61000)
+            host.observations.value = host.observations.value.copy(screen = neth.iecal.plugin.Screen.UNLOCKED, foreground = neth.iecal.plugin.Foreground.Confirmed("com.enuma.todomath"))
+            delay(200)
+            permissionChecks.set(0)
+            delay(500)
+            assertTrue("the monitor woke ${permissionChecks.get()} times in half a second with nothing to do", permissionChecks.get() <= 5)
+        } finally { job.cancelAndJoin() }
+    }
+
+    @Test fun aDueSignInRetryWithNothingToAskDoesNotKeepTheMonitorBusy() = runBlocking {
+        val store = MemoryLearningStore()
+        val child = TodoChild("Sample", mapOf(Subject.MATH to "m"))
+        val session = TodoSession("account", "token")
+        store.writeSession("session", session)
+        val claim = store.claim()
+        assertTrue(store.commit(claim.revision, LearningState(children = listOf(child), accountId = "account"), "session"))
+        val api = object : TodoApi {
+            override fun signIn(email: String, password: String) = session
+            override fun catalog(session: TodoSession) = listOf(child)
+            override fun report(session: TodoSession, subject: Subject, userId: String, date: String) = DailyReport(5)
+        }
+        val host = object : CurboxHost {
+            override val observations = MutableStateFlow(HostObservation(connection = Connection.CONNECTED, accessibilityEnabled = true))
+            override suspend fun refreshObservation() = observations.value
+        }
+        val clock = java.util.concurrent.atomic.AtomicLong(1000)
+        val permissionChecks = AtomicInteger()
+        val screen = testLearningScreen(api, store)
+        screen.restore()
+        screen.toggleMonitor("Sample")
+        val job = launch { InitialMonitor(api, store, MutableStateFlow(NotificationPermission(true)), { permissionChecks.incrementAndGet(); true }, { _, _ -> }, elapsed = clock::get).run(host) }
+        try {
+            withTimeout(5000) { store.changes.first { it.monitor.reports["Sample" to Subject.MATH]?.value?.count == 5 } }
+            clock.set(61000)
+            store.authTransaction { it.copy(authFailure = LearningFailure.NETWORK, authRetryAfter = 0) to Unit }
+            host.observations.value = host.observations.value.copy(observedAtMillis = 1)
+            delay(200)
+            permissionChecks.set(0)
+            delay(500)
+            assertTrue("the monitor woke ${permissionChecks.get()} times in half a second with nothing to do", permissionChecks.get() <= 5)
+        } finally { job.cancelAndJoin() }
+    }
+
     @Test fun changedGoalDoesNotTurnExistingProgressIntoAnAchievement() = runBlocking {
         val store = MemoryLearningStore()
         val child = TodoChild("Sample", mapOf(Subject.MATH to "m"))
