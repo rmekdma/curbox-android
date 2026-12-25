@@ -1,6 +1,8 @@
 package neth.iecal.todo
 
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 
 /** Recovers a rejected session once, coordinating both app processes through the store. */
@@ -64,7 +66,13 @@ internal class RecoveringTodoApi(private val delegate: TodoApi, private val stor
                 Step.Wait -> { delay(250); continue }
                 is Step.Login -> {
                     val result = try {
-                        val next = runInterruptible { delegate.signIn(requireNotNull(step.session.email), requireNotNull(step.session.password)) }
+                        val next = try {
+                            runInterruptible { delegate.signIn(requireNotNull(step.session.email), requireNotNull(step.session.password)) }
+                        } catch (e: TodoApiException) {
+                            // An interrupted request looks like a network failure, which would hold back every caller.
+                            currentCoroutineContext().ensureActive()
+                            throw e
+                        }
                         if (next.accountId != step.session.accountId) throw TodoApiException(true)
                         Result.success(next.copy(email = step.session.email, password = step.session.password, storageRef = step.ref))
                     } catch (e: TodoApiException) { Result.failure(e) } catch (e: Throwable) {

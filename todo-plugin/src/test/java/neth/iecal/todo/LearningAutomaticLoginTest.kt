@@ -1,7 +1,10 @@
 package neth.iecal.todo
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -149,7 +152,7 @@ class LearningAutomaticLoginFailureTest {
 }
 
 class LearningMonitorAutomaticLoginTest {
-    @Test fun `monitor retries rejected report with renewed session`() = kotlinx.coroutines.runBlocking {
+    @Test fun `monitor retries rejected report with renewed session`() = runBlocking {
         val store = MemoryLearningStore()
         val child = TodoChild("Child", mapOf(Subject.MATH to "math"))
         val signIns = java.util.concurrent.atomic.AtomicInteger()
@@ -222,7 +225,7 @@ class LearningAutomaticLoginTransientTest {
 }
 
 class LearningMonitorTransientRecoveryTest {
-    @Test fun `regular report retries after temporary automatic login failure`() = kotlinx.coroutines.runBlocking {
+    @Test fun `regular report retries after temporary automatic login failure`() = runBlocking {
         val store = MemoryLearningStore()
         val wall = java.util.concurrent.atomic.AtomicLong(java.time.Instant.parse("2026-11-05T03:00:00Z").toEpochMilli())
         val elapsed = java.util.concurrent.atomic.AtomicLong(1000)
@@ -330,7 +333,7 @@ class LearningConcurrentAutomaticLoginTest {
         assertEquals("token2", store.readSession(requireNotNull(store.read().sessionRef)).token)
     }
 
-    @Test fun `monitor uses the shared login when its own login outlasts the claim`() = kotlinx.coroutines.runBlocking {
+    @Test fun `monitor uses the shared login when its own login outlasts the claim`() = runBlocking {
         val store = MemoryLearningStore()
         val clock = java.util.concurrent.atomic.AtomicLong(java.time.Instant.parse("2026-11-05T03:00:00Z").toEpochMilli())
         val expired = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -373,5 +376,36 @@ class LearningConcurrentAutomaticLoginTest {
             job.cancel()
             job.join()
         }
+    }
+}
+
+class LearningAutomaticLoginCancelTest {
+    @Test fun `closing the caller during an automatic login does not hold back the next one`() = runBlocking {
+        val store = MemoryLearningStore()
+        store.writeSession("ref", TodoSession("account", "old", "person@example.test", "secret"))
+        store.authTransaction { it.copy(sessionRef = "ref") to Unit }
+        val started = CompletableDeferred<Unit>()
+        val api = object : TodoApi {
+            override fun signIn(email: String, password: String): TodoSession {
+                if (started.complete(Unit)) {
+                    // HttpTodoApi reports an interrupted request as a network failure.
+                    try { Thread.sleep(10_000) } catch (_: InterruptedException) { throw TodoApiException(kind = LearningFailure.NETWORK) }
+                }
+                return TodoSession("account", "new")
+            }
+            override fun catalog(session: TodoSession): List<TodoChild> {
+                if (session.token == "old") throw TodoApiException(authenticationRequired = true)
+                return listOf(TodoChild("Child", mapOf(Subject.MATH to "m")))
+            }
+            override fun report(session: TodoSession, subject: Subject, userId: String, date: String) = DailyReport(0)
+        }
+        val recovering = RecoveringTodoApi(api, store) { 1_000L }
+        val closed = launch(Dispatchers.IO) { recovering.catalog(store.readSession("ref")) }
+        started.await()
+        closed.cancel()
+        closed.join()
+
+        assertNull(store.read().authFailure)
+        assertEquals("Child", recovering.catalog(store.readSession("ref")).single().name)
     }
 }
