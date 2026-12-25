@@ -12,11 +12,13 @@ import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
+import neth.iecal.curbox.testing.AwakeScreenRule
 import neth.iecal.curbox.utils.DataStoreManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.LocalTime
@@ -30,6 +32,9 @@ import java.util.UUID
  */
 @RunWith(AndroidJUnit4::class)
 class WebsiteTimeTest {
+    @get:Rule
+    val awake = AwakeScreenRule()
+
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context: Context = instrumentation.targetContext
     private val store = DataStoreManager.getSettingsDataStore(context, Gson())
@@ -82,6 +87,17 @@ class WebsiteTimeTest {
         assertEquals("website time stored after the browser was left", afterLeaving, storedMs())
     }
 
+    @Test
+    fun anUnknownFrontAppDoesNotStopTheTime() = onOpenSite { tracker, service ->
+        service.frontPackage = null
+        sendEventFromAnotherApp(tracker)
+        instrumentation.waitForIdleSync()
+
+        SystemClock.sleep(PAST_A_HEARTBEAT_MS)
+
+        assertTrue("stored only ${storedMs()}ms", waitFor { storedMs() >= COUNTED_MS })
+    }
+
     /** Runs [test] with the made up site open in a browser in front. */
     private fun onOpenSite(test: (WebsiteUsageTracker, FrontAppService) -> Unit) {
         val trackingBefore = runBlocking { store.data.first() }.isWebsiteUsageTrackingEnabled
@@ -98,7 +114,7 @@ class WebsiteTimeTest {
         } finally {
             // Leaving the browser clears the site, so a tracker that is still running adds nothing
             // to the rows deleted below.
-            service.frontPackage = null
+            service.frontPackage = "neth.iecal.curbox.serviceoff.notabrowser"
             sendEventFromAnotherApp(tracker)
             onMain { tracker.onDestroy() }
             instrumentation.waitForIdleSync()

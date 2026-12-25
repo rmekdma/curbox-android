@@ -24,7 +24,7 @@ Broadcast actions use companion constants (e.g. `ReelBlocker.INTENT_ACTION_REFRE
 - `blockers/FocusModeBlocker.kt`: Temporary app and keyword blocking during focus sessions.
 - `blockers/BrowserBlocker.kt` & `blockers/AntiUninstallBlocker.kt`: Browser navigation restrictions and device admin protection.
 - `blockers/uihider/`: Overlay-based UI hiding and script language parser. Node picking uses `services/NodePickerService`.
-- `trackers/`: App usage, website usage, and short video counts. `WebsiteUsageTracker` includes a 15-second heartbeat for browsers lacking URL change events.
+- `trackers/`: App usage, website usage, and short video counts. `WebsiteUsageTracker` includes a 15-second heartbeat for browsers lacking URL change events. An event from another app does not end site or short video time by itself; `BaseBlockingService.hasLeft` decides.
 - `anti_stimulants/`: `AutoDnd`, `GrayScaleFilter`, and `MindfulMessage`. DND state requests are aggregated via `AppBlockerService.syncDndState()`.
 - `hardcoded/`: View IDs and per-app configuration for reel apps and browsers. Never inline view IDs in feature code.
 - `api/`: Exported AIDL service, user approval flows, and auth storage. See `docs/CURBOX_API.md` and `:apitester`.

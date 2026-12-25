@@ -40,9 +40,10 @@ class WebsiteUsageTracker {
 
     // All timing state is read and written on the main thread (accessibility
     // events, the heartbeat and rechecks all post here) so it never races.
+    // currentPackage is also read by the event worker, to skip its check while no site is open.
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var currentPackage: String? = null
+    @Volatile private var currentPackage: String? = null
     private var currentDomain: String? = null
     private var currentUrlIdentifier: String? = null
     private var domainStartTimeMs: Long = 0L
@@ -55,7 +56,7 @@ class WebsiteUsageTracker {
     private val heartbeat = object : Runnable {
         override fun run() {
             saveSession()
-            scope.launch { containFeatureStep { followFrontApp() } }
+            scope.launch { containFeatureStep { endSiteIfLeft(); startSiteInFront() } }
             mainHandler.postDelayed(this, HEARTBEAT_MS)
         }
     }
@@ -150,7 +151,7 @@ class WebsiteUsageTracker {
         val packageName = event.packageName?.toString() ?: return
         
         if (!URL_BAR_ID_LIST.containsKey(packageName)) {
-            followFrontApp()
+            endSiteIfLeft()
             return
         }
 
@@ -172,17 +173,22 @@ class WebsiteUsageTracker {
     }
 
     /**
-     * Ends the site when its browser is not in front, and starts the one that is. A keyboard, a notification
-     * or the clock also send events, and a still page sends none, so an event alone tells neither.
+     * A keyboard, a notification or the clock also send events, so an event from another app alone
+     * does not mean the browser was left.
      */
-    private fun followFrontApp() {
-        val rootNode = service.rootInActiveWindow
-        val frontPackage = rootNode?.packageName?.toString()
-        val siteInfo = if (frontPackage != null) readSite(frontPackage, rootNode, event = null) else null
-        mainHandler.post {
-            if (frontPackage != currentPackage) leaveCurrentWebsite()
-            if (frontPackage != null && siteInfo != null) observeWebsite(frontPackage, siteInfo)
-        }
+    private fun endSiteIfLeft() {
+        val sitePackage = currentPackage ?: return
+        if (!service.hasLeft(sitePackage)) return
+        mainHandler.post { if (currentPackage == sitePackage) leaveCurrentWebsite() }
+    }
+
+    /** Coming back to a page that stays still sends no browser event that would start its time again. */
+    private fun startSiteInFront() {
+        val rootNode = service.rootInActiveWindow ?: return
+        val frontPackage = rootNode.packageName?.toString() ?: return
+        if (service.hasLeft(frontPackage)) return
+        val siteInfo = readSite(frontPackage, rootNode, event = null) ?: return
+        mainHandler.post { observeWebsite(frontPackage, siteInfo) }
     }
 
     /**

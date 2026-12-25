@@ -1,7 +1,5 @@
 package neth.iecal.curbox.trackers
 
-import android.content.Context
-import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.CancellationException
@@ -30,7 +28,6 @@ class ReelUsageTracker {
 
     private lateinit var dao: ReelUsageStatsDao
     private lateinit var crashLogger: CrashLogger
-    private lateinit var powerManager: PowerManager
     private lateinit var service: BaseBlockingService
     private var heartbeatJob: Job? = null
     private var activePackage: String? = null
@@ -40,7 +37,6 @@ class ReelUsageTracker {
         this.service = service
         dao = AppDatabase.getInstance(service).reelUsageStatsDao()
         crashLogger = CrashLogger(service)
-        powerManager = service.getSystemService(Context.POWER_SERVICE) as PowerManager
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
             while (true) {
@@ -48,7 +44,7 @@ class ReelUsageTracker {
                 containFeatureStep {
                     stateMutex.withLock {
                         flushActiveTime()
-                        if (!powerManager.isInteractive || anotherAppIsInFront()) activePackage = null
+                        if (hasLeftActivePackage()) activePackage = null
                     }
                 }
             }
@@ -65,7 +61,7 @@ class ReelUsageTracker {
                     activePackage = packageName
                     lastTickElapsedMs = SystemClock.elapsedRealtime()
                 }
-            } else if (activePackage != null && (packageName == activePackage || anotherAppIsInFront())) {
+            } else if (activePackage != null && (packageName == activePackage || hasLeftActivePackage())) {
                 flushActiveTime()
                 activePackage = null
             }
@@ -76,10 +72,7 @@ class ReelUsageTracker {
      * A video that repeats sends no events, while the clock, a notification or Curbox's own counter do.
      * So an event from another package alone does not mean the video was left.
      */
-    private fun anotherAppIsInFront(): Boolean {
-        val frontPackage = service.rootInActiveWindow?.packageName?.toString()
-        return frontPackage != null && frontPackage != activePackage
-    }
+    private fun hasLeftActivePackage(): Boolean = activePackage?.let(service::hasLeft) == true
 
     fun onReelCounted(packageName: String) {
         scope.launch {
