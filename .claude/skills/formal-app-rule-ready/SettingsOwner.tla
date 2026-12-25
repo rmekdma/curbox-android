@@ -49,7 +49,7 @@
 \* Step size: Observe and CollPost are separate (the handler suspends between), so the posted
 \* value may be lagging relative to the store.
 \* Readiness: the first "coll" task the owner runs sets ready. The owner then applies every later
-\* collector value (applyFirstSettings returns false once ready, ARB:619-619, so the same post
+\* collector value (applyFirstSettings returns false once ready, ARB:619, so the same post
 \* runs applyAndSubmitRuntimePublication). The retired variant with the initial read is in
 \* retired/SettingsOwnerInitRead/ (line numbers there are 87850621).
 EXTENDS Naturals, Sequences, FiniteSets
