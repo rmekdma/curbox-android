@@ -132,7 +132,7 @@ R7, R8, R12, R13의 결정 열이 가리키는 가림막 규칙은 §5에 있습
 - 안전 모드(Safe Mode) 부팅, 앱 강제 종료(Force Stop), 시스템 설정 내에서의 직접 조작을 완전 차단하는 것은 제품 설계 범위 밖(Out of Scope)으로 수용되었습니다.
 
 ### 3.5 서비스 종료 및 드레인 정책 (AR 008 / Ticket 28)
-- 서비스 종료(`onDestroy`) 시점에 무리한 수치적 타임아웃 드레인을 도입하지 않고 **`RecoveryOnlyStop`** 정책을 유지합니다.
+- 서비스 종료(`onDestroy`) 시점에 무리한 수치적 타임아웃 드레인을 도입하지 않고 **recovery-only stop**(`SerializedDecisionWorker.stop()`) 정책을 유지합니다.
 - 종료 시에는 플래그를 세워 후속 외부 효과(알림, 경고화면 등)를 차단하고, 아직 완료되지 않은 영속 세션은 서비스 재연결 시 `AppUsageTracker.recoverOpenSessions()`를 통해 안전하게 복구합니다.
 
 ## 4. 보호자 승인 확인 경계

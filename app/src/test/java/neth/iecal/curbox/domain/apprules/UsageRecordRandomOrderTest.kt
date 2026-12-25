@@ -329,7 +329,7 @@ class UsageRecordRandomOrderTest {
                 return brokenPromise(steps.size)
                     ?: if (promisesTime(steps)) lostTime(steps.size) else null
             } finally {
-                stop(StopReason.DESTROY)
+                worker.stop()
             }
         }
 
@@ -361,7 +361,7 @@ class UsageRecordRandomOrderTest {
                     RuntimePublication(RuntimeRevision(++revision), runtime())
                 )
                 Action.Replace -> {
-                    stop(StopReason.REPLACEMENT)
+                    worker.stop()
                     worker = newWorker(first = false)
                 }
                 is Action.Settle -> {
@@ -459,10 +459,6 @@ class UsageRecordRandomOrderTest {
             resetTime = UseDayResetTime(settings.useDayResetHour, settings.useDayResetMinute),
             evidencePolicy = ForegroundEvidencePolicySnapshot(setOf(LAUNCHER))
         )
-
-        private fun stop(reason: StopReason) {
-            worker.stop(RecoveryOnlyStop(elapsed(), reason))
-        }
 
         private fun brokenPromise(stepsRun: Int): Broken? {
             fun broken(promise: Int, detail: String) =

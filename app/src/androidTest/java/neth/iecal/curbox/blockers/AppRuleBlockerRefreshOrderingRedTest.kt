@@ -31,14 +31,12 @@ import neth.iecal.curbox.domain.apprules.DisplayState
 import neth.iecal.curbox.domain.apprules.ForegroundFacts
 import neth.iecal.curbox.domain.apprules.ForegroundReadState
 import neth.iecal.curbox.domain.apprules.ObservationKind
-import neth.iecal.curbox.domain.apprules.RecoveryOnlyStop
 import neth.iecal.curbox.domain.apprules.RuntimePublication
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
 import neth.iecal.curbox.domain.apprules.RuntimeRevision
 import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
 import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.domain.apprules.SourceOrderIdentity
-import neth.iecal.curbox.domain.apprules.StopReason
 import neth.iecal.curbox.domain.apprules.SubmissionResult
 import neth.iecal.curbox.services.BaseBlockingService
 import org.junit.Assert.assertFalse
@@ -605,12 +603,7 @@ class AppRuleBlockerRefreshOrderingRedTest {
     }
 
     private fun stopWorker(blocker: AppRuleBlocker) {
-        (getField(blocker, "decisionWorker") as SerializedDecisionWorker).stop(
-            RecoveryOnlyStop(
-                requestedAtElapsedMs = NOW_MS,
-                reason = StopReason.REPLACEMENT,
-            )
-        )
+        (getField(blocker, "decisionWorker") as SerializedDecisionWorker).stop()
     }
 
     private fun foregroundRequest(

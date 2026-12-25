@@ -82,7 +82,6 @@ import neth.iecal.curbox.domain.apprules.DecisionOutcomeSink
 import neth.iecal.curbox.domain.apprules.DecisionRequest
 import neth.iecal.curbox.domain.apprules.ObservationKind
 import neth.iecal.curbox.domain.apprules.ObservationTrigger
-import neth.iecal.curbox.domain.apprules.RecoveryOnlyStop
 import neth.iecal.curbox.domain.apprules.RecheckPlanUpdate
 import neth.iecal.curbox.domain.apprules.RuleRuntimeSnapshot
 import neth.iecal.curbox.domain.apprules.RuntimePublication
@@ -100,7 +99,6 @@ import neth.iecal.curbox.domain.apprules.settlementWakeAtMs
 import neth.iecal.curbox.domain.apprules.SerializedDecisionWorker
 import neth.iecal.curbox.domain.apprules.SignalFact
 import neth.iecal.curbox.domain.apprules.SubmissionResult
-import neth.iecal.curbox.domain.apprules.StopReason
 import neth.iecal.curbox.domain.apprules.SourceOrderIdentity
 import neth.iecal.curbox.domain.apprules.UsageResetRequest
 import neth.iecal.curbox.domain.apprules.LiveRuleNotificationFormatter
@@ -128,13 +126,12 @@ private value class AppRuleWorkerInstanceToken(val value: Long)
  */
 internal fun retireIfNotReady(
     worker: SerializedDecisionWorker,
-    stopRequest: () -> RecoveryOnlyStop,
     report: (Throwable) -> Unit
 ): Boolean {
     if (worker.isReadyForSubmission()) return false
     // Read before stopping: stop() itself marks the worker as asked to stop.
     val endedOnItsOwn = !worker.stopRequested
-    worker.stop(stopRequest())
+    worker.stop()
     if (endedOnItsOwn) {
         report(IllegalStateException("app-rule decision worker stopped without stop(); replacing it"))
     }
@@ -444,8 +441,6 @@ class AppRuleBlocker(
         ((LiveRuleNotificationModel) -> Unit)? = null
     /** Test-only recorder immediately after the real notification manager publication returns. */
     internal var notificationPublicationObserver: ((LiveRuleNotificationModel) -> Unit)? = null
-    /** Records each actual completion broadcast immediately before Context.sendBroadcast. */
-    internal var usageResetBroadcastObserver: ((Intent) -> Unit)? = null
     /** Deterministic seam at worker-generated recheck-plan delivery. */
     internal var recheckPlanDeliveryObserver: ((RecheckPlanUpdate) -> Unit)? = null
     /** Passive seam immediately at DecisionOutcomeSink.publish entry before external effects. */
@@ -802,12 +797,7 @@ class AppRuleBlocker(
         // Invalidate the old instance before stopping it. A replacement belongs to the same
         // connection, so lifecycle and runtime revisions are not sufficient.
         currentWorkerInstanceToken = null
-        decisionWorker?.stop(
-            RecoveryOnlyStop(
-                requestedAtElapsedMs = observationElapsedRealtimeMs(),
-                reason = StopReason.REPLACEMENT
-            )
-        )
+        decisionWorker?.stop()
         if (requireReadyForSubmission && !isReadyForChecks()) {
             return null
         }
@@ -896,16 +886,7 @@ class AppRuleBlocker(
         checkOwner("ensureDecisionWorker")
         if (!isReadyForChecks()) return null
         decisionWorker?.let { worker ->
-            val retired = retireIfNotReady(
-                worker = worker,
-                stopRequest = {
-                    RecoveryOnlyStop(
-                        requestedAtElapsedMs = observationElapsedRealtimeMs(),
-                        reason = StopReason.REPLACEMENT
-                    )
-                },
-                report = ::logNonFatal
-            )
+            val retired = retireIfNotReady(worker = worker, report = ::logNonFatal)
             if (!retired) return worker
             decisionWorker = null
         }
@@ -1315,10 +1296,6 @@ class AppRuleBlocker(
         if (!isCurrent()) return
         try {
             fun publishBroadcast(intent: Intent): Boolean {
-                // The first check keeps a stale result away from the observers. The second one
-                // follows them, because they may destroy or supersede before the send.
-                if (!isCurrent()) return false
-                usageResetBroadcastObserver?.invoke(intent)
                 if (!isCurrent()) return false
                 service.sendBroadcast(intent)
                 return true
@@ -1410,12 +1387,7 @@ class AppRuleBlocker(
                 val failedWorker = retryWorker
                 if (failedWorker != null) {
                     if (decisionWorker === failedWorker) {
-                        failedWorker.stop(
-                            RecoveryOnlyStop(
-                                requestedAtElapsedMs = observationElapsedRealtimeMs(),
-                                reason = StopReason.REPLACEMENT
-                            )
-                        )
+                        failedWorker.stop()
                         decisionWorker = null
                     }
                 }
@@ -1640,7 +1612,6 @@ class AppRuleBlocker(
 
     fun onDestroy() {
         checkOwner("onDestroy")
-        val requestedAtElapsedMs = observationElapsedRealtimeMs()
         setupReady = false
         awaitingFirstSettings = false
         destroyed = true
@@ -1676,12 +1647,7 @@ class AppRuleBlocker(
         ownerPost.removeAll()
         val worker = decisionWorker
         decisionWorker = null
-        worker?.stop(
-            RecoveryOnlyStop(
-                requestedAtElapsedMs = requestedAtElapsedMs,
-                reason = StopReason.DESTROY
-            )
-        )
+        worker?.stop()
         scope.cancel()
         receiverLifecycle?.unregister()?.forEach(::logNonFatal)
         receiverLifecycle = null

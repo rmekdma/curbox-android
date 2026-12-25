@@ -1267,10 +1267,10 @@ class FinalOwnerFindingsReproTest {
  * FO2 has no test. The path is AppRuleBlocker.onRepeatedRejection (ARB:1797-1809), reached only
  * when a worker rejects a submission twice in one call (ARB:5254-5268). Through the ports:
  *  - The first submit is rejected only by a worker that is not accepting or whose job is dead
- *    (SerializedDecisionWorker.kt:436-452). A test can make that happen, for example by throwing a
+ *    (SerializedDecisionWorker.submit). A test can make that happen, for example by throwing a
  *    CancellationException from the injected session repository.
  *  - The retry then calls ensureDecisionWorker (ARB:1176-1203), which replaces the dead worker with
- *    a fresh one: `accepting` starts true (SDW:346), the channel is UNLIMITED (SDW:347), and the
+ *    a fresh one: `accepting` starts true (SDW.accepting), the channel is UNLIMITED (SDW.requests), and the
  *    job is a child of the blocker's own SupervisorJob scope (ARB:279). The fresh worker has
  *    run nothing yet, so nothing can have stopped it, and the retry is accepted.
  *  - Every submit runs on the main thread (postToOwner), and the main looper owns the worker
