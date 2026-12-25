@@ -1716,10 +1716,14 @@ class AppRuleBlocker(
                 kind = observationKind
             ) ?: return
             // Home gets no check below, so the cover would not hear that the denied app left.
-            blockOverlay?.onScreenRead(
-                ForegroundWindowView.from(facts),
-                observationElapsedRealtimeMs()
-            )
+            try {
+                blockOverlay?.onScreenRead(
+                    ForegroundWindowView.from(facts),
+                    observationElapsedRealtimeMs()
+                )
+            } catch (error: Throwable) {
+                logNonFatal(error)
+            }
             val result = foregroundEvidenceModule.classify(facts, policy)
             val moduleVisiblePackages = result.outcomes
                 .filterIsInstance<ForegroundEvidenceOutcome.Visible>()

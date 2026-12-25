@@ -18,7 +18,7 @@ data class ForegroundWindowView(
     val windowsRead: Boolean = true
 ) {
     companion object {
-        /** Used when an outcome carries no window read, for example in older fixtures. */
+        /** Default for fixtures that set no windows. Counts as an incomplete read. */
         val UNOBSERVED = ForegroundWindowView(
             displayState = DisplayState.UNLOCKED,
             applicationPackages = emptySet(),
