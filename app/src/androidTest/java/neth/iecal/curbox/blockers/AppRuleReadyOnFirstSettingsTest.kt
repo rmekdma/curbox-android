@@ -87,24 +87,63 @@ class AppRuleReadyOnFirstSettingsTest {
     }
 
     @Test
-    fun aRuleThatStartsDenyingWhileTheScreenIsOffLeavesTheScreenAlone() {
-        val fixture = ruleStartsDenying(DisplayState.SCREEN_OFF)
-        assertTrue("covered ${fixture.windows.shown}", fixture.windows.shown.isEmpty())
-        assertEquals("Home presses", 0, fixture.effects.homeCount.get())
-    }
+    fun aRuleThatStartsDenyingWhileTheScreenIsOffWaitsForTheUnlock() =
+        ruleStartsDenyingWaitsForTheUnlock(DisplayState.SCREEN_OFF)
 
     @Test
-    fun aRuleThatStartsDenyingBehindTheLockScreenLeavesTheScreenAlone() {
-        val fixture = ruleStartsDenying(DisplayState.KEYGUARD)
-        assertTrue("covered ${fixture.windows.shown}", fixture.windows.shown.isEmpty())
-        assertEquals("Home presses", 0, fixture.effects.homeCount.get())
-    }
+    fun aRuleThatStartsDenyingBehindTheLockScreenWaitsForTheUnlock() =
+        ruleStartsDenyingWaitsForTheUnlock(DisplayState.KEYGUARD)
 
     @Test
     fun aRuleThatStartsDenyingTheAppInFrontCoversItAndSendsHome() {
-        val fixture = ruleStartsDenying(DisplayState.UNLOCKED)
-        assertEquals(setOf(DENIED), fixture.windows.shown.toSet())
-        assertEquals("Home presses", 1, fixture.effects.homeCount.get())
+        val input = GatedInput(Settings())
+        Fixture(listOf(input)).use { fixture ->
+            useAllowedApp(fixture, input)
+
+            changeSettings(fixture, input, deniedSettings())
+
+            assertEquals(setOf(DENIED), fixture.windows.shown.toSet())
+            assertEquals("Home presses", 1, fixture.effects.homeCount.get())
+        }
+    }
+
+    private fun ruleStartsDenyingWaitsForTheUnlock(display: DisplayState) {
+        val input = GatedInput(Settings())
+        Fixture(listOf(input)).use { fixture ->
+            useAllowedApp(fixture, input)
+            fixture.turnScreenOff()
+            awaitQuiescent(fixture.blocker)
+            fixture.display = display
+
+            changeSettings(fixture, input, deniedSettings())
+            assertTrue("covered ${fixture.windows.shown}", fixture.windows.shown.isEmpty())
+            assertEquals("Home presses", 0, fixture.effects.homeCount.get())
+
+            fixture.wakeAndUnlockWithoutUserPresent()
+            fixture.deliverUserPresent()
+            fixture.awaitCovered(DENIED)
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+            assertEquals("Home presses", 1, fixture.effects.homeCount.get())
+        }
+    }
+
+    /** [DENIED] is in front and allowed. Its window event is the last one the blocker gets. */
+    private fun useAllowedApp(fixture: Fixture, input: GatedInput) {
+        fixture.front = DENIED
+        fixture.setup()
+        input.release()
+        awaitReady(fixture.blocker)
+        fixture.setupReceivers()
+        fixture.sendWindowEvent(DENIED)
+        awaitQuiescent(fixture.blocker)
+        check(fixture.effects.homeCount.get() == 0) { "the app was denied before the change" }
+    }
+
+    private fun changeSettings(fixture: Fixture, input: GatedInput, settings: Settings) {
+        check(input.changes.tryEmit(settings)) { "the change was not accepted" }
+        Thread.sleep(LATE_POST_MS) // the collector posts the change to main
+        awaitQuiescent(fixture.blocker)
     }
 
     @Test
@@ -126,40 +165,11 @@ class AppRuleReadyOnFirstSettingsTest {
             awaitQuiescent(fixture.blocker)
 
             val shownBefore = fixture.windows.shown.size
-            check(input.changes.tryEmit(deniedSettings())) { "the change was not accepted" }
-            Thread.sleep(LATE_POST_MS) // the collector posts the change to main
-            awaitQuiescent(fixture.blocker)
+            changeSettings(fixture, input, deniedSettings())
 
             assertTrue("the cover was lifted", fixture.windows.isCovered(DENIED))
             assertEquals("the cover blinked", shownBefore, fixture.windows.shown.size)
         }
-    }
-
-    /**
-     * An allowed app is used, the display turns to [display], and then a settings change denies
-     * that app. The app's window event is the last one the blocker gets. Returns the closed fixture.
-     */
-    private fun ruleStartsDenying(display: DisplayState): Fixture {
-        val input = GatedInput(Settings())
-        return Fixture(listOf(input)).also { it.use { fixture ->
-            fixture.front = DENIED
-            fixture.setup()
-            input.release()
-            awaitReady(fixture.blocker)
-            fixture.setupReceivers()
-            fixture.sendWindowEvent(DENIED)
-            awaitQuiescent(fixture.blocker)
-            check(fixture.effects.homeCount.get() == 0) { "the app was denied before the change" }
-
-            if (display != DisplayState.UNLOCKED) {
-                fixture.turnScreenOff()
-                awaitQuiescent(fixture.blocker)
-            }
-            fixture.display = display
-            check(input.changes.tryEmit(deniedSettings())) { "the change was not accepted" }
-            Thread.sleep(LATE_POST_MS) // the collector posts the change to main
-            awaitQuiescent(fixture.blocker)
-        } }
     }
 
     @Test
@@ -948,6 +958,8 @@ class AppRuleReadyOnFirstSettingsTest {
             service.deliverScreenOn()
             display = DisplayState.UNLOCKED
         }
+
+        fun deliverUserPresent() = service.deliverUserPresent()
 
         fun awaitCovered(packageName: String) {
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
