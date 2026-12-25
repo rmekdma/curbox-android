@@ -40,6 +40,52 @@ fun ReelBlocker.upgradeLegacyConfig(gson: Gson = Gson()): ReelBlocker {
     return copy(config = legacyConfig, settings = "")
 }
 
+/*
+ * What a stored reel config means. The blocker and the settings change delay both read it through
+ * these, because two separate readings once disagreed and let a looser edit skip the delay.
+ * Days count from 0 = Sunday.
+ */
+
+/**
+ * Whether reels may be watched at this moment. A missing config allows nothing. The usage and count
+ * are only asked for once everything checked before them allows reels, since reading them costs.
+ */
+fun ReelBlockerConfig?.allowsReels(
+    dayOfWeek: Int,
+    minuteOfDay: Int,
+    usedMillisToday: () -> Long,
+    countToday: () -> Int
+): Boolean {
+    if (this == null || !schedule.allowsAt(dayOfWeek, minuteOfDay)) return false
+    val usageLimit = usage.limitMinutesOn(dayOfWeek)
+    if (usageLimit != null && usedMillisToday() >= usageLimit * 60_000L) return false
+    val count = countToday()
+    val countLimit = reelCount.limitOn(dayOfWeek)
+    return countLimit == null || count < countLimit
+}
+
+/**
+ * The schedule lists the hours when reels are allowed, so an empty one allows nothing. An interval
+ * that ends before it starts crosses midnight, and both of its halves belong to the day listing it.
+ */
+fun ReelTimeConfig.allowsAt(dayOfWeek: Int, minuteOfDay: Int): Boolean {
+    val intervals = if (isEveryday) everydayIntervals else dailyIntervals[dayOfWeek] ?: emptyList()
+    return intervals.any {
+        val start = it.startHour * 60 + it.startMinute
+        val end = it.endHour * 60 + it.endMinute
+        if (start <= end) minuteOfDay in start until end
+        else minuteOfDay >= start || minuteOfDay < end
+    }
+}
+
+/** Null when there is no limit, which is how 0 is stored. */
+fun ReelUsageConfig.limitMinutesOn(dayOfWeek: Int): Long? =
+    (if (isDailyUniform) uniformLimit else dailyLimits[dayOfWeek]).takeIf { it > 0 }
+
+/** Null when there is no limit, which is how 0 is stored. */
+fun ReelCountConfig.limitOn(dayOfWeek: Int): Int? =
+    (if (isDailyUniform) uniformLimit else dailyLimits[dayOfWeek]).takeIf { it > 0 }
+
 enum class ReelBlockingType{
     TIMED, USAGE, REEL_COUNT
 }

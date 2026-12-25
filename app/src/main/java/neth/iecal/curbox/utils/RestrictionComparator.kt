@@ -17,10 +17,14 @@ import neth.iecal.curbox.data.models.KeywordBlocker
 import neth.iecal.curbox.data.models.KeywordGroup
 import neth.iecal.curbox.data.models.MindfulMessageConfig
 import neth.iecal.curbox.data.models.ReelBlocker
+import neth.iecal.curbox.data.models.ReelBlockerConfig
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.data.models.SettingsChangeDelayConfig
 import neth.iecal.curbox.data.models.TimeInterval
 import neth.iecal.curbox.data.models.UiHiderConfig
+import neth.iecal.curbox.data.models.allowsAt
+import neth.iecal.curbox.data.models.limitMinutesOn
+import neth.iecal.curbox.data.models.limitOn
 import neth.iecal.curbox.data.models.upgradeLegacyConfig
 import neth.iecal.curbox.hardcoded.allScripts
 
@@ -333,15 +337,24 @@ object RestrictionComparator {
         if (!warningConfig(o.warningScreenConfig, n.warningScreenConfig)) return false
         val oldConfig = o.config ?: return false
         val newConfig = n.config ?: return false
-        val oldUsage = if (oldConfig.usage.isDailyUniform) List(7) { oldConfig.usage.uniformLimit } else oldConfig.usage.dailyLimits.toList()
-        val newUsage = if (newConfig.usage.isDailyUniform) List(7) { newConfig.usage.uniformLimit } else newConfig.usage.dailyLimits.toList()
-        val oldCount = if (oldConfig.reelCount.isDailyUniform) List(7) { oldConfig.reelCount.uniformLimit } else oldConfig.reelCount.dailyLimits.toList()
-        val newCount = if (newConfig.reelCount.isDailyUniform) List(7) { newConfig.reelCount.uniformLimit } else newConfig.reelCount.dailyLimits.toList()
-        return timeCoverageSameOrWider(
-            oldFor = { day -> if (oldConfig.schedule.isEveryday) oldConfig.schedule.everydayIntervals else oldConfig.schedule.dailyIntervals[day] ?: mutableListOf() },
-            newFor = { day -> if (newConfig.schedule.isEveryday) newConfig.schedule.everydayIntervals else newConfig.schedule.dailyIntervals[day] ?: mutableListOf() }
-        ) && newUsage.indices.all { newUsage[it] <= oldUsage[it] } &&
-            newCount.indices.all { newCount[it] <= oldCount[it] }
+        return (0..6).all { day -> reelConfigSameOrStricterOn(day, oldConfig, newConfig) }
+    }
+
+    /** Asks what the blocker asks, so the two cannot read a stored value in opposite ways. */
+    private fun reelConfigSameOrStricterOn(
+        day: Int,
+        old: ReelBlockerConfig,
+        new: ReelBlockerConfig
+    ): Boolean {
+        val noNewAllowedMinute = (0 until 24 * 60).all { minute ->
+            !new.schedule.allowsAt(day, minute) || old.schedule.allowsAt(day, minute)
+        }
+        // No limit counts as the highest one
+        return noNewAllowedMinute &&
+            (new.usage.limitMinutesOn(day) ?: Long.MAX_VALUE) <=
+            (old.usage.limitMinutesOn(day) ?: Long.MAX_VALUE) &&
+            (new.reelCount.limitOn(day) ?: Int.MAX_VALUE) <=
+            (old.reelCount.limitOn(day) ?: Int.MAX_VALUE)
     }
 
     fun grayscaleGroups(old: List<GrayscaleGroup>, new: List<GrayscaleGroup>): Boolean {
