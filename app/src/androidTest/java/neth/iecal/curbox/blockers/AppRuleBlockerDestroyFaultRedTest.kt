@@ -981,6 +981,10 @@ class AppRuleBlockerDestroyFaultRedTest {
                     it.getStringExtra(UsageResetManager.EXTRA_REQUEST_ID) == USAGE_RESET_REQUEST_ID
             }
         )
+        assertTrue(
+            "the rules were not asked to look at the usage again: $sent",
+            sent.any { it.action == AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES }
+        )
     }
 
     /** Broadcasts the held completion post sent when it ran on main, with every other post settled. */
