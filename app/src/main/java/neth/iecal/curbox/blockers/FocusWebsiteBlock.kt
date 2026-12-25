@@ -25,11 +25,15 @@ internal fun focusModeBlocksWebsite(
 }
 
 /**
- * An address read from the bar has a dot and neither spaces nor a scheme. Anything else is the
- * bar's own text, such as its hint, in any language.
+ * The bar's text starts with an address when its first word has a dot inside. The browser can add
+ * a note after the address. Anything else is the bar's own text, such as its hint, in any language.
  */
-private fun isInternalBrowserPage(url: String): Boolean =
-    '.' !in url || url.any(Char::isWhitespace) || BROWSER_PAGE_SCHEME.containsMatchIn(url)
+private fun isInternalBrowserPage(url: String): Boolean {
+    val firstWord = url.trim().split(WHITESPACE, limit = 2).first().trimEnd('.')
+    return '.' !in firstWord || BROWSER_PAGE_SCHEME.containsMatchIn(firstWord)
+}
+
+private val WHITESPACE = Regex("\\s+")
 
 /** chrome://, brave://, about: and the like. Only the start counts: a site can carry an address in its query. */
-private val BROWSER_PAGE_SCHEME = Regex("^(?:[a-z][a-z0-9+.-]*://|about:)", RegexOption.IGNORE_CASE)
+private val BROWSER_PAGE_SCHEME = Regex("^(?!https?://)(?:[a-z][a-z0-9+.-]*://|about:)", RegexOption.IGNORE_CASE)

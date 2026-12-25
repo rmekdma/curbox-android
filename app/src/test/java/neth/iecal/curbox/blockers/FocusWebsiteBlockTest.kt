@@ -45,7 +45,10 @@ class FocusWebsiteBlockTest {
             "example.org/bookmarks",
             "example.org/newtab",
             "nullsite.example",
-            "example.org/curl"
+            "example.org/curl",
+            // java.net.URI finds no host in these, so the tracker passes the bar's text as it is.
+            "한글.kr. Connection is not secure",
+            "http://my_site.example/page"
         ).forEach {
             assertTrue(it, focusModeBlocksWebsite(reddit, BLOCK_ALL_EXCEPT_SELECTED, it))
         }
