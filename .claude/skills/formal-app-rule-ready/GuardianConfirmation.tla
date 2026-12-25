@@ -9,12 +9,12 @@
 \* current check, and does neither side stay in "checking" without a timer?
 \*
 \* STEPS. One receiver handler on one main looper is one step. Work that leaves main and posts back
-\* is split in two: the service timeout delay (ARB:2552-2563, 3199), the guardian runtime refresh
-\* and the store read before the outcome handler (ARB:2708-2746, 2905-2942, both behind `work`),
+\* is split in two: the service timeout delay (ARB:2550-2561, 3197), the guardian runtime refresh
+\* and the store read before the outcome handler (ARB:2706-2744, 2903-2940, both behind `work`),
 \* and on the screen the suspending launch workflow (WF:117-189).
 \*
-\* CONNECTION = one AppRuleBlocker instance (ARB:506-509). Destroy drops the coordinator, the
-\* timeout job and every pending post (ARB:1711-1760). Receivers are registered only when ready and
+\* CONNECTION = one AppRuleBlocker instance (ARB:504-507). Destroy drops the coordinator, the
+\* timeout job and every pending post (ARB:1709-1758). Receivers are registered only when ready and
 \* unregistered at destroy, so a broadcast sent to a service that is not up is simply lost.
 \*
 \* DELIVERY. Fifo=TRUE: broadcasts arrive in send order, per direction. Fifo=FALSE: in any order.
@@ -30,8 +30,8 @@
 \*  - The refresh lane post and the store read post are one pending item (`work`). Both do nothing
 \*    unless the check is still current and CHECKING, which the handler step looks at again.
 \*  - The offer id is not modelled: a check has one outstanding offer (GAC:163-176).
-\*  - Not drawn: a late refresh failure ending an OFFERED check (ARB:2739-2743, only when the
-\*    connection is ending), an invalid receipt (ARB:2462-2476), and a second approval on the same
+\*  - Not drawn: a late refresh failure ending an OFFERED check (ARB:2737-2741, only when the
+\*    connection is ending), an invalid receipt (ARB:2460-2474), and a second approval on the same
 \*    screen after "time remaining" (one operation per screen request).
 \*  - onStart's repeated OPENED (GAA:745-750) is left out. The screen is never alive and stopped
 \*    except inside a recreate, because onStop finishes it (GAA:1814-1820).
@@ -42,9 +42,9 @@
 \*    theOldProcessDeathKeepsAScreenThatReturnedFromANewProcess).
 \*  - The timeout job, its fired posts and the pending evaluations are three booleans about the
 \*    CURRENT check. A post or evaluation of an earlier check does nothing when it runs: check ids
-\*    are never reused and every handler compares them (GAC:224-231, ARB:3226). The same argument
+\*    are never reused and every handler compares them (GAC:224-231, ARB:3224). The same argument
 \*    is why removing the generation comparison in `matches` changes nothing here: destroy drops the
-\*    posts (ARB:1747, 1757), and even a surviving one carries an old check id.
+\*    posts (ARB:1745, 1755), and even a surviving one carries an old check id.
 \*
 \* Break removes one code guard or code line (mutants). "none" is the code.
 EXTENDS Naturals, Sequences, Bags
@@ -60,7 +60,7 @@ CONSTANTS MaxCheck,   \* check ids 1..MaxCheck, never reused (newCheckId, a rand
 
 VARIABLES dead,    \* highest screen id whose process died (0 = none)
           svc,     \* the one live instance: connection number, up, owner screen, check, phase
-          tmr,     \* the timeout job is armed for the current check (ARB:318, one job)
+          tmr,     \* the timeout job is armed for the current check (ARB:316, one job)
           posted,  \* the current check's delay fired and its task is waiting on main
           work,    \* an evaluation of the current check is on the way back to main
           scr,     \* the screen's fields (id 0 = no screen)
@@ -249,7 +249,7 @@ ProcessDeath ==
     /\ scr' = NoScr /\ att' = NoAtt /\ toScr' = <<>>
     /\ UNCHANGED <<svc, tmr, posted, work, toSvc, nxt, g>>
 
-\* The service reopens the screen for the next denial (ARB:1119-1127) with a new request id.
+\* The service reopens the screen for the next denial (ARB:1117-1125) with a new request id.
 NewScreen ==
     /\ UNCHANGED dead
     /\ Live /\ scr.id = 0 /\ g.used = 1
@@ -298,11 +298,11 @@ Result(s, c, x) == ToScr(Msg("result", s, svc.conn, c, x))
 \* A check that ends or is replaced takes its timeout, post and evaluation with it.
 Drop == tmr' = FALSE /\ posted' = FALSE /\ work' = FALSE
 
-\* receiveGuardianScreenOpened (ARB:2211-2296).
-AsksConnection(m) ==                                                              \* ARB:2223, 2231
+\* receiveGuardianScreenOpened (ARB:2209-2294).
+AsksConnection(m) ==                                                              \* ARB:2221, 2229
     (m.k # 0 /\ m.k # svc.conn) \/ (svc.own = 0 /\ m.k # svc.conn)
-Replaces(m) == Break # "noReplace" /\ m.k = svc.conn /\ m.x = "replace" /\ svc.own = 1  \* ARB:2244-2253
-Rejected(m) ==                                                                    \* ARB:2254
+Replaces(m) == Break # "noReplace" /\ m.k = svc.conn /\ m.x = "replace" /\ svc.own = 1  \* ARB:2242-2251
+Rejected(m) ==                                                                    \* ARB:2252
     ~AsksConnection(m) /\ svc.own # 0 /\ svc.own # m.s /\ ~Replaces(m)
 
 SvcOpened(m) ==
@@ -316,18 +316,18 @@ SvcOpened(m) ==
             /\ UNCHANGED toScr
        ELSE /\ svc' = IF svc.own = m.s THEN svc
                       ELSE [svc EXCEPT !.own = m.s, !.lnk = Break # "noDeathLink" /\ m.s > dead, !.ck = 0, !.ph = "none"]
-            /\ IF svc.own # 0 /\ svc.own # m.s THEN Drop                         \* ARB:2258
+            /\ IF svc.own # 0 /\ svc.own # m.s THEN Drop                         \* ARB:2256
                ELSE UNCHANGED <<tmr, posted, work>>
             /\ toScr' = ToScr(Msg("registered", m.s, svc.conn, 0, ""))
 
-\* receiveGuardianScreenClosed (ARB:2310-2348).
+\* receiveGuardianScreenClosed (ARB:2308-2346).
 SvcClosed(m) ==
     /\ UNCHANGED toScr
     /\ IF (m.k = 0 \/ m.k = svc.conn) /\ svc.own = m.s
        THEN /\ svc' = [svc EXCEPT !.own = 0, !.lnk = FALSE, !.ck = 0, !.ph = "none"] /\ Drop
        ELSE IF Break = "noCloseOwner" /\ (m.k = 0 \/ m.k = svc.conn)
-       \* Without the guard (ARB:2325-2334) closeScreen still refuses (GAC:203), but the job is
-       \* cancelled (ARB:2344).
+       \* Without the guard (ARB:2323-2332) closeScreen still refuses (GAC:203), but the job is
+       \* cancelled (ARB:2342).
        THEN tmr' = FALSE /\ UNCHANGED <<svc, posted, work>>
        ELSE UNCHANGED <<svc, tmr, posted, work>>
 
@@ -337,31 +337,31 @@ Accepts(m) ==
       [] m.x = "retry"   -> svc.ck # 0 /\ (Break = "noBusy" \/ svc.ph # "checking") /\ m.c # svc.ck
       [] m.x = "recover" -> svc.ck = 0 \/ m.c # svc.ck
 
-\* receiveGuardianApprovalCheck (ARB:2438-2571).
+\* receiveGuardianApprovalCheck (ARB:2436-2569).
 SvcCheck(m) ==
     /\ UNCHANGED toScr
-    /\ IF /\ (Break = "noSvcConn" \/ m.k = svc.conn)                             \* ARB:2451
-          /\ svc.own = m.s                                                        \* ARB:2496-2510
+    /\ IF /\ (Break = "noSvcConn" \/ m.k = svc.conn)                             \* ARB:2449
+          /\ svc.own = m.s                                                        \* ARB:2494-2508
           /\ Accepts(m)
        THEN /\ svc' = [svc EXCEPT !.ck = m.c, !.ph = "checking"]
-            /\ tmr' = (Break # "svcNoTimer")                                     \* ARB:2551-2552
+            /\ tmr' = (Break # "svcNoTimer")                                     \* ARB:2549-2550
             /\ posted' = FALSE
-            /\ work' = TRUE                                                        \* ARB:2570
+            /\ work' = TRUE                                                        \* ARB:2568
        ELSE UNCHANGED <<svc, tmr, posted, work>>
 
-\* receiveGuardianOfferInvalidated (ARB:2573-2602).
+\* receiveGuardianOfferInvalidated (ARB:2571-2600).
 SvcInvalid(m) ==
     /\ UNCHANGED <<tmr, posted, toScr>>
     /\ IF m.k = svc.conn /\ svc.own = m.s /\ svc.ck = m.c /\ svc.ph = "offered"
        THEN svc' = [svc EXCEPT !.ph = "checking"] /\ work' = TRUE
        ELSE UNCHANGED <<svc, work>>
 
-\* failGuardianCheckIfCurrent (ARB:3173-3192) for the current check.
+\* failGuardianCheckIfCurrent (ARB:3171-3190) for the current check.
 Finish(x) ==
     /\ svc' = [svc EXCEPT !.ph = "finished"] /\ Drop
     /\ toScr' = Result(svc.own, svc.ck, x)
 
-\* receiveGuardianLaunchFailure (ARB:2604-2632).
+\* receiveGuardianLaunchFailure (ARB:2602-2630).
 SvcLaunchFail(m) ==
     IF m.k = svc.conn /\ svc.own = m.s /\ svc.ck = m.c /\ svc.ph \in {"checking", "offered"}
     THEN Finish("fail")
@@ -388,12 +388,12 @@ SvcReceive ==
                                /\ ~(svc.lnk /\ svc.own <= dead))]
     /\ UNCHANGED <<scr, att, nxt, once>>
 
-\* The evaluation comes back: handleGuardianApprovalEvaluation (ARB:2955-3020, 3022-3129).
+\* The evaluation comes back: handleGuardianApprovalEvaluation (ARB:2953-3018, 3020-3127).
 Handle ==
     /\ UNCHANGED dead
     /\ Live /\ svc.up /\ work
-    /\ IF svc.ph = "checking"                                                    \* ARB:3213-3228
-       THEN \/ /\ svc' = [svc EXCEPT !.ph = "offered"]                            \* ARB:3086
+    /\ IF svc.ph = "checking"                                                    \* ARB:3211-3226
+       THEN \/ /\ svc' = [svc EXCEPT !.ph = "offered"]                            \* ARB:3084
                /\ toScr' = Result(svc.own, svc.ck, "allow")
                /\ work' = FALSE /\ UNCHANGED <<tmr, posted>>
             \/ Finish("remain")
@@ -407,7 +407,7 @@ TimeoutFires ==
     /\ posted' = TRUE /\ tmr' = FALSE
     /\ UNCHANGED <<svc, work, scr, att, toSvc, toScr, nxt, once, g>>
 
-\* timeOutGuardianConfirmationIfCurrent (ARB:3199-3211, GAC:210-222).
+\* timeOutGuardianConfirmationIfCurrent (ARB:3197-3209, GAC:210-222).
 TimeoutRuns ==
     /\ UNCHANGED dead
     /\ Live /\ svc.up /\ posted
@@ -425,7 +425,7 @@ OwnerProcessDied ==
     /\ svc' = [svc EXCEPT !.own = 0, !.lnk = FALSE, !.ck = 0, !.ph = "none"] /\ Drop
     /\ UNCHANGED <<dead, scr, att, toSvc, toScr, nxt, once, g>>
 
-\* onDestroy (ARB:1711-1760).
+\* onDestroy (ARB:1709-1758).
 Destroy ==
     /\ UNCHANGED dead
     /\ Live /\ svc.up /\ svc.conn < MaxConn
@@ -434,7 +434,7 @@ Destroy ==
     /\ toSvc' = <<>>
     /\ UNCHANGED <<scr, att, toScr, nxt, once, g>>
 
-\* The next instance is ready and asks for the screen (ARB:781-789, one instance per connection).
+\* The next instance is ready and asks for the screen (ARB:779-787, one instance per connection).
 Connect ==
     /\ UNCHANGED dead
     /\ Live /\ ~svc.up
