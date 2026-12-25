@@ -19,7 +19,7 @@ Broadcast actions use companion constants (e.g. `ReelBlocker.INTENT_ACTION_REFRE
 ## Feature locations
 
 - `blockers/AppRuleBlocker.kt`: App limits through app rules. See [app-rule-enforcement.md](app-rule-enforcement.md).
-- `blockers/ReelBlocker.kt`: Instagram reels, YouTube shorts, and Facebook reels. Runs in the background worker.
+- `blockers/ReelBlocker.kt`: Instagram reels, YouTube shorts, and Facebook reels. Runs in the background worker, and again each time `ReelUsageTracker` saves the time of an open video, because a repeating video sends no events.
 - `blockers/KeywordBlocker.kt`: Blocks keywords based on website observations from `WebsiteUsageTracker`; does not scan screen text. Unsupported browser checks run in the background worker.
 - `blockers/FocusModeBlocker.kt`: Temporary app and keyword blocking during focus sessions.
 - `blockers/BrowserBlocker.kt` & `blockers/AntiUninstallBlocker.kt`: Browser navigation restrictions and device admin protection.
