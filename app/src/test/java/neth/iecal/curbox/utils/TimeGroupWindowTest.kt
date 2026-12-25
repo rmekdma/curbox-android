@@ -60,4 +60,36 @@ class TimeGroupWindowTest {
             config.nextChangeAfter(at(Calendar.MONDAY, 10, 0))
         )
     }
+
+    private fun everyday(interval: TimeInterval) =
+        AppTimeConfig(everydayIntervals = mutableListOf(interval))
+
+    @Test
+    fun earlyHoursOfAnOvernightWindowStartedTheNightBefore() {
+        val config = everyday(TimeInterval(22, 0, 2, 0))
+
+        assertEquals(
+            ActiveTimeGroupWindow(at(Calendar.MONDAY, 22, 0), at(Calendar.TUESDAY, 2, 0)),
+            config.activeWindow(at(Calendar.TUESDAY, 1, 0))
+        )
+        assertNull(config.activeWindow(at(Calendar.TUESDAY, 2, 0)))
+    }
+
+    @Test
+    fun aWindowEndingAtTwentyFourEndsAtTheNextMidnight() {
+        val config = everyday(TimeInterval(22, 0, 24, 0))
+
+        assertEquals(
+            ActiveTimeGroupWindow(at(Calendar.MONDAY, 22, 0), at(Calendar.TUESDAY, 0, 0)),
+            config.activeWindow(at(Calendar.MONDAY, 23, 59))
+        )
+    }
+
+    @Test
+    fun anIntervalThatStartsWhenItEndsIsNeverActive() {
+        val config = everyday(TimeInterval(9, 0, 9, 0))
+
+        assertNull(config.activeWindow(at(Calendar.MONDAY, 9, 0)))
+        assertNull(config.activeWindow(at(Calendar.MONDAY, 12, 0)))
+    }
 }

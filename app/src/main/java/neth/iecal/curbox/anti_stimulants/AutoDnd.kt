@@ -5,7 +5,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.data.models.AutoDndGroup
-import neth.iecal.curbox.data.models.TimeInterval
+import neth.iecal.curbox.data.models.silencesAt
 import neth.iecal.curbox.services.AppBlockerService
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.services.collectLatestFeatureSettings
@@ -55,10 +55,7 @@ class AutoDnd {
         for (group in autoDndGroups) {
             if (!group.autoTurnOnDnd) continue
 
-            val config = group.timeConfig
-            val intervals = if (config.isEveryday) config.everydayIntervals else config.dailyIntervals[currentDay]
-
-            if (intervals != null && intervals.any { isWithinInterval(currentMinutes, it) }) {
+            if (group.silencesAt(currentDay, currentMinutes)) {
                 shouldBeOn = true
                 break
             }
@@ -68,17 +65,6 @@ class AutoDnd {
     }
 
     fun isDndRequested(): Boolean = dndRequest.isOn
-
-    private fun isWithinInterval(currentMinutes: Int, interval: TimeInterval): Boolean {
-        val start = interval.startHour * 60 + interval.startMinute
-        val end = interval.endHour * 60 + interval.endMinute
-        return if (start <= end) {
-            currentMinutes in start until end
-        } else {
-            // Overnight interval
-            currentMinutes >= start || currentMinutes < end
-        }
-    }
 
     fun stop() {
         settingsJob?.cancel()

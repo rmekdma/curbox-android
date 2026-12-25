@@ -123,6 +123,39 @@ class ReelBlockerRestrictionComparatorTest {
         assertFalse(RestrictionComparator.reelBlocker(old, new))
     }
 
+    private fun allows(
+        blocker: ReelBlocker,
+        usedMillis: Long = 0,
+        count: Int = 0
+    ) = blocker.config.allowsReels(0, 12 * 60, { usedMillis }, { count })
+
+    @Test
+    fun anEmptyScheduleBlocksReels() {
+        assertFalse(allows(reels(allowed = hours())))
+    }
+
+    @Test
+    fun aUsageLimitOfZeroNeverBlocks() {
+        assertTrue(allows(reels(usageLimit = 0), usedMillis = 86_400_000))
+    }
+
+    @Test
+    fun aCountLimitOfZeroNeverBlocks() {
+        assertTrue(allows(reels(countLimit = 0), count = 10_000))
+    }
+
+    @Test
+    fun usedTimeBlocksFromTheLimitOn() {
+        assertTrue(allows(reels(usageLimit = 30), usedMillis = 1_799_999))
+        assertFalse(allows(reels(usageLimit = 30), usedMillis = 1_800_000))
+    }
+
+    @Test
+    fun countBlocksFromTheLimitOn() {
+        assertTrue(allows(reels(countLimit = 30), count = 29))
+        assertFalse(allows(reels(countLimit = 30), count = 30))
+    }
+
     @Test
     fun aChangeCalledStricterNeverAllowsWhatTheOldConfigBlocked() {
         val seed = 20261225L
