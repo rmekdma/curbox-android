@@ -230,7 +230,7 @@ class BlockOverlayCoordinator(
         }
     }
 
-    /** Lifts covers whose app has been missing for the whole grace period. */
+    /** Lifts covers whose app has been missing for the whole grace period, and checks the rest again. */
     fun onCheck(nowMs: Long) {
         missingSinceMs.entries.toList()
             .filter { nowMs - it.value >= liftGraceMs }
@@ -238,6 +238,9 @@ class BlockOverlayCoordinator(
                 missingSinceMs.remove(packageName)
                 uncover(packageName)
             }
+        // The timer and [nowMs] use different clocks, so a check can come 1ms early. On a quiet
+        // screen nothing else would check again, and the cover would stay over Home.
+        missingSinceMs.values.minOrNull()?.let { scheduleCheck(it + liftGraceMs - nowMs) }
     }
 
     /** Removes every cover. Covers removed this way are remembered for the next unlock. */
