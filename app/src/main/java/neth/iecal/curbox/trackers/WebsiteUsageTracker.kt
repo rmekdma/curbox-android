@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.collectFeatureSettings
+import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.WebsiteStatsDao
@@ -54,6 +55,7 @@ class WebsiteUsageTracker {
     private val heartbeat = object : Runnable {
         override fun run() {
             saveSession()
+            scope.launch { containFeatureStep { followFrontApp() } }
             mainHandler.postDelayed(this, HEARTBEAT_MS)
         }
     }
@@ -148,7 +150,7 @@ class WebsiteUsageTracker {
         val packageName = event.packageName?.toString() ?: return
         
         if (!URL_BAR_ID_LIST.containsKey(packageName)) {
-            mainHandler.post { leaveCurrentWebsite() }
+            followFrontApp()
             return
         }
 
@@ -167,6 +169,20 @@ class WebsiteUsageTracker {
         // The listener goes Back, which would hit the other app when this browser is not in front.
         if (rootNode.packageName?.toString() == packageName) reportSeen(siteInfo)
         mainHandler.post { observeWebsite(packageName, siteInfo) }
+    }
+
+    /**
+     * Ends the site when its browser is not in front, and starts the one that is. A keyboard, a notification
+     * or the clock also send events, and a still page sends none, so an event alone tells neither.
+     */
+    private fun followFrontApp() {
+        val rootNode = service.rootInActiveWindow
+        val frontPackage = rootNode?.packageName?.toString()
+        val siteInfo = if (frontPackage != null) readSite(frontPackage, rootNode, event = null) else null
+        mainHandler.post {
+            if (frontPackage != currentPackage) leaveCurrentWebsite()
+            if (frontPackage != null && siteInfo != null) observeWebsite(frontPackage, siteInfo)
+        }
     }
 
     /**
