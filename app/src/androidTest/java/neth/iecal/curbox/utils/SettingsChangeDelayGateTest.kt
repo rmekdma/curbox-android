@@ -4,7 +4,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.google.gson.Gson
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import neth.iecal.curbox.data.models.AppGroup
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleSnapshot
@@ -15,7 +14,6 @@ import neth.iecal.curbox.data.models.KeywordBlocker
 import neth.iecal.curbox.data.models.MindfulMessageConfig
 import neth.iecal.curbox.data.models.ReelBlocker
 import neth.iecal.curbox.data.models.ReelBlockerConfig
-import neth.iecal.curbox.data.models.ScheduledUsageConfig
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.data.models.SettingsChangeDelayConfig
 import neth.iecal.curbox.data.models.UiHiderConfig
@@ -50,30 +48,12 @@ class SettingsChangeDelayGateTest(private val field: GatedSettingsField) {
 
     companion object {
         private const val DELAY_MINUTES = 60
-        private val activeSchedule = ScheduledUsageConfig()
 
         @JvmStatic
         @Parameterized.Parameters(name = "{0}")
         fun fields(): List<GatedSettingsField> = GatedSettingsField.values().toList()
 
         private fun caseFor(field: GatedSettingsField): GateCase = when (field) {
-            GatedSettingsField.APP_GROUPS -> GateCase(
-                seed = {
-                    it.copy(
-                        blockedAppGroups = listOf(
-                            AppGroup(
-                                id = "legacy-group",
-                                name = "Legacy group",
-                                selectedPackages = listOf("com.example.legacy"),
-                                config = activeSchedule,
-                                isActive = true
-                            )
-                        )
-                    )
-                },
-                weaken = { it.updateAppGroups(emptyList()) },
-                value = { it.blockedAppGroups }
-            )
             GatedSettingsField.APP_RULES -> GateCase(
                 seed = {
                     it.copy(

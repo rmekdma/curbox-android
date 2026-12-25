@@ -560,7 +560,6 @@
     <string name="change_delay_cancelled_toast">Se canceló el cambio en espera. No cambió nada.</string>
     <string name="change_delay_pending_note">Si hago un cambio más estricto en la misma herramienta mientras hay uno en espera, ese cambio en espera se descarta.</string>
     <string name="change_delay_help_popup">Cuando esto está activo, cualquier cambio que debilite una regla espera antes de funcionar. Eso me da tiempo para cambiar de opinión.</string>
-    <string name="change_delay_field_app_groups">Bloqueador de apps</string>
     <string name="change_delay_field_auto_dnd">No molestar automático</string>
     <string name="change_delay_field_reel_blocker">Bloqueador de reels</string>
     <string name="change_delay_field_keyword_blocker">Bloqueador de palabras clave</string>

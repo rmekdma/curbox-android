@@ -560,7 +560,6 @@
     <string name="change_delay_cancelled_toast">待機中だった変更はキャンセルされました。何も変わっていません。</string>
     <string name="change_delay_pending_note">待機中の変更がある間に同じツールでより厳しい変更を行うと、その待機中の変更は破棄されます。</string>
     <string name="change_delay_help_popup">これがオンのとき、ルールを緩める変更は有効になる前に待機します。これにより気持ちを変える時間ができます。</string>
-    <string name="change_delay_field_app_groups">アプリブロッカー</string>
     <string name="change_delay_field_auto_dnd">自動おやすみモード</string>
     <string name="change_delay_field_reel_blocker">リールブロッカー</string>
     <string name="change_delay_field_keyword_blocker">キーワードブロッカー</string>

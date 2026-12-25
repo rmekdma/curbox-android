@@ -238,7 +238,10 @@ class GsonSerializer<T>(
     }
 }
 
-private class ScheduledUsageConfigMigration(
+// Stored by v4.4.0 and older as a pending change's field. No GatedSettingsField has this name now.
+private const val LEGACY_APP_GROUPS_FIELD = "APP_GROUPS"
+
+internal class ScheduledUsageConfigMigration(
     private val gson: Gson
 ) : DataMigration<Settings> {
     override suspend fun shouldMigrate(currentData: Settings): Boolean {
@@ -257,9 +260,9 @@ private class ScheduledUsageConfigMigration(
         val upgradedGroups = LegacyAppRuleMigration.sanitizeForMigration(
             currentData.blockedAppGroups
         ).upgradeLegacyAppGroupConfigs(gson)
-        val migratedSnapshot = if (
+        val isFirstMigration =
             currentData.appRuleMigrationVersion < LegacyAppRuleMigration.CURRENT_VERSION
-        ) {
+        val migratedSnapshot = if (isFirstMigration) {
             LegacyAppRuleMigration.migrate(upgradedGroups, currentData.appRuleSnapshot, now)
         } else {
             currentData.appRuleSnapshot
@@ -270,8 +273,10 @@ private class ScheduledUsageConfigMigration(
         // already-neutral entry and convert the legacy one only when it is the sole request.
         val pendingChanges = currentData.settingsChangeDelayConfig2.pendingChanges
         val hasNeutralPending = pendingChanges.any { it.field == GatedSettingsField.APP_RULES.name }
+        // Converting imports every old group again, which brings back deleted rules and replaces
+        // the user's own. After the first migration the request is dropped instead.
         val convertedLegacyPending = pendingChanges
-            .firstOrNull { it.field == GatedSettingsField.APP_GROUPS.name }
+            .firstOrNull { isFirstMigration && it.field == LEGACY_APP_GROUPS_FIELD }
             ?.let { change ->
                 val groups = parseAppGroups(change.newValueJson)
                     ?.let(LegacyAppRuleMigration::sanitizeForMigration)
@@ -290,7 +295,7 @@ private class ScheduledUsageConfigMigration(
         val upgradedPending = buildList {
             pendingChanges.forEach { change ->
                 when (change.field) {
-                    GatedSettingsField.APP_GROUPS.name -> Unit
+                    LEGACY_APP_GROUPS_FIELD -> Unit
                     GatedSettingsField.KEYWORD_BLOCKER.name -> {
                         val config = parseKeywordBlocker(change.newValueJson)
                             ?: return@forEach
@@ -322,8 +327,8 @@ private class ScheduledUsageConfigMigration(
     private fun pendingChangeNeedsMigration(change: PendingSettingsChange): Boolean =
         when (change.field) {
             // The legacy editor is no longer a runtime path.  Any old pending APP_GROUPS value
-            // must be converted to the neutral snapshot before the next due-apply sweep.
-            GatedSettingsField.APP_GROUPS.name -> true
+            // must be converted or dropped before the next due-apply sweep.
+            LEGACY_APP_GROUPS_FIELD -> true
             GatedSettingsField.KEYWORD_BLOCKER.name ->
                 parseKeywordBlocker(change.newValueJson)
                     ?.keywordGroups
@@ -379,10 +384,6 @@ class DataStoreManager(private val context: Context) {
      * Settings editors should use this flow; blockers must keep using [settings].
      */
     val settingsForEditing = settings.map(::overlayPendingChanges)
-
-    suspend fun updateAppGroups(newGroups: List<AppGroup>) {
-        updateGated(GatedSettingsField.APP_GROUPS) { newGroups }
-    }
 
     /**
      * Writes groups and rules as one validated restriction snapshot. Invalid references are
@@ -861,14 +862,6 @@ class DataStoreManager(private val context: Context) {
             val gate = SettingsChangeGate(current)
 
             val remoteWithLocalRuntime = remote.copy(
-                blockedAppGroups = remote.blockedAppGroups.map { group ->
-                    group.copy(
-                        temporarilyDisabledUntilMs = current.blockedAppGroups
-                            .find { it.id == group.id }
-                            ?.temporarilyDisabledUntilMs
-                            ?: 0L
-                    )
-                },
                 reelBlockerConfig = remote.reelBlockerConfig.copy(
                     temporarilyDisabledUntilMs = current.reelBlockerConfig.temporarilyDisabledUntilMs
                 ),
@@ -914,6 +907,7 @@ class DataStoreManager(private val context: Context) {
                 mindfulMessageConfig = current.mindfulMessageConfig,
                 uiHiderConfig = current.uiHiderConfig,
                 appRuleSnapshot = current.appRuleSnapshot,
+                appRuleMigrationVersion = current.appRuleMigrationVersion,
                 useDayResetHour = current.useDayResetHour,
                 useDayResetMinute = current.useDayResetMinute,
                 useDayGenerationStartedAtMs = current.useDayGenerationStartedAtMs,
@@ -1341,12 +1335,6 @@ class DataStoreManager(private val context: Context) {
     private fun withFieldValue(settings: Settings, field: GatedSettingsField, valueJson: String): Settings? {
         return runCatching {
             when (field) {
-                GatedSettingsField.APP_GROUPS -> settings.copy(
-                    blockedAppGroups = gson.fromJson<List<AppGroup>>(
-                        valueJson,
-                        object : TypeToken<List<AppGroup>>() {}.type
-                    ).upgradeLegacyAppGroupConfigs(gson)
-                )
                 GatedSettingsField.APP_RULES -> settings.copy(
                     appRuleSnapshot = gson.fromJson(
                         valueJson,
@@ -1401,7 +1389,6 @@ class DataStoreManager(private val context: Context) {
     private fun syncedFieldValueJson(settings: Settings, field: GatedSettingsField): String? =
         runCatching {
             val value: Any = when (field) {
-                GatedSettingsField.APP_GROUPS -> settings.blockedAppGroups
                 GatedSettingsField.APP_RULES -> settings.appRuleSnapshot
                 GatedSettingsField.AUTO_DND_GROUPS -> settings.autoDndGroups
                 GatedSettingsField.REEL_BLOCKER -> settings.reelBlockerConfig

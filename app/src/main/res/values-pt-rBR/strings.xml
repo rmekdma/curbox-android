@@ -560,7 +560,6 @@
     <string name="change_delay_cancelled_toast">A mudança em espera foi cancelada. Nada mudou.</string>
     <string name="change_delay_pending_note">Se eu fizer uma mudança mais rígida na mesma ferramenta enquanto uma está esperando, essa mudança em espera é descartada.</string>
     <string name="change_delay_help_popup">Quando isso está ativo, qualquer mudança que enfraqueça uma regra espera antes de valer. Isso me dá tempo para mudar de ideia.</string>
-    <string name="change_delay_field_app_groups">Bloqueador de apps</string>
     <string name="change_delay_field_auto_dnd">Não perturbe automático</string>
     <string name="change_delay_field_reel_blocker">Bloqueador de reels</string>
     <string name="change_delay_field_keyword_blocker">Bloqueador de palavras-chave</string>

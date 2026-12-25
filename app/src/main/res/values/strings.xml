@@ -1340,7 +1340,6 @@
     <string name="change_delay_cancelled_toast">The waiting change was cancelled. Nothing changed.</string>
     <string name="change_delay_pending_note">If you make a stricter change to the same tool while a change is waiting, the waiting change is removed.</string>
     <string name="change_delay_help_popup">When enabled, changes that weaken a rule wait before they apply. This gives you time to reconsider them.</string>
-    <string name="change_delay_field_app_groups">App group</string>
     <string name="change_delay_field_app_rules">App rules</string>
     <string name="app_rules_title">App rules</string>
     <string name="app_rules_subtitle">Reusable app groups with one daily allowance</string>
