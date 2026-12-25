@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +27,7 @@ class GrayScaleFilter : BaseBlocker() {
 
     companion object {
         const val INTENT_ACTION_REFRESH_GRAYSCALE = "neth.iecal.curbox.refresh.grayscale"
+        private const val SECOND_LOOK_MS = 500L
         private const val TARGET_EVENTS_MASK = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
     }
 
@@ -36,6 +36,7 @@ class GrayScaleFilter : BaseBlocker() {
     private var ignoredGrayScalePackages: List<String> = listOf()
     private var lastPackageName: String? = null
     private var lastAppliedGrayscale = false
+    private var frontLookPending = false
     private var settingsJob: Job? = null
     private val scope = featureScope(Dispatchers.IO)
     private val handler = Handler(Looper.getMainLooper())
@@ -46,18 +47,40 @@ class GrayScaleFilter : BaseBlocker() {
     fun doGrayscaleCheck(event: AccessibilityEvent?) {
         if (event == null || (event.eventType and TARGET_EVENTS_MASK) == 0) return
 
-        val currentPackageName = event.packageName?.toString() ?: return
-        
-        // Skip check if it's the same package or system UI or keyboard
-        // We don't skip Curbox here because we want to disable grayscale when user is in the app
-        if (currentPackageName == lastPackageName || 
-            currentPackageName == "com.android.systemui" ||
-            ignoredGrayScalePackages.contains(currentPackageName)) return
-
-        lastPackageName = currentPackageName
-
-        applyGrayscale(currentPackageName, shouldGrayscale(currentPackageName))
+        val eventPackage = event.packageName?.toString() ?: return
+        if (eventPackage == lastPackageName || isIgnored(eventPackage)) return
+        // The other half of a split screen can send signals all the time, so a signal only asks to
+        // look at the app in front. The second look is for a window that is still changing, and
+        // for the signals skipped in between.
+        if (frontLookPending) return
+        frontLookPending = true
+        followAppInFront()
+        handler.postDelayed(secondLook, SECOND_LOOK_MS)
     }
+
+    private val secondLook = Runnable {
+        frontLookPending = false
+        followAppInFront()
+    }
+
+    /** Off the main thread, because reading the window waits up to 5 seconds for an app that hangs. */
+    private fun followAppInFront() {
+        scope.launch {
+            containFeatureStep {
+                val packageName = service.rootInActiveWindow?.packageName?.toString()
+                if (packageName != null) handler.post { containFeatureStep { switchTo(packageName) } }
+            }
+        }
+    }
+
+    private fun switchTo(packageName: String) {
+        if (packageName == lastPackageName || isIgnored(packageName)) return
+        lastPackageName = packageName
+        applyGrayscale(packageName, shouldGrayscale(packageName))
+    }
+
+    private fun isIgnored(packageName: String): Boolean =
+        packageName == "com.android.systemui" || packageName in ignoredGrayScalePackages
 
     private fun shouldGrayscale(packageName: String): Boolean {
         val now = Calendar.getInstance()
@@ -106,20 +129,8 @@ class GrayScaleFilter : BaseBlocker() {
                 
                 // Force a check for the current package to apply changes immediately
                 handler.post {
-                    try {
-                        val currentPackage = service.rootInActiveWindow?.packageName?.toString()
-                        if (currentPackage != null) {
-                            lastPackageName = null // Reset to force re-check
-                            @Suppress("DEPRECATION")
-                            val dummyEvent = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
-                            dummyEvent.packageName = currentPackage
-                            doGrayscaleCheck(dummyEvent)
-                            @Suppress("DEPRECATION")
-                            dummyEvent.recycle()
-                        }
-                    } catch (e: Exception) {
-                        Log.e("GrayScaleFilter", "Error in forced re-check", e)
-                    }
+                    lastPackageName = null // Reset to force re-check
+                    followAppInFront()
                 }
             }
         }
@@ -159,7 +170,11 @@ class GrayScaleFilter : BaseBlocker() {
                     INTENT_ACTION_REFRESH_GRAYSCALE -> setup(service)
                     Intent.ACTION_TIME_TICK,
                     Intent.ACTION_TIME_CHANGED,
-                    Intent.ACTION_TIMEZONE_CHANGED -> recheckLastPackage()
+                    Intent.ACTION_TIMEZONE_CHANGED -> {
+                        // Moving between two still halves of a split screen may send no signal.
+                        followAppInFront()
+                        recheckLastPackage()
+                    }
                 }
             }
         }
