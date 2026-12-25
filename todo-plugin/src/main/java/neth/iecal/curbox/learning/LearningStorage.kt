@@ -42,8 +42,7 @@ class LearningStorage(host: PluginHost, fake: Boolean) : LearningStore {
         return requireNotNull(gson.fromJson(root, StoredLearning::class.java))
     }
 
-    /** Runs a settings transaction only while this registration and session remain current. */
-    suspend fun <T> withRegistration(scope: TodoRegistrationScope, action: suspend () -> T): T? {
+    override suspend fun <T> withRegistration(scope: TodoRegistrationScope, action: suspend () -> T): T? {
         var result: T? = null
         stateStore.updateData { raw ->
             if (scope.isCurrent(document(raw))) result = action()

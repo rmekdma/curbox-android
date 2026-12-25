@@ -1,8 +1,8 @@
 package neth.iecal.todo
 
 /** Looks up all subscribed subject reports for one child and date, failing if any duration is unavailable. */
-class TodoAwardLookup(private val api: TodoApi) {
-    fun minutes(session: TodoSession, childName: String, date: String, expectedSubjects: Map<Subject, String>? = null): Long {
+internal class TodoAwardLookup(private val api: RecoveringTodoApi) {
+    suspend fun minutes(session: TodoSession, childName: String, date: String, expectedSubjects: Map<Subject, String>? = null): Long {
         val child = api.catalog(session).singleOrNull { it.name == childName }
             ?: throw TodoApiException(kind = LearningFailure.INVALID_DATA)
         if (child.userIds.isEmpty()) throw TodoApiException(kind = LearningFailure.INVALID_DATA)

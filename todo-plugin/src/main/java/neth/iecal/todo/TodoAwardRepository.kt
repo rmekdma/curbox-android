@@ -5,7 +5,6 @@ import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import neth.iecal.curbox.learning.LearningStorage
 import neth.iecal.curbox.learning.TodoRegistrationScope
 import neth.iecal.plugin.AdditionalTimeOffer
 import neth.iecal.plugin.AdditionalTimeProvider
@@ -17,12 +16,14 @@ import java.time.format.DateTimeFormatter
 /** Loads reports and prepares state changes for the host's atomic time transactions. */
 class TodoAwardRepository(
     private val host: PluginTimeHost,
-    private val storage: LearningStorage,
-    private val api: TodoApi,
+    private val storage: LearningStore,
+    api: TodoApi,
     private val displayName: String,
     private val onFailure: (Throwable) -> Unit = {},
-    private val settlementApi: TodoApi = api
+    settlementApi: TodoApi = api
 ) : AdditionalTimeProvider {
+    private val recoveringApi = RecoveringTodoApi(api, storage, System::currentTimeMillis)
+    private val recoveringSettlementApi = RecoveringTodoApi(settlementApi, storage, System::currentTimeMillis)
     private val gson = Gson()
     private fun decode(raw: String?): TodoAwardState = if (raw.isNullOrBlank()) TodoAwardState() else
         requireNotNull(gson.fromJson(raw, TodoAwardState::class.java))
@@ -46,7 +47,7 @@ class TodoAwardRepository(
         val scope = TodoRegistrationScope.capture(storage.read(), link.childName) ?: return@withContext null
         if (scope.accountId != link.accountId) return@withContext null
         val date = LocalDate.parse(before.useDayId).format(DateTimeFormatter.BASIC_ISO_DATE)
-        val reported = TodoAwardLookup(api).minutes(storage.readSession(scope.sessionRef), link.childName, date, scope.subjects)
+        val reported = TodoAwardLookup(recoveringApi).minutes(storage.readSession(scope.sessionRef), link.childName, date, scope.subjects)
         if (!scope.isCurrent(storage.read()) || host.read() != before) return@withContext null
         val basis = TodoAwardBasis.capture(state, ruleId, before.useDayId, reported) ?: return@withContext null
         AdditionalTimeOffer(displayName, basis.availableMinutes, basis.availableMinutes, before,
@@ -74,7 +75,7 @@ class TodoAwardRepository(
         for (day in days) {
             if (state.pending.none { it.connection == link && it.useDayId == day }) continue
             val reported = try {
-                TodoAwardLookup(settlementApi).minutes(storage.readSession(scope.sessionRef), link.childName,
+                TodoAwardLookup(recoveringSettlementApi).minutes(storage.readSession(scope.sessionRef), link.childName,
                     LocalDate.parse(day).format(DateTimeFormatter.BASIC_ISO_DATE), scope.subjects)
             } catch (e: CancellationException) {
                 throw e

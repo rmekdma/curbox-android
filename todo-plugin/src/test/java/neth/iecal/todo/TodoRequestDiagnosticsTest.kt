@@ -81,7 +81,7 @@ class TodoRequestDiagnosticsTest {
             override fun catalog(session: TodoSession): List<TodoChild> = throw TodoApiException(kind = LearningFailure.NETWORK)
             override fun report(session: TodoSession, subject: Subject, userId: String, date: String): DailyReport = error("unused")
         }, diagnostics, "settlement")
-        assertThrows(TodoApiException::class.java) { TodoAwardLookup(api).minutes(TodoSession("account", "token"), "child", "20261125") }
+        assertThrows(TodoApiException::class.java) { awardMinutes(api, TodoSession("account", "token"), "child", "20261125") }
         assertEquals(listOf("1970-01-01T00:00:00.456Z settlement_catalog request start", "1970-01-01T00:00:00.456Z settlement_catalog request failure NETWORK"), records)
     }
     @Test fun `requests outside the diagnostic window are not recorded`() {
