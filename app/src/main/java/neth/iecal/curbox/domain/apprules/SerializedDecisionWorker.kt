@@ -228,8 +228,7 @@ data class RecheckPlanUpdate(
 /** Internal measurement of queued and currently executing worker work. */
 internal data class WorkerDrainSnapshot(
     val queuedWork: Int,
-    val inFlightWork: Int,
-    val inFlightDurableWork: Int
+    val inFlightWork: Int
 ) {
     val hasWork: Boolean
         get() = queuedWork > 0 || inFlightWork > 0
@@ -288,7 +287,6 @@ class SerializedDecisionWorker internal constructor(
     private val requests = Channel<Work>(Channel.UNLIMITED)
     private val queuedWorkCount = AtomicInteger(0)
     private val inFlightWorkCount = AtomicInteger(0)
-    private val inFlightDurableWorkCount = AtomicInteger(0)
     private val stateLock = Any()
     private val pendingUsageResetPackages = mutableSetOf<String>()
     private val wallClockBoundaries = mutableMapOf<String, Long>()
@@ -342,7 +340,6 @@ class SerializedDecisionWorker internal constructor(
         try {
             for (work in requests) {
                 inFlightWorkCount.incrementAndGet()
-                inFlightDurableWorkCount.incrementAndGet()
                 queuedWorkCount.decrementAndGet()
                 try {
                     when (work) {
@@ -359,7 +356,6 @@ class SerializedDecisionWorker internal constructor(
                 } catch (error: Throwable) {
                     reportNonFatal(error)
                 } finally {
-                    inFlightDurableWorkCount.decrementAndGet()
                     inFlightWorkCount.decrementAndGet()
                 }
             }
@@ -460,8 +456,7 @@ class SerializedDecisionWorker internal constructor(
 
     internal fun drainSnapshot(): WorkerDrainSnapshot = WorkerDrainSnapshot(
         queuedWork = queuedWorkCount.get(),
-        inFlightWork = inFlightWorkCount.get(),
-        inFlightDurableWork = inFlightDurableWorkCount.get()
+        inFlightWork = inFlightWorkCount.get()
     )
 
     /**
