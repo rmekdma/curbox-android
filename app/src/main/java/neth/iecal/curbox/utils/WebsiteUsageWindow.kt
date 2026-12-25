@@ -7,6 +7,11 @@ import java.time.ZoneId
 import kotlin.math.roundToLong
 
 object WebsiteUsageWindow {
+    /**
+     * Website time of [rows] since [startMs]. [endMs] is now, so everything stored in the running
+     * hour was used before it. Only the hour in which the window starts is counted by its share,
+     * because a row keeps no finer time than the hour.
+     */
     fun sum(rows: Collection<WebsiteStatsEntity>, startMs: Long, endMs: Long): Long {
         if (endMs <= startMs) return 0L
         val zone = ZoneId.systemDefault()
@@ -27,10 +32,10 @@ object WebsiteUsageWindow {
                 val bucketStart = date.atTime(hour, 0).atZone(zone).toInstant().toEpochMilli()
                 val bucketEnd = date.atTime(hour, 0).plusHours(1)
                     .atZone(zone).toInstant().toEpochMilli()
-                val overlap = (minOf(endMs, bucketEnd) - maxOf(startMs, bucketStart))
-                    .coerceAtLeast(0L)
+                val usedUntil = minOf(endMs, bucketEnd)
+                val overlap = (usedUntil - maxOf(startMs, bucketStart)).coerceAtLeast(0L)
                 if (overlap > 0L) {
-                    total += buckets[hour] * (overlap.toDouble() / (bucketEnd - bucketStart))
+                    total += buckets[hour] * (overlap.toDouble() / (usedUntil - bucketStart))
                 }
             }
         }

@@ -42,10 +42,24 @@ class WebsiteUsageWindowTest {
     }
 
     @Test
-    fun anHourCutByTheWindowCountsItsShare() {
+    fun theHourInWhichTheWindowStartsCountsItsShare() {
         val rows = listOf(row(9 to 60_000, 10 to 40_000))
 
-        assertEquals(40_000L, WebsiteUsageWindow.sum(rows, at(9, 30), at(10, 15)))
+        assertEquals(70_000L, WebsiteUsageWindow.sum(rows, at(9, 30), at(11)))
+    }
+
+    @Test
+    fun theRunningHourCountsInFull() {
+        val rows = listOf(row(10 to 60_000))
+
+        assertEquals(60_000L, WebsiteUsageWindow.sum(rows, at(0), at(10, 10)))
+    }
+
+    @Test
+    fun aWindowThatStartedInTheRunningHourCountsItsShareOfTheTimeSoFar() {
+        val rows = listOf(row(10 to 60_000))
+
+        assertEquals(40_000L, WebsiteUsageWindow.sum(rows, at(10, 10), at(10, 30)))
     }
 
     @Test
