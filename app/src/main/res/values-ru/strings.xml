@@ -560,7 +560,6 @@
     <string name="change_delay_cancelled_toast">Ожидавшее изменение отменено. Ничего не изменилось.</string>
     <string name="change_delay_pending_note">Если я вношу более строгое изменение в тот же инструмент, пока другое ожидает, это ожидающее изменение отбрасывается.</string>
     <string name="change_delay_help_popup">Когда это включено, любое изменение, ослабляющее правило, ждёт перед тем, как начать действовать. Это даёт мне время передумать.</string>
-    <string name="change_delay_field_app_groups">Блокировщик приложений</string>
     <string name="change_delay_field_auto_dnd">Авто «Не беспокоить»</string>
     <string name="change_delay_field_reel_blocker">Блокировщик коротких видео</string>
     <string name="change_delay_field_keyword_blocker">Блокировщик по ключевым словам</string>

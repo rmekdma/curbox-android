@@ -6,7 +6,6 @@ package neth.iecal.curbox.data.models
  * that was saved under the old name.
  */
 enum class GatedSettingsField {
-    APP_GROUPS,
     APP_RULES,
     AUTO_DND_GROUPS,
     REEL_BLOCKER,

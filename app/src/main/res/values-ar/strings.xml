@@ -560,7 +560,6 @@
     <string name="change_delay_cancelled_toast">تم إلغاء التغيير المنتظر. لم يتغير شيء.</string>
     <string name="change_delay_pending_note">إذا أجريت تغييرًا أكثر صرامة على الأداة نفسها بينما هناك تغيير ينتظر، يُحذف ذلك التغيير المنتظر.</string>
     <string name="change_delay_help_popup">عند تفعيل هذا، أي تغيير يضعف قاعدة ما ينتظر قبل أن يبدأ العمل. هذا يمنحني وقتًا لتغيير رأيي.</string>
-    <string name="change_delay_field_app_groups">حاجب التطبيقات</string>
     <string name="change_delay_field_auto_dnd">عدم الإزعاج التلقائي</string>
     <string name="change_delay_field_reel_blocker">حاجب الفيديوهات القصيرة</string>
     <string name="change_delay_field_keyword_blocker">حاجب الكلمات المفتاحية</string>

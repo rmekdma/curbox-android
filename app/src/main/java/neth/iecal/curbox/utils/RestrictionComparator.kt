@@ -3,7 +3,6 @@ package neth.iecal.curbox.utils
 import com.google.gson.Gson
 import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
 import neth.iecal.curbox.data.models.AppBlockingType
-import neth.iecal.curbox.data.models.AppGroup
 import neth.iecal.curbox.data.models.AppTimeConfig
 import neth.iecal.curbox.data.models.AppUsageConfig
 import neth.iecal.curbox.data.models.AppRule
@@ -57,8 +56,6 @@ object RestrictionComparator {
     ): Boolean {
         return try {
             when (field) {
-                GatedSettingsField.APP_GROUPS ->
-                    appGroups(current.blockedAppGroups, proposed.blockedAppGroups)
                 GatedSettingsField.APP_RULES ->
                     appRuleSnapshots(
                         current.appRuleSnapshot,
@@ -103,13 +100,6 @@ object RestrictionComparator {
         // Turning this off is itself a reduction, so it has to earn its own way past the gate
         val tamperGateOk = !old.requireTamperProtectionOff || new.requireTamperProtectionOff
         return timeOk && tamperGateOk
-    }
-
-    fun appGroups(old: List<AppGroup>, new: List<AppGroup>): Boolean {
-        return old.filter { it.isActive }.all { o ->
-            val n = new.find { it.id == o.id } ?: return@all false
-            appGroup(o, n)
-        }
     }
 
     /**
@@ -313,16 +303,6 @@ object RestrictionComparator {
             ?.map(String::trim)
             ?.filter(String::isNotEmpty)
             ?.toSet()
-
-    private fun appGroup(o: AppGroup, n: AppGroup): Boolean {
-        if (!n.isActive) return false
-        if (!n.selectedPackages.containsAll(o.selectedPackages)) return false
-        if (!warningConfig(o.warningScreenConfig, n.warningScreenConfig)) return false
-        val oldConfig = o.config ?: return false
-        val newConfig = n.config ?: return false
-        return appTimeCoverageSameOrWider(oldConfig.schedule, newConfig.schedule) &&
-            usageLimitSameOrLower(oldConfig.usage, newConfig.usage)
-    }
 
     fun keywordBlocker(old: KeywordBlocker, new: KeywordBlocker): Boolean {
         if (!old.isActive) return true

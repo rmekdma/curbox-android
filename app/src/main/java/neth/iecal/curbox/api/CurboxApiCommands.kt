@@ -118,12 +118,6 @@ object CurboxApiCommands {
             val updatedSnapshot = snapshot.copy(appRules = updatedRules)
             dataStore.updateAppRuleSnapshot(updatedSnapshot)
         }
-        if (settings.blockedAppGroups.any { it.id == groupId }) {
-            val updated = settings.blockedAppGroups.map {
-                if (it.id == groupId) it.copy(isActive = enable) else it
-            }
-            dataStore.updateAppGroups(updated)
-        }
     }
 
     private fun ruleTargetsGroup(rule: neth.iecal.curbox.data.models.AppRule, groupId: String, neutralId: String): Boolean {
@@ -246,28 +240,17 @@ object CurboxApiCommands {
 
             ApiList.APP_BLOCKER_GROUPS -> {
                 val snapshot = settings.appRuleSnapshot
-                if (snapshot.appGroups.isNotEmpty()) {
-                    snapshot.appGroups.map { g ->
-                        val matchingRules = snapshot.appRules.filter { r ->
-                            r.appGroupId == g.id || r.effectiveScope().includedGroupIds.contains(g.id)
-                        }
-                        val isActive = if (matchingRules.isEmpty()) true else matchingRules.any { it.isActive }
-                        linkedMapOf(
-                            "id" to g.id,
-                            "name" to g.name,
-                            "isActive" to isActive,
-                            "apps" to g.selectedPackages.size
-                        )
+                snapshot.appGroups.map { g ->
+                    val matchingRules = snapshot.appRules.filter { r ->
+                        r.appGroupId == g.id || r.effectiveScope().includedGroupIds.contains(g.id)
                     }
-                } else {
-                    settings.blockedAppGroups.map { g ->
-                        linkedMapOf(
-                            "id" to g.id,
-                            "name" to g.name,
-                            "isActive" to g.isActive,
-                            "apps" to g.selectedPackages.size
-                        )
-                    }
+                    val isActive = if (matchingRules.isEmpty()) true else matchingRules.any { it.isActive }
+                    linkedMapOf(
+                        "id" to g.id,
+                        "name" to g.name,
+                        "isActive" to isActive,
+                        "apps" to g.selectedPackages.size
+                    )
                 }
             }
 

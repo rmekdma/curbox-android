@@ -187,6 +187,8 @@ api?.query("SCREENTIME_TODAY") // {"screentime":"73"}
 
 Returns a JSON array (an object for `STATUS`), or `null` when not allowed or the kind is unknown.
 Use the group lists to find the `id` you pass back as `target` in `execute`.
+`APP_BLOCKER_GROUPS` lists the app groups that app rules use. A group id saved from version 4.0 or
+older still works as a `target` and finds its imported group.
 
 | Kind | Each item |
 | --- | --- |
