@@ -31,11 +31,13 @@ class ReelUsageTracker {
     private lateinit var dao: ReelUsageStatsDao
     private lateinit var crashLogger: CrashLogger
     private lateinit var powerManager: PowerManager
+    private lateinit var service: BaseBlockingService
     private var heartbeatJob: Job? = null
     private var activePackage: String? = null
     private var lastTickElapsedMs = 0L
 
     fun setup(service: BaseBlockingService) {
+        this.service = service
         dao = AppDatabase.getInstance(service).reelUsageStatsDao()
         crashLogger = CrashLogger(service)
         powerManager = service.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -45,12 +47,8 @@ class ReelUsageTracker {
                 delay(HEARTBEAT_MS)
                 containFeatureStep {
                     stateMutex.withLock {
-                        if (powerManager.isInteractive) {
-                            flushActiveTime()
-                        } else {
-                            flushActiveTime()
-                            activePackage = null
-                        }
+                        flushActiveTime()
+                        if (!powerManager.isInteractive || anotherAppIsInFront()) activePackage = null
                     }
                 }
             }
@@ -67,11 +65,20 @@ class ReelUsageTracker {
                     activePackage = packageName
                     lastTickElapsedMs = SystemClock.elapsedRealtime()
                 }
-            } else if (activePackage != null) {
+            } else if (activePackage != null && (packageName == activePackage || anotherAppIsInFront())) {
                 flushActiveTime()
                 activePackage = null
             }
         }
+    }
+
+    /**
+     * A video that repeats sends no events, while the clock, a notification or Curbox's own counter do.
+     * So an event from another package alone does not mean the video was left.
+     */
+    private fun anotherAppIsInFront(): Boolean {
+        val frontPackage = service.rootInActiveWindow?.packageName?.toString()
+        return frontPackage != null && frontPackage != activePackage
     }
 
     fun onReelCounted(packageName: String) {
