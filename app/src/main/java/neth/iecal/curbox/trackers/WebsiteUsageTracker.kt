@@ -8,7 +8,6 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.collectFeatureSettings
 import neth.iecal.curbox.services.containFeatureStep
@@ -50,7 +49,6 @@ class WebsiteUsageTracker {
     private var onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
     private var onWebsiteSeen: (urlIdentifier: String) -> Unit = {}
 
-    private var recheckJob: Job? = null
     @Volatile private var trackingEnabled = true
 
     private val heartbeat = object : Runnable {
@@ -76,11 +74,11 @@ class WebsiteUsageTracker {
         this.onWebsiteObserved = onWebsiteObserved
         val db = AppDatabase.getInstance(service)
         this.websiteStatsDao = db.websiteStatsDao()
-        startObservingRecheckTime()
+        startObservingTrackingSetting()
         mainHandler.postDelayed(heartbeat, HEARTBEAT_MS)
     }
 
-    private fun startObservingRecheckTime() {
+    private fun startObservingTrackingSetting() {
         scope.launch {
             collectFeatureSettings(service.dataStoreManager.settings) { settings ->
                 val enabled = settings.isWebsiteUsageTrackingEnabled
@@ -92,27 +90,20 @@ class WebsiteUsageTracker {
                         !wasEnabled -> resumeUsageSession()
                     }
                 }
-                val nextRecheck = settings.nextWebsiteRecheckTime
-                if (nextRecheck > System.currentTimeMillis()) {
-                    scheduleRecheck(nextRecheck)
-                }
             }
         }
     }
 
-    private fun scheduleRecheck(recheckTime: Long) {
-        recheckJob?.cancel()
-        recheckJob = scope.launch {
-            val delayMs = recheckTime - System.currentTimeMillis()
-            if (delayMs > 0) {
-                kotlinx.coroutines.delay(delayMs)
-                AppLog.d("WebsiteUsageTracker", "Executing scheduled recheck")
-                mainHandler.post {
-                    saveSession()
-                    emitCurrentObservation()
-                }
-            }
-        }
+    private val recheck = Runnable {
+        AppLog.d("WebsiteUsageTracker", "Executing scheduled recheck")
+        saveSession()
+        emitCurrentObservation()
+    }
+
+    /** Saves the time of the open site and reports the site again at [timeMs], in place of an earlier request. */
+    fun recheckAt(timeMs: Long) {
+        mainHandler.removeCallbacks(recheck)
+        mainHandler.postDelayed(recheck, timeMs - System.currentTimeMillis())
     }
 
     private fun filterOutUrlFromPlainText(inputText: String?): String? {
@@ -415,7 +406,7 @@ class WebsiteUsageTracker {
 
     fun onDestroy() {
         mainHandler.removeCallbacks(heartbeat)
-        recheckJob?.cancel()
+        mainHandler.removeCallbacks(recheck)
         // Stores the last stretch and clears the site, so a later recheck has nothing to add.
         // The scope stays alive because that store runs on it.
         leaveCurrentWebsite()

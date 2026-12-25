@@ -66,7 +66,6 @@ class SettingsMeaningRatchetTest {
         "restoreDueTemporaryAppGroups" to "잠시 끈 제한을 다시 켠다",
         "updateUsageTrackerIgnoredApps" to "사용 기록 표시에만 쓴다",
         "updateReelCounterOverlayConfig" to "횟수 표시의 모양",
-        "updateNextWebsiteRecheckTime" to "실행 상태",
         "updateAntiUninstallConfig" to "삭제 방지는 자기 해제 절차가 있다",
         "updateServiceProtectionConfig" to "접근성 보호는 사용 제한이 아니다",
         // 다시 시작한 사용일은 쓴 시간을 새로 센다. 지연에 넣을지는 아직 정하지 않았다.

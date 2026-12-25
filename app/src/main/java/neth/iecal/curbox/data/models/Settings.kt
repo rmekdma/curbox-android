@@ -25,6 +25,7 @@ data class Settings(
     val mindfulMessageConfig: MindfulMessageConfig = MindfulMessageConfig(),
     val uiHiderConfig: UiHiderConfig = UiHiderConfig(),
     val reelCounterOverlayConfig: ReelCounterOverlayConfig = ReelCounterOverlayConfig(),
+    /** No longer used. Kept so that the stored settings keep their shape. */
     val nextWebsiteRecheckTime: Long = 0L,
     val serviceProtectionConfig: ServiceProtectionConfig = ServiceProtectionConfig(),
     val antiUninstallConfig2: AntiUninstallConfig = AntiUninstallConfig(),

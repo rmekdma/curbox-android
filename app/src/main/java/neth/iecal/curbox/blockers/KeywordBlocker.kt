@@ -81,6 +81,7 @@ class KeywordBlocker : BaseBlocker() {
     private var lastBlockedTarget = ""
     private var blockSuppressedUntil = 0L
     @Volatile private var lastWebsiteObservation: WebsiteObservation? = null
+    @Volatile private var scheduleRecheck: (timeMs: Long) -> Unit = {}
 
     fun compileKeywords(keywords: Collection<String>): Pair<List<Regex>, List<String>> =
         KeywordMatcher.compileKeywords(keywords)
@@ -202,9 +203,7 @@ class KeywordBlocker : BaseBlocker() {
             if (recheck > now && (soonest == 0L || recheck < soonest)) soonest = recheck
         }
         if (soonest > now) {
-            scope.launch {
-                service.dataStoreManager.updateNextWebsiteRecheckTime(soonest)
-            }
+            scheduleRecheck(soonest)
         }
     }
 
@@ -281,8 +280,7 @@ class KeywordBlocker : BaseBlocker() {
         }
     }
 
-    // Returns when this group should next be re-checked (0 if no re-check is needed). The caller is
-    // responsible for persisting the soonest value across all matched groups.
+    // Returns when this group should next be re-checked (0 if no re-check is needed).
     private fun computeNextRecheck(group: KeywordGroup): Long {
         val now = System.currentTimeMillis()
         val config = group.config ?: return 0L
@@ -315,8 +313,10 @@ class KeywordBlocker : BaseBlocker() {
 
     private var configJob: Job? = null
 
-    fun setupBlocker(service: BaseBlockingService) {
+    /** [scheduleRecheck] asks for the open website to reach [onWebsiteObserved] again at that wall clock time. */
+    fun setupBlocker(service: BaseBlockingService, scheduleRecheck: (timeMs: Long) -> Unit = {}) {
         this.service = service
+        this.scheduleRecheck = scheduleRecheck
         this.browserBlocker = BrowserBlocker(service)
         this.prefs = service.getSharedPreferences("keyword_blocker_prefs", Context.MODE_PRIVATE)
         if (!::notificationManager.isInitialized) {
@@ -515,7 +515,7 @@ class KeywordBlocker : BaseBlocker() {
         override fun onReceive(context: Context?, intent: Intent?) {
             containFeatureStep {
                 when (intent?.action) {
-                    INTENT_ACTION_REFRESH_CONFIG -> setupBlocker(service)
+                    INTENT_ACTION_REFRESH_CONFIG -> setupBlocker(service, scheduleRecheck)
                     INTENT_ACTION_REFRESH_KEYWORD_BLOCKER_COOLDOWN -> handleCooldownIntent(intent)
                 }
             }
