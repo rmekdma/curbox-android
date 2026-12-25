@@ -1,7 +1,7 @@
 ---- MODULE GuardianDismissal ----
 \* Guardian auto-dismiss freshness (ticket R1, .scratch/architecture-test-cleanup/issues/R1-*.md).
 \* One connection, steady state: the connection is ready (ARB isReadyForChecks assumed TRUE), a
-\* guardian screen is OPEN (owner exists, ARB:2748-2757) and its confirmation is CHECKING or has
+\* guardian screen is OPEN (owner exists, ARB:2748-2759) and its confirmation is CHECKING or has
 \* timed out. ARB and SDW line numbers = the sync commit in SKILL.md (c1b-c..e removed runtimeLock, decisionWorkerLock, wakeSchedulerLock and the coordinator lock; no step changed). DS: and BootReceiver: line numbers are f461393e: 40912b72 removed those broadcasts, so they describe only the PairBcast=TRUE rows (Current, cur-*). Config B is publishGuardianDismissal + guardianDismissalIntent (ba355401). ARB = blockers/AppRuleBlocker.kt, SDW =
 \* domain/apprules/SerializedDecisionWorker.kt, DS = utils/DataStore.kt.
 \*

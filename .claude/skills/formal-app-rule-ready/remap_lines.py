@@ -19,8 +19,6 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TARGET_FILES = ["SettingsOwner.tla", "GuardianDismissal.tla", "GuardianConfirmation.tla", "SKILL.md",
-                "checks-SettingsOwner.tsv", "checks-GuardianDismissal.tsv", "checks-GuardianConfirmation.tsv"]
 # SKILL.md sections whose line numbers belong to the commit they name, not to the sync commit.
 PINNED_HEADINGS = ("## 실행", "## sync commit", "## 폐기한", "## `results", "## 위치", "### GuardianDismissal sync")
 # Prefix -> file under app/src/main. A file name (with or without .kt) means the same as its short key.
@@ -142,7 +140,8 @@ def main():
         sys.exit(__doc__)
     maps = line_maps(args[0])
     moved, flagged, unknown = [], [], []
-    for name in TARGET_FILES:
+    names = [p.name for glob in ("*.tla", "checks-*.tsv") for p in sorted(folder.glob(glob))]
+    for name in names + ["SKILL.md"]:  # globs: a new spec must not be skipped
         path = folder / name
         if not path.exists():
             sys.exit(f"missing target file: {path}")

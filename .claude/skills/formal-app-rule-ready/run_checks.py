@@ -155,8 +155,9 @@ def lint(rows, running=frozenset()):
                 problems.append(f"results: {r[0]} {r[1]} has no entry in results/{spec_name}.tsv")
             elif tuple(cols[2:5]) != r[2:5]:
                 problems.append(f"results: {r[0]} {r[1]} differs from its row in constants, check or expect")
-        problems += [f"results: results/{spec_name}.tsv keeps {k[0]} {k[1]}, which has no row"
-                     for k in tracked if k not in {r[:2] for r in spec_rows}]
+        if not any(r[:2] in running for r in spec_rows):  # a run rewrites the table without it
+            problems += [f"results: results/{spec_name}.tsv keeps {k[0]} {k[1]}, which has no row"
+                         for k in tracked if k not in {r[:2] for r in spec_rows}]
 
     recorded = re.search(r"SHA-256은 `([0-9a-f]{64})`", skill)
     if not recorded:

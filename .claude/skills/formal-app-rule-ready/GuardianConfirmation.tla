@@ -320,7 +320,7 @@ SvcOpened(m) ==
                ELSE UNCHANGED <<tmr, posted, work>>
             /\ toScr' = ToScr(Msg("registered", m.s, svc.conn, 0, ""))
 
-\* receiveGuardianScreenClosed (ARB:2310-2337).
+\* receiveGuardianScreenClosed (ARB:2310-2348).
 SvcClosed(m) ==
     /\ UNCHANGED toScr
     /\ IF (m.k = 0 \/ m.k = svc.conn) /\ svc.own = m.s
@@ -434,7 +434,7 @@ Destroy ==
     /\ toSvc' = <<>>
     /\ UNCHANGED <<scr, att, toScr, nxt, once, g>>
 
-\* The next instance is ready and asks for the screen (ARB:781-790, one instance per connection).
+\* The next instance is ready and asks for the screen (ARB:781-789, one instance per connection).
 Connect ==
     /\ UNCHANGED dead
     /\ Live /\ ~svc.up

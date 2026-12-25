@@ -192,7 +192,7 @@ line은 sync commit 기준이다.
 | `SvcReceive` | ARB: `receiveGuardianScreenOpened` 2211, closed 2310, `receiveGuardianApprovalCheck` 2438, offer invalidated 2573, launch failure 2604. GAC:52-208 |
 | `Handle` | ARB:2708-2746, 2905-2942, 2955-3129 (refresh lane과 저장소 읽기 뒤의 post를 한 항목 `work`로 묶었다) |
 | `TimeoutFires`, `TimeoutRuns` | ARB:2552-2563, `timeOutGuardianConfirmationIfCurrent` 3199 |
-| `Destroy`, `Connect` | ARB: `onDestroy` 1711, 새 instance의 `STATE_REQUEST` 781-790 |
+| `Destroy`, `Connect` | ARB: `onDestroy` 1711, 새 instance의 `STATE_REQUEST` 781-789 |
 
 ### GuardianConfirmation 가정과 한계
 
