@@ -189,12 +189,18 @@ function Restore-DeviceAccessibilitySettings($AccessibilitySettings) {
     }
 }
 
+# Before 7.3, PowerShell passes a native argument without escaping the double quotes in it.
+function ConvertTo-NativeArgument([string]$Value) {
+    if ($PSVersionTable.PSVersion -ge [version]'7.3') { return $Value }
+    return $Value -replace '(\\*)"', '$1$1\"'
+}
+
 function Invoke-TestDeviceShell([string]$Command) {
     if ($script:DeviceTestShellHandler -is [scriptblock]) {
         & $script:DeviceTestShellHandler $Command | Out-Null
         return
     }
-    adb shell $Command | Out-Null
+    adb shell (ConvertTo-NativeArgument $Command) | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "adb shell failed ($LASTEXITCODE): $Command" }
 }
 
@@ -202,7 +208,7 @@ function Get-TestDeviceShellOutput([string]$Command) {
     if ($script:DeviceTestShellOutputHandler -is [scriptblock]) {
         return (& $script:DeviceTestShellOutputHandler $Command | Out-String).TrimEnd()
     }
-    return (adb shell $Command | Out-String).TrimEnd()
+    return (adb shell (ConvertTo-NativeArgument $Command) | Out-String).TrimEnd()
 }
 
 function Get-ActivityTaskStateFromDump([string]$Dump, [string]$PackageName, [string]$ActivityName) {

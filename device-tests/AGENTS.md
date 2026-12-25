@@ -44,7 +44,7 @@ An existing blocking activity (`GuardianApprovalActivity` or `WarningActivity`) 
 >
 > - Wait for a denial with `Wait-ForDenialFlow`, with `$sinceMs = Get-TestDeviceEpochTimeMs` taken right before the launch, so a guardian screen left over from an earlier step cannot pass. Do not use a fixed `Start-Sleep` plus one `Assert-WindowFocus`.
 > - Never assert that the denied app is in front after a denial. After an approval (`GuardianApprovalOfferLaunchWorkflow`) the app is started again, so waiting for the target focus there is still right.
-> - Any accessibility overlay counts as a block overlay. The debug device prints `ty=ACCESSIBILITY_OVERLAY`, the test device prints `ty=2032`. Quote device shell arguments with single quotes only: PowerShell 5.1 drops double quotes from `adb` arguments. A check that expects 0 overlays needs a sample of 1 or more from the same run (`Start-TestAppSamplingBlockOverlay`).
+> - Any accessibility overlay counts as a block overlay. The debug device prints `ty=ACCESSIBILITY_OVERLAY`, the test device prints `ty=2032`. Send a device command that contains double quotes through `Invoke-TestDeviceShell` or `Get-TestDeviceShellOutput`: PowerShell 5.1 drops them from a bare `adb shell` call. A check that expects 0 overlays needs a sample of 1 or more from the same run (`Start-TestAppSamplingBlockOverlay`).
 > - A step that sends Home and relaunches right away races the 300ms timer, so wait 1 second after Home.
 > - The scripts that moved to `Wait-ForDenialFlow` passed on the test device on 2026-12-22 at `22354864`, except `test-device-deep-sleep.ps1`, which still needs a run there.
 

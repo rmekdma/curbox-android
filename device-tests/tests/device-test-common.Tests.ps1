@@ -564,6 +564,24 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
         }
     }
 
+    Context "Device shell command quoting" {
+        # git prints each argument a native program really received, in single quotes.
+        $nativeEcho = { git rev-parse --sq-quote @args }
+        BeforeEach {
+            $script:DeviceTestShellOutputHandler = $null
+            Set-Item -Path Function:\adb -Value $nativeEcho -Force
+        }
+        AfterEach { Set-Item -Path Function:\adb -Value $offlineAdbStub -Force }
+        It "hands JSON to adb with its double quotes" {
+            Get-TestDeviceShellOutput -Command 'call --arg {"name": ["Child 1"]}' |
+                Should Be ' ''shell'' ''call --arg {"name": ["Child 1"]}'''
+        }
+        It "keeps a backslash in front of a double quote" {
+            Get-TestDeviceShellOutput -Command 'echo {"text": "a \"b\" c\d"}' |
+                Should Be ' ''shell'' ''echo {"text": "a \"b\" c\d"}'''
+        }
+    }
+
     Context "Get-DeviceAccessibilityRestoreCommands" {
         It "restores the captured secure settings exactly" {
             $state = [PSCustomObject]@{
