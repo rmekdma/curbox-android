@@ -1562,7 +1562,7 @@ class AppRuleBlocker(
     ) {
         checkOwner("publishLiveNotification")
         if (readEssentialPackages != null) {
-            writeEssentialPackages(readEssentialPackages)
+            essentialPackages = readEssentialPackages
         }
         val candidate = if (isReadyForChecks() &&
             recheckGeneration.get() == generation &&
@@ -3462,18 +3462,11 @@ class AppRuleBlocker(
         }
     }
 
-    /** Main thread only. False after destroy, when nothing is stored. */
-    private fun writeEssentialPackages(packages: Set<String>): Boolean {
-        checkOwner("writeEssentialPackages")
-        if (destroyed) return false
-        essentialPackages = packages
-        return true
-    }
-
     /** Main thread only: reads and stores in one step for callers that already run on main. */
     private fun readEssentialPackagesForEvaluation(): Set<String> {
-        val packages = readEssentialPackagesValue() ?: return essentialPackages
-        return if (writeEssentialPackages(packages)) packages else essentialPackages
+        checkOwner("readEssentialPackagesForEvaluation")
+        readEssentialPackagesValue()?.let { essentialPackages = it }
+        return essentialPackages
     }
 
     /**
