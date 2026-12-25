@@ -75,7 +75,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val snapshots = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         val global = snapshotWithGlobalDeny().appRules.single()
         val applied = AppRuleSnapshot(
@@ -154,7 +153,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
@@ -236,7 +234,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         setField(blocker, "currentForegroundPackage", PACKAGE)
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
@@ -295,7 +292,6 @@ class AppRuleBlockerRecheckTest {
         )
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithTargetAllowance())
 
@@ -361,7 +357,6 @@ class AppRuleBlockerRecheckTest {
         )
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val now = System.currentTimeMillis()
         val useDayId = ConfigurableUseDayCalculator().idAt(now)
         setField(
@@ -425,7 +420,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
@@ -500,7 +494,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         setField(blocker, "overrideState", overrideState)
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         // The target rule allows nothing by itself, so only the guardian remainder keeps it open.
@@ -529,39 +522,6 @@ class AppRuleBlockerRecheckTest {
             "the recheck at the end of the guardian time must cover the app " +
                 "(covers=${overlay.shown.size}, scheduled=${scheduler.scheduledKeys()})",
             awaitCondition { overlay.isCovered(PACKAGE) }
-        )
-        destroyOnMain(blocker)
-    }
-
-    @Test
-    fun allAppsRuleEvaluatesCurrentPackageWhenLauncherListingOmitsIt() {
-        val service = RecordingService().also { it.attach(InstrumentationContext.context) }
-        service.lastBackPressTimeStamp = 0L
-        val blocker = AppRuleBlocker().apply {
-            screenInteractiveProvider = { true }
-            keyguardLockedProvider = { false }
-        }
-        installObservation(blocker, emptyWindowObservation({ true }, { false }))
-        val repository = EmptySessionRepository()
-        val launchablePackages = setOf("com.example.other")
-        val packageReader = AppRulePackageScopeReader(
-            launchableReader = { launchablePackages },
-            essentialReader = { emptySet() }
-        )
-        setField(blocker, "service", service)
-        val overlay = installRecordingBlockOverlay(blocker)
-        setField(blocker, "sessionRepository", repository)
-        setField(blocker, "enforcement", AppRuleEnforcement(repository))
-        setField(blocker, "setupReady", true)
-        setField(blocker, "packageScopeReader", packageReader)
-        onMain { invokePrivate(blocker, "refreshPackageScope") }
-        val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
-        coordinator.accept(snapshotWithGlobalDeny())
-
-        sendWindowEventOnMain(blocker)
-        assertTrue(
-            "an all-apps rule must include the current package even when the launcher listing omits it",
-            awaitCondition { overlay.shown.isNotEmpty() }
         )
         destroyOnMain(blocker)
     }
@@ -744,7 +704,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         setField(blocker, "overrideState", overrideState)
         // The screen sees one app at a time, so the test moves the screen from A to B between events.
         val onScreen = java.util.concurrent.atomic.AtomicReference(PACKAGE)
@@ -812,7 +771,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
@@ -886,7 +844,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
@@ -927,7 +884,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
@@ -980,7 +936,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
@@ -1030,7 +985,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
         onMain {
@@ -1101,7 +1055,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
@@ -1524,7 +1477,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val snapshots = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         snapshots.accept(snapshotWithGlobalDeny())
         val requestId = "guardian-close"
@@ -1703,7 +1655,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         setField(blocker, "suspendedForegroundPackage", PACKAGE)
         setField(blocker, "foregroundEvidenceSuspended", true)
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
@@ -1767,7 +1718,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         setField(blocker, "suspendedForegroundPackage", PACKAGE)
         setField(blocker, "foregroundEvidenceSuspended", true)
 
@@ -1846,7 +1796,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(OTHER_PACKAGE))
         setField(blocker, "overrideState", overrideState)
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithSpentTargetAllowance())
@@ -1923,7 +1872,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(OTHER_PACKAGE))
         setField(blocker, "overrideState", overrideState)
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithSpentTargetAllowance())
@@ -1974,7 +1922,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
@@ -2020,7 +1967,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithSplitAllowances())
 
@@ -2150,7 +2096,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", requiredPackages)
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         check(coordinator.accept(snapshot)) { "deterministic split-screen snapshot was rejected" }
 
@@ -2274,7 +2219,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(OTHER_PACKAGE))
 
         // The known app is denied, so every read of the screen shows its cover once more.
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
@@ -2377,7 +2321,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
@@ -2462,7 +2405,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
@@ -2545,7 +2487,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         check(coordinator.accept(snapshotDenyingAllFromTenToOneMinutePast()))
 
@@ -2620,7 +2561,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
@@ -2864,7 +2804,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         check(coordinator.accept(snapshotWithTargetAllowance()))
 
@@ -2943,7 +2882,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         setField(blocker, "currentForegroundPackage", PACKAGE)
         val evidenceModule = getField(blocker, "foregroundEvidenceModule")!!
         evidenceModule.javaClass.getDeclaredField("lastRealSignal").apply {
@@ -3024,7 +2962,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
         setField(blocker, "currentForegroundPackage", PACKAGE)
         // One minute of allowance and no usage yet, so the worker's boundary is one minute away.
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
@@ -3149,7 +3086,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE, OTHER_PACKAGE))
 
         onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 60_000L, 60_000L, 0L) }
         val oldToken = scheduledAlarmToken(blocker)
@@ -3233,7 +3169,6 @@ class AppRuleBlockerRecheckTest {
             setField(blocker, "sessionRepository", repository)
             setField(blocker, "enforcement", AppRuleEnforcement(repository))
             setField(blocker, "setupReady", true)
-            setField(blocker, "launchablePackages", setOf(PACKAGE))
             setField(blocker, "foregroundEvidenceSuspended", suspended)
             if (suspended) setField(blocker, "suspendedForegroundPackage", PACKAGE)
 
@@ -3312,7 +3247,6 @@ class AppRuleBlockerRecheckTest {
             setField(blocker, "sessionRepository", repository)
             setField(blocker, "enforcement", AppRuleEnforcement(repository))
             setField(blocker, "setupReady", true)
-            setField(blocker, "launchablePackages", setOf(PACKAGE))
             val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
             coordinator.accept(snapshotWithGlobalDeny())
 
@@ -3365,7 +3299,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
@@ -3432,7 +3365,6 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "sessionRepository", repository)
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(PACKAGE))
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         check(coordinator.accept(snapshot))
         fun emit(rules: AppRuleSnapshot) = onMain {

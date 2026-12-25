@@ -129,8 +129,6 @@ class EssentialAppsAfterAppInstallTest {
         Fixture(allowedMinutes = 1L).use { fixture ->
             val applied = AtomicInteger()
             fixture.blocker.runtimePublicationBeforeWorkerHandoff = { applied.incrementAndGet() }
-            fixture.launchable = setOf(OTHER_APP, "com.example.newapp")
-
             fixture.reportPackageChange()
 
             assertEquals(0, applied.get())
@@ -276,7 +274,6 @@ class EssentialAppsAfterAppInstallTest {
         @Volatile private var front: String? = null
         @Volatile var essential = essentialAtStart
         @Volatile var essentialReadFails = false
-        @Volatile var launchable = setOf(OTHER_APP)
         private val essentialReads = AtomicInteger()
         val windows = RecordingBlockOverlayWindows()
         private val effects = RecordingEffects()
@@ -295,7 +292,7 @@ class EssentialAppsAfterAppInstallTest {
                         settingsInput = settings,
                         sessionRepository = sessions,
                         packageScopeReader = AppRulePackageScopeReader(
-                            launchableReader = { launchable },
+                            launchableReader = { setOf(OTHER_APP) },
                             essentialReader = {
                                 essentialReads.incrementAndGet()
                                 check(!essentialReadFails) { "essential apps are unavailable" }

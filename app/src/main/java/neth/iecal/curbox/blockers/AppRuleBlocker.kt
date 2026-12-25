@@ -29,7 +29,6 @@ import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -225,7 +224,6 @@ class AppRuleBlocker(
      * be overtaken by an older one. It is a field, not a companion, so a destroyed blocker with
      * a slow read cannot hold up the next blocker.
      */
-    @OptIn(ExperimentalCoroutinesApi::class)
     private val refreshLane = Dispatchers.IO.limitedParallelism(1)
 
     /**
@@ -321,7 +319,6 @@ class AppRuleBlocker(
     private val guardianEvaluationTestGate =
         GuardianEvaluationTestGate(this, { service }, ::logNonFatal)
 
-    @Volatile private var launchablePackages: Set<String> = emptySet()
     @Volatile private var essentialPackages: Set<String> = emptySet()
     /**
      * Main thread. [essentialPackages] as the decision worker last got it. The field above can
@@ -385,7 +382,6 @@ class AppRuleBlocker(
         val resetTime: UseDayResetTime,
         val useDayGenerationStartedAtMs: Long,
         val overrideState: AppRuleOverrideState,
-        val launchablePackages: Set<String>,
         val generation: Long
     )
 
@@ -847,6 +843,11 @@ class AppRuleBlocker(
                     decisionOutcomeSinkObserver?.invoke(outcome)
                     // The whole body moves together so outcomes keep their arrival order.
                     postToOwner("decision outcome") {
+                    // Every outcome passes here, so a new kind cannot act for an ended connection
+                    // or a replaced worker. Revision and the rest differ by kind and stay below.
+                    if (!isReadyForChecks() || !workerInstanceMatches(workerInstanceToken)) {
+                        return@postToOwner
+                    }
                     when (outcome) {
                         is DecisionOutcome.EnforcementOutcome -> {
                             applyBlockOverlay(outcome, workerInstanceToken)
@@ -867,8 +868,7 @@ class AppRuleBlocker(
                             )
                         }
                         is DecisionOutcome.RestBoundaryReady -> {
-                            if (isReadyForChecks() && workerInstanceMatches(workerInstanceToken) &&
-                                outcome.lifecycleGeneration == currentLifecycleGeneration() &&
+                            if (outcome.lifecycleGeneration == currentLifecycleGeneration() &&
                                 outcome.runtimeRevision == latestRuntimeRevision
                             ) {
                                 if (outcome.dueAtWallMs == null) cancelScheduledRecheck(REST_WAKE_KEY)
@@ -889,7 +889,7 @@ class AppRuleBlocker(
                             )
                         }
                         is DecisionOutcome.SettlementFinished -> {
-                            onSettlementFinished(workerInstanceToken, outcome)
+                            onSettlementFinished(outcome)
                         }
                     }
                     }
@@ -954,7 +954,6 @@ class AppRuleBlocker(
             resetTime = resetTime,
             useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
             overrideState = overrideState,
-            launchablePackages = launchablePackages,
             evidencePolicy = ForegroundEvidencePolicySnapshot(
                 essentialPackages = essentialPackages +
                     setOf(servicePackageName, Constants.SYSTEM_UI_PACKAGE_NAME)
@@ -1551,7 +1550,6 @@ class AppRuleBlocker(
                     zone = java.time.ZoneId.systemDefault(),
                     useDayCalculator = calculator,
                     useDayGenerationStartedAtMs = runtime.useDayGenerationStartedAtMs,
-                    availablePackages = runtime.launchablePackages,
                     essentialExcludedPackages = evaluationEssentialPackages,
                     overrides = runtime.overrideState
                 )
@@ -1570,7 +1568,6 @@ class AppRuleBlocker(
                             membershipResolver.targetPackagesAt(
                                 rule = rule,
                                 atMs = now,
-                                launchablePackages = runtime.launchablePackages,
                                 essentialExcludedPackages = evaluationEssentialPackages,
                                 foregroundPackageFallback = notificationForeground
                             )
@@ -2046,13 +2043,7 @@ class AppRuleBlocker(
         }
     }
 
-    private fun onSettlementFinished(
-        workerInstanceToken: AppRuleWorkerInstanceToken,
-        outcome: DecisionOutcome.SettlementFinished
-    ) {
-        if (!isReadyForChecks() || !workerInstanceMatches(workerInstanceToken)) {
-            return
-        }
+    private fun onSettlementFinished(outcome: DecisionOutcome.SettlementFinished) {
         if (outcome.succeeded && outcome.result?.committed == true) {
             noteSettlementStored(outcome.request.wallClockMs)
             startPluginSettlement()
@@ -2702,7 +2693,7 @@ class AppRuleBlocker(
     /**
      * The one place a guardian trigger is started from. The refresh waits for [refreshLane], so
      * it runs on IO, and its failure ends the check from the owner. [refreshLane] stays because
-     * the package receiver writes the app list on it and does not publish, so the lane is
+     * the package receiver writes the essential apps on it and does not publish, so the lane is
      * what puts this trigger's publication after that write.
      */
     private fun launchGuardianRuntimeRefresh(
@@ -3487,7 +3478,7 @@ class AppRuleBlocker(
             containFeatureStep(report = ::logNonFatal) {
                 if (!isReadyForChecks()) return
                 val connectionGeneration = lifecycleGeneration.get()
-                // A new launchable app is part of an all-apps scope without requiring a rule edit.
+                // An installed or removed app can change the essential apps without a rule edit.
                 scope.launch {
                     try {
                         if (!isReadyForChecks(connectionGeneration)) return@launch
@@ -3533,7 +3524,7 @@ class AppRuleBlocker(
     )
 
     /**
-     * Reads the package sets where it is called. With [writeOnOwner] the sets are written by a
+     * Reads the essential packages where it is called. With [writeOnOwner] they are written by a
      * main looper task posted before the caller's later publication, so the post order keeps the
      * write ahead of it. The result is then always false because nothing has changed yet.
      * [afterSuccessfulWrite] runs in that task, and not after a failed read.
@@ -3546,39 +3537,30 @@ class AppRuleBlocker(
         if (!::service.isInitialized) return false
         if (connectionGeneration != null && !isReadyForChecks(connectionGeneration)) return false
         val reader = packageScopeReader ?: return false
-        fun commit(
-            launchable: Set<String>?,
-            essential: Set<String>,
-            afterWrite: () -> Unit = {}
-        ): Boolean {
+        fun commit(essential: Set<String>, afterWrite: () -> Unit = {}): Boolean {
             if (!writeOnOwner) {
-                return writePackageScope(launchable, essential, connectionGeneration)
+                return writePackageScope(essential, connectionGeneration)
             }
             postToOwner("package scope") {
-                writePackageScope(launchable, essential, connectionGeneration)
+                writePackageScope(essential, connectionGeneration)
                 afterWrite()
             }
             return false
         }
         return try {
-            // Read both sets before publishing either one so a transient PackageManager failure
-            // cannot expose a half-updated all-apps scope.
-            val nextLaunchable = reader.readLaunchablePackages()
-            val nextEssential = reader.readEssentialPackages()
-            commit(nextLaunchable, nextEssential, afterSuccessfulWrite)
+            commit(reader.readEssentialPackages(), afterSuccessfulWrite)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            // Keep the last successful launcher listing. Only the always-safe exclusions need a
-            // conservative fallback when the package provider is unavailable.
+            // Only the always-safe exclusions need a conservative fallback when the package
+            // provider is unavailable.
             logNonFatal(error)
-            commit(null, setOf(service.packageName, Constants.SYSTEM_UI_PACKAGE_NAME))
+            commit(setOf(service.packageName, Constants.SYSTEM_UI_PACKAGE_NAME))
         }
     }
 
-    /** A null [launchable] keeps the current launcher listing. Returns true when a set changed. */
+    /** Returns true when the essential packages changed. */
     private fun writePackageScope(
-        launchable: Set<String>?,
         essential: Set<String>,
         connectionGeneration: Long?
     ): Boolean {
@@ -3586,9 +3568,7 @@ class AppRuleBlocker(
         if (connectionGeneration != null && lifecycleGeneration.get() != connectionGeneration) {
             return false
         }
-        val changed = (launchable != null && launchable != launchablePackages) ||
-            essential != essentialPackages
-        if (launchable != null) launchablePackages = launchable
+        val changed = essential != essentialPackages
         essentialPackages = essential
         return changed
     }
@@ -3691,7 +3671,6 @@ class AppRuleBlocker(
         resetTime = resetTime,
         useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
         overrideState = overrideState,
-        launchablePackages = launchablePackages,
         generation = recheckGeneration.get()
     )
 

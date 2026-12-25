@@ -293,18 +293,18 @@ class AppRuleBlockerGuardianWorkerIntegrationTest {
 
     @Test
     fun aGuardianRefreshPublishesOnlyAfterAnEarlierPackageReadHasWritten() {
-        // A package change reads the app list and writes it on main, and publishes nothing. The
-        // check's trigger is what hands the worker that list, so its publication must come after
+        // A package change reads the essential apps and writes them on main, and publishes nothing. The
+        // check's trigger is what hands the worker that set, so its publication must come after
         // the write of a read that started first. Here that read is held while the check starts.
-        val read = BlockedPackageReads(setOf(GUARDIAN_WORKER_TARGET_PACKAGE))
+        val context = InstrumentationContext.context
+        val read = BlockedPackageReads(setOf(context.packageName, Constants.SYSTEM_UI_PACKAGE_NAME))
         val events = CopyOnWriteArrayList<String>()
         read.afterRelease = { events += "package read returned" }
-        val context = InstrumentationContext.context
         val fixture = createConfirmationHostFixture(
             includeRemainingRule = false,
             packageScopeReader = AppRulePackageScopeReader(
-                launchableReader = read.reader,
-                essentialReader = { setOf(context.packageName, Constants.SYSTEM_UI_PACKAGE_NAME) }
+                launchableReader = { setOf(GUARDIAN_WORKER_TARGET_PACKAGE) },
+                essentialReader = read.reader
             )
         )
         fixture.use {

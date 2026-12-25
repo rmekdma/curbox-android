@@ -275,7 +275,7 @@ class RestrictionEvaluatorAgreementTest {
                     val limit = requireNotNull(rule.restConfig).usageLimitMinutes * 60_000L
                     return AppRuleEvaluator.evaluate(
                         snapshot = snapshot(rule), packageName = app, useDayId = useDayId, sessions = emptyList(),
-                        nowMs = now, zone = ZONE, useDayCalculator = CALCULATOR, availablePackages = APPS.toSet()
+                        nowMs = now, zone = ZONE, useDayCalculator = CALCULATOR
                     ).evaluations.any { it.isActive && tracker.usedMillis(it.ruleId) >= limit }
                 }
 
@@ -474,7 +474,6 @@ class RestrictionEvaluatorAgreementTest {
             nowMs = world.ms(world.nowMin),
             zone = ZONE,
             useDayCalculator = CALCULATOR,
-            availablePackages = APPS.toSet(),
             overrides = overrides
         ).isAllowed
         val oldBlocked = APPS.filter { blocked(old, it) }

@@ -459,7 +459,6 @@ class UsageRecordRandomOrderTest {
         private fun runtime() = RuleRuntimeSnapshot(
             snapshot = settings.appRuleSnapshot,
             resetTime = UseDayResetTime(settings.useDayResetHour, settings.useDayResetMinute),
-            launchablePackages = APPS.toSet(),
             evidencePolicy = ForegroundEvidencePolicySnapshot(setOf(LAUNCHER))
         )
 

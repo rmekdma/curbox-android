@@ -6,6 +6,9 @@ is honored). expect is "holds" or "violated". A violated row is a vacuity, reach
 dependence check: TLC must find a trace.
 
 Usage: python run_checks.py [spec-or-label filter]
+       python run_checks.py --lint
+Both run the static checks of lint() first and stop with exit 1 if one fails. --lint stops there: no
+TLC, a few seconds. A TLC run does not ask the selected rows for a tracked result, since it writes it.
 Exit code 0 only when every selected row matches its expectation. A filter that selects no row
 exits 2. Rows run in parallel but print in checks-*.tsv order.
 Writes results/<spec>-<label>.txt (full TLC output, traces included; git-ignored) and merges the
@@ -14,6 +17,7 @@ Each JVM has a bounded heap and runs TLC with -workers 1, so TLC's state counts 
 Environment overrides: TLA_JAVA, TLA_JAR, TLC_META (TLC state dir, default is a temp dir),
 TLC_JOBS (rows at once), TLC_WORKERS (TLC workers per row), TLC_HEAP_MB (-Xmx per JVM).
 """
+import hashlib
 import os
 import re
 import shutil
@@ -84,28 +88,117 @@ def timed(*r):
     return row
 
 
+def load_rows():
+    """spec name -> [(spec, label, constants, check, expect)] in checks-*.tsv order."""
+    rows = {}
+    for checks in sorted(HERE.glob("checks-*.tsv")):
+        lines = checks.read_text(encoding="utf-8").splitlines()[1:]
+        rows[checks.stem[len("checks-"):]] = [
+            tuple(line.split("\t")) for line in lines if line.strip() and not line.startswith("#")]
+    return rows
+
+
+def load_results(spec_name):
+    """(spec, label) -> columns of the tracked table."""
+    table = OUT / f"{spec_name}.tsv"
+    if not table.exists():
+        return {}
+    split = [line.split("\t") for line in table.read_text(encoding="utf-8").splitlines()[1:]]
+    return {(cols[0], cols[1]): cols for cols in split}
+
+
+def lint(rows, running=frozenset()):
+    """Returns "check: problem" lines. A check whose anchor text is gone is a problem, not a skip.
+
+    running: (spec, label) keys about to be run, which may lack a current tracked result.
+    """
+    problems = []
+    skill = (HERE / "SKILL.md").read_text(encoding="utf-8")
+    every = [r for spec_rows in rows.values() for r in spec_rows]
+
+    sync = dict(re.findall(r"(?m)^\| `(\w+)\.tla` \| `([0-9a-f]{7,40})` \|", skill))
+    for tla in sorted(HERE.glob("*.tla")):
+        text = tla.read_text(encoding="utf-8")
+        claims = re.findall(r"(?:checked at|AppRuleBlocker\.kt at) ([0-9a-f]{7,40})", text)
+        if tla.stem not in sync:
+            problems.append(f"sync-commit: {tla.name} has no row in the SKILL.md sync commit table")
+            continue
+        if not claims and "line numbers = the sync commit in skill.md" not in text.lower():
+            problems.append(f"sync-commit: {tla.name} does not say which commit it is current with")
+        problems += [f"sync-commit: {tla.name} says {c}, SKILL.md says {sync[tla.stem]}"
+                     for c in claims if c != sync[tla.stem]]
+
+    total = re.search(r"모든 row를 돈다\((\d+) row", skill)
+    named = re.findall(r"`(\w+)`의 (\d+) row", skill)
+    rest = re.search(r"나머지 (\d+) row", skill)
+    if not (total and named and rest):
+        problems.append("row-count: SKILL.md no longer states the total, a spec's and the remaining row count")
+    else:
+        stated = [("all rows", int(total[1]), len(every))]
+        stated += [(spec, int(n), len(rows.get(spec, []))) for spec, n in named]
+        stated.append(("the remaining rows", int(rest[1]),
+                       len(every) - sum(len(rows.get(spec, [])) for spec, _ in named)))
+        problems += [f"row-count: SKILL.md says {n} for {what}, checks-*.tsv has {real}"
+                     for what, n, real in stated if n != real]
+
+    keys = {f"{r[0]}-{r[1]}" for r in every}
+    problems += [f"orphan-cfg: cfg/{c.name} has no row in checks-*.tsv"
+                 for c in sorted((HERE / "cfg").glob("*.cfg")) if c.stem not in keys]
+
+    for spec_name, spec_rows in rows.items():
+        tracked = load_results(spec_name)
+        for r in spec_rows:
+            cols = tracked.get(r[:2])
+            if r[:2] in running:
+                continue
+            if cols is None:
+                problems.append(f"results: {r[0]} {r[1]} has no entry in results/{spec_name}.tsv")
+            elif tuple(cols[2:5]) != r[2:5]:
+                problems.append(f"results: {r[0]} {r[1]} differs from its row in constants, check or expect")
+        if not any(r[:2] in running for r in spec_rows):  # a run rewrites the table without it
+            problems += [f"results: results/{spec_name}.tsv keeps {k[0]} {k[1]}, which has no row"
+                         for k in tracked if k not in {r[:2] for r in spec_rows}]
+
+    recorded = re.search(r"SHA-256은 `([0-9a-f]{64})`", skill)
+    if not recorded:
+        print("lint note: SKILL.md records no TLA jar SHA-256, so the jar is not checked", file=sys.stderr)
+    elif not Path(JAR).is_file():
+        problems.append(f"jar: {JAR} not found")
+    else:
+        actual = hashlib.sha256(Path(JAR).read_bytes()).hexdigest()
+        if actual != recorded[1]:
+            problems.append(f"jar: {JAR} is {actual}, SKILL.md records {recorded[1]}")
+
+    # A property that no row can violate proves nothing. A violated row with several names does
+    # not tell which one broke, so only a single-name one counts.
+    names = [(r[0], r[3].split()[1:], r[4]) for r in every]
+    broken = {(spec, n[0]) for spec, n, expect in names if expect == "violated" and len(n) == 1}
+    held = {(spec, n) for spec, ns, expect in names if expect == "holds" for n in ns}
+    problems += [f"never-violated: {spec} {name} holds, but no row expects it violated"
+                 for spec, name in sorted(held - broken)]
+    return problems
+
+
 def main():
     flt = sys.argv[1] if len(sys.argv) > 1 else ""
-    selected = {}  # spec name -> [(row fields, selected)] in checks-*.tsv order
-    for checks in sorted(HERE.glob("checks-*.tsv")):
-        spec_name = checks.stem[len("checks-"):]
-        selected[spec_name] = []
-        for line in checks.read_text(encoding="utf-8").splitlines()[1:]:
-            if not line.strip() or line.startswith("#"):
-                continue
-            spec, label, consts, check, expect = line.split("\t")
-            selected[spec_name].append((spec, label, consts, check, expect, flt in spec or flt in label))
+    lint_only = flt == "--lint"
+    rows = load_rows()
+    selected = {spec_name: [(*r, flt in r[0] or flt in r[1]) for r in spec_rows]
+                for spec_name, spec_rows in rows.items()}
+    running = set() if lint_only else {r[:2] for spec_rows in selected.values() for r in spec_rows if r[5]}
+    problems = lint(rows, running)
+    for problem in problems:
+        print(f"LINT {problem}", file=sys.stderr)
+    if problems:
+        sys.exit(1)
+    if lint_only:
+        print(f"lint ok ({sum(map(len, rows.values()))} rows)")
+        return
     todo = [r[:5] for rows in selected.values() for r in rows if r[5]]
     if not todo:
         print(f"no row matches filter {flt!r}", file=sys.stderr)
         sys.exit(2)
-    old = {}  # (spec, label) -> columns of the tracked table
-    for spec_name in selected:
-        table = OUT / f"{spec_name}.tsv"
-        if table.exists():
-            for line in table.read_text(encoding="utf-8").splitlines()[1:]:
-                cols = line.split("\t")
-                old[(cols[0], cols[1])] = cols
+    old = {k: v for spec_name in selected for k, v in load_results(spec_name).items()}
 
     def size(r):  # last known state count; unknown sorts first so a new row is not the last straggler
         cols = old.get((r[0], r[1]))

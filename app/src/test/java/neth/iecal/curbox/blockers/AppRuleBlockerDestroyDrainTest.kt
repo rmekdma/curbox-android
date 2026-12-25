@@ -46,7 +46,6 @@ class AppRuleBlockerDestroyDrainTest {
         }
         // Arrange only: this is the ready state that setup() reaches on a device.
         setField(blocker, "setupReady", true)
-        setField(blocker, "launchablePackages", setOf(TEST_PACKAGE))
         (getField(blocker, "snapshot") as AppRuleSnapshotCoordinator).accept(
             AppRuleSnapshot(
                 appGroups = listOf(AppRuleAppGroup(id = "grp1", name = "Group 1", selectedPackages = listOf(TEST_PACKAGE))),

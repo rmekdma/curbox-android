@@ -14,7 +14,7 @@ GuardianConfirmation	all-two-checks	MaxCheck=2;MaxConn=2;Retry=TRUE;Second=TRUE;
 GuardianConfirmation	unord-reconnect	MaxCheck=2;MaxConn=2;Retry=TRUE;Second=FALSE;Death=FALSE;Recreate=FALSE;Fifo=FALSE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed	holds
 GuardianConfirmation	unord-second	MaxCheck=2;MaxConn=1;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=FALSE;Fifo=FALSE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed	holds
 GuardianConfirmation	unord-death	MaxCheck=2;MaxConn=1;Retry=TRUE;Second=TRUE;Death=TRUE;Recreate=FALSE;Fifo=FALSE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed DeadOwnerEnds	holds
-# Unordered only: GAA:373-374 compares for inequality, so a late STATE_REQUEST of a dead instance is taken.
+# Unordered only: GAA:371-372 compares for inequality, so a late STATE_REQUEST of a dead instance is taken.
 GuardianConfirmation	unord-old-state-request	MaxCheck=2;MaxConn=2;Retry=TRUE;Second=FALSE;Death=FALSE;Recreate=FALSE;Fifo=FALSE;Break="none"	INVARIANT NewestConnectionKept	violated
 # Promise 6 is in the all-* rows. Until 2026-12-24 the code broke it with a process death and with a recreate; both are fixed, and their mutants are below.
 GuardianConfirmation	all-recreate	MaxCheck=3;MaxConn=2;Retry=TRUE;Second=TRUE;Death=FALSE;Recreate=TRUE;Fifo=TRUE;Break="none"	INVARIANT LaunchOnlyCurrent StaleSignalsIgnored ServiceTimeoutArmed ScreenTimerArmed NewestConnectionKept LiveScreenRegisters DeadOwnerEnds	holds

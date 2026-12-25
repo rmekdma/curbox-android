@@ -328,7 +328,6 @@ class AppRuleBlockerCallbackFlushOrderingRedTest {
         )
         setField(this, "enforcement", AppRuleEnforcement(repository))
         setField(this, "setupReady", true)
-        setField(this, "launchablePackages", setOf(TARGET_PACKAGE, OTHER_PACKAGE))
         val coordinator = getField(this, "snapshot") as AppRuleSnapshotCoordinator
         check(coordinator.accept(snapshot)) { "test snapshot must be valid" }
     }

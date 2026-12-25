@@ -177,7 +177,6 @@ class AppRuleBlockerDestroyFaultRedTest {
             // Setup and teardown stay real. The framework read is deterministic through the
             // injected source, because the attached test service is not a real connection.
             installRecordingBlockOverlay(blocker) { service.covers += it }
-            setField(blocker, "launchablePackages", setOf(TARGET_PACKAGE))
             val generation = (getField(blocker, "lifecycleGeneration") as AtomicLong).get()
             publishInstalledRuntime(blocker, generation)
         }
@@ -1106,11 +1105,10 @@ class AppRuleBlockerDestroyFaultRedTest {
     @Test
     fun pendingRefreshesCannotPublishAfterDestroy() {
         val service = recordingService()
-        val readerEntered = CountDownLatch(1)
-        val readerRelease = CountDownLatch(1)
         val readerCompleted = CountDownLatch(1)
-        val readerCalls = AtomicInteger(0)
         val oldPackage = "com.example.stale.refresh"
+        val read = BlockedPackageReads(emptySet())
+        read.afterRelease = { readerCompleted.countDown() }
         val blocker = configureBlocker(
             repository = FaultRepository(FaultMode.HEALTHY),
             service = service,
@@ -1119,13 +1117,8 @@ class AppRuleBlockerDestroyFaultRedTest {
             observationOf = { _ -> scriptedObservation().source }
         )
         val reader = AppRulePackageScopeReader(
-            launchableReader = {
-                readerCalls.incrementAndGet()
-                readerEntered.countDown()
-                try { readerRelease.await() } finally { readerCompleted.countDown() }
-                setOf(oldPackage)
-            },
-            essentialReader = { emptySet() }
+            launchableReader = { emptySet() },
+            essentialReader = read.reader
         )
         setField(blocker, "packageScopeReader", reader)
         setField(
@@ -1145,18 +1138,20 @@ class AppRuleBlockerDestroyFaultRedTest {
             error("the refresh broadcast did not create its own pending job")
         }
         try {
+            // Only the held read may hand out the old package: other reads also store their value.
+            read.current = setOf(oldPackage)
+            read.blockNext()
             val beforeFirst = parentJob.children.toSet()
             onMain { receiver.onReceive(service, Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)) }
             val firstJob = waitForNewChild(beforeFirst)
-            check(readerEntered.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                "the first refresh did not enter its package read under the mutex"
-            }
+            read.awaitBlocked()
+            read.current = emptySet()
             val beforeSecond = parentJob.children.toSet()
             onMain { receiver.onReceive(service, Intent(AppRuleBlocker.INTENT_ACTION_REFRESH_APP_RULES)) }
             val secondJob = waitForNewChild(beforeSecond)
             check(firstJob !== secondJob) { "refresh broadcasts did not create distinct jobs" }
             destroyOnMain(blocker)
-            readerRelease.countDown()
+            read.release()
             check(readerCompleted.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 "the old package reader did not finish"
             }
@@ -1165,14 +1160,14 @@ class AppRuleBlockerDestroyFaultRedTest {
             // jobs finishing does not mean those tasks ran. Drain main and the worker first.
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             awaitQuiescent(blocker)
-            check(readerCalls.get() == 1) { "the second old refresh entered its package reader" }
+            check(read.laneReads.get() == 1) { "the second old refresh entered its package reader" }
             // Internal state on purpose. Destroy removes the block overlay and cancels the scope,
             // so a late package scope write has nothing a user could see.
             @Suppress("UNCHECKED_CAST")
-            val launchable = getField(blocker, "launchablePackages") as Set<String>
-            check(oldPackage !in launchable) { "a refresh replaced the package scope after destroy" }
+            val essential = getField(blocker, "essentialPackages") as Set<String>
+            check(oldPackage !in essential) { "a refresh replaced the package scope after destroy" }
         } finally {
-            readerRelease.countDown()
+            read.release()
             destroyOnMain(blocker)
         }
     }
@@ -1599,7 +1594,6 @@ class AppRuleBlockerDestroyFaultRedTest {
             setField(this, "usageResetRepository", RoomUsageResetRepository(AppDatabase.getInstance(service)))
             setField(this, "enforcement", AppRuleEnforcement(repository))
             setField(this, "setupReady", true)
-            setField(this, "launchablePackages", setOf(TARGET_PACKAGE))
             val coordinator = getField(this, "snapshot") as AppRuleSnapshotCoordinator
             check(coordinator.accept(snapshot)) { "test snapshot must be valid" }
         }
