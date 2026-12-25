@@ -11,7 +11,7 @@
 \* STEPS. One receiver handler on one main looper is one step. Work that leaves main and posts back
 \* is split in two: the service timeout delay (ARB:2552-2563, 3199), the guardian runtime refresh
 \* and the store read before the outcome handler (ARB:2708-2746, 2905-2942, both behind `work`),
-\* and on the screen the suspending launch workflow (WF:117-185).
+\* and on the screen the suspending launch workflow (WF:117-189).
 \*
 \* CONNECTION = one AppRuleBlocker instance (ARB:506-509). Destroy drops the coordinator, the
 \* timeout job and every pending post (ARB:1711-1760). Receivers are registered only when ready and
@@ -31,7 +31,7 @@
 \*    unless the check is still current and CHECKING, which the handler step looks at again.
 \*  - The offer id is not modelled: a check has one outstanding offer (GAC:163-176).
 \*  - Not drawn: a late refresh failure ending an OFFERED check (ARB:2739-2743, only when the
-\*    connection is ending), an invalid receipt (ARB:2469-2483), and a second approval on the same
+\*    connection is ending), an invalid receipt (ARB:2462-2476), and a second approval on the same
 \*    screen after "time remaining" (one operation per screen request).
 \*  - onStart's repeated OPENED (GAA:745-750) is left out. The screen is never alive and stopped
 \*    except inside a recreate, because onStop finishes it (GAA:1814-1820).
@@ -42,7 +42,7 @@
 \*    theOldProcessDeathKeepsAScreenThatReturnedFromANewProcess).
 \*  - The timeout job, its fired posts and the pending evaluations are three booleans about the
 \*    CURRENT check. A post or evaluation of an earlier check does nothing when it runs: check ids
-\*    are never reused and every handler compares them (GAC:224-230, ARB:3224). The same argument
+\*    are never reused and every handler compares them (GAC:224-231, ARB:3226). The same argument
 \*    is why removing the generation comparison in `matches` changes nothing here: destroy drops the
 \*    posts (ARB:1747, 1757), and even a surviving one carries an old check id.
 \*
@@ -86,7 +86,7 @@ PutSvc(q, m) == IF svc.up THEN Put(q, m) ELSE q
 NoScr == [id |-> 0, appr |-> FALSE, ck |-> 0, chk |-> FALSE, fail |-> FALSE, req |-> 0,
           reg |-> 0, cc |-> 0, pk |-> "none", pc |-> 0, tm |-> 0, how |-> "first"]
 
-Conn(s) == IF s.req # 0 THEN s.req ELSE s.reg      \* GAA:761, 1885
+Conn(s) == IF s.req # 0 THEN s.req ELSE s.reg      \* GAA:753, 1885
 
 Init ==
     /\ dead = 0
@@ -207,7 +207,7 @@ ScreenReceive ==
               [] m.t = "result"     -> OnResult(m)
     /\ UNCHANGED <<svc, tmr, posted, work, once>>
 
-\* The workflow resumes after its suspend points and launches or gives up (WF:117-185,
+\* The workflow resumes after its suspend points and launches or gives up (WF:117-189,
 \* GAA:1612-1645, 1693-1731). Cleared scope: a gone screen never resumes (att is reset).
 Launch ==
     /\ UNCHANGED dead
@@ -320,7 +320,7 @@ SvcOpened(m) ==
                ELSE UNCHANGED <<tmr, posted, work>>
             /\ toScr' = ToScr(Msg("registered", m.s, svc.conn, 0, ""))
 
-\* receiveGuardianScreenClosed (ARB:2310-2348).
+\* receiveGuardianScreenClosed (ARB:2310-2337).
 SvcClosed(m) ==
     /\ UNCHANGED toScr
     /\ IF (m.k = 0 \/ m.k = svc.conn) /\ svc.own = m.s
@@ -361,7 +361,7 @@ Finish(x) ==
     /\ svc' = [svc EXCEPT !.ph = "finished"] /\ Drop
     /\ toScr' = Result(svc.own, svc.ck, x)
 
-\* receiveGuardianLaunchFailure (ARB:2604-2629).
+\* receiveGuardianLaunchFailure (ARB:2604-2632).
 SvcLaunchFail(m) ==
     IF m.k = svc.conn /\ svc.own = m.s /\ svc.ck = m.c /\ svc.ph \in {"checking", "offered"}
     THEN Finish("fail")

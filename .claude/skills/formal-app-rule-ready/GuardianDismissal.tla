@@ -74,9 +74,9 @@ CONSTANTS MaxVer,
           Gs,          \* ids of guardian refreshes (refreshRuntimeForGuardianCheck ARB:2723-2746)
           StoreCheck,  \* TRUE: config B, dismissal reads the store then compares (ARB:2782 readCurrent, 2851 settingsMatchRuntime in
                        \*       guardianDismissalIntent; the ALLOWED gate analogue is ARB:2919 read, 2955-3020 handler, 3264-3307); FALSE: the code before ba355401 (config B is HEAD)
-          SplitSend,   \* TRUE: the code before e0f48565 (config B only): the second pass (`d24e307e`
-                       \*       line 3071-3076, check under runtimeLock on IO) and the send (`d24e307e`
-                       \*       line 3077) are two steps and the send rechecks nothing.
+          SplitSend,   \* TRUE: the code before e0f48565 (config B only): the second pass
+                       \*       (`d24e307e` ARB:3071-3076, check under runtimeLock on IO) and the send
+                       \*       (`d24e307e` ARB:3077) are two steps and the send rechecks nothing.
                        \*       FALSE: the code now, one owner task (ARB:2785-2793).
           DropGuard    \* "none"
                        \* "noRevCheck"  drop ARB:2818 (outcome.runtimeRevision == latest)
@@ -145,7 +145,7 @@ USend(j) ==
     /\ UNCHANGED <<store, seen, coll, wp, wk, gr, phase, scr, queue, wq, ap, wacc, rd,
                    sent, badStrict, badCause, badCur, misDropped, trigOk, chosen>>
 
-\* ARB:1763-1769 refreshReceiver.onReceive: ready check, scope.launch.
+\* ARB:1763-1774 refreshReceiver.onReceive: ready check, scope.launch.
 \* ARB:1775-1784 onRefreshLane { refreshPackageScope; postToOwner(publishRefreshTrigger) }.
 BPost(j) ==
     /\ Live
@@ -258,7 +258,7 @@ RunTask ==
                           ELSE UNCHANGED <<sent, badStrict, badCause, badCur, trigOk, scr>>
     /\ UNCHANGED <<store, seen, coll, wp, bc, wk, gr, phase, wacc, misDropped>>
 
-\* ---- worker (SDW:414-429 loop, one work item per step) ----
+\* ---- worker (SDW:414-439 loop, one work item per step) ----
 WorkerStep ==
     /\ Live
     /\ wq # <<>>
@@ -268,7 +268,7 @@ WorkerStep ==
           THEN \* acceptRuntimePublication SDW:1476-1483
                /\ wacc' = IF w.r.rev > wacc.rev THEN w.r ELSE wacc
                /\ UNCHANGED queue
-          ELSE \* processGuardianDismissal SDW:853-893: evaluates on currentAcceptedRuntime (SDW:857),
+          ELSE \* processGuardianDismissal SDW:853-896: evaluates on currentAcceptedRuntime (SDW:856),
                \* publishes GuardianDismissalReady with accepted.runtimeRevision (SDW:892).
                /\ queue' = Append(queue, [k |-> "dout", v |-> 0, cs |-> w.cs,
                                           o |-> [s |-> wacc.s, rev |-> wacc.rev, cs |-> w.cs]])
@@ -313,7 +313,7 @@ DDecide(r) ==
             /\ UNCHANGED <<sent, badStrict, badCause, badCur, trigOk, scr>>
     /\ UNCHANGED <<store, seen, coll, wp, bc, wk, gr, phase, queue, wq, ap, wacc, chosen>>
 
-\* SplitSend only: `d24e307e` line 3077 service.sendBroadcast(dismissal). It runs on IO after the
+\* SplitSend only: `d24e307e` ARB:3077 service.sendBroadcast(dismissal). It runs on IO after the
 \* intent was built and checks nothing again, so main can apply a new revision, close the screen,
 \* or move the phase before it.
 DSend(r) ==
