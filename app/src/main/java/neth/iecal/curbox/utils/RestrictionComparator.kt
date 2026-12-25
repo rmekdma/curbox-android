@@ -18,6 +18,7 @@ import neth.iecal.curbox.data.models.KeywordGroup
 import neth.iecal.curbox.data.models.MindfulMessageConfig
 import neth.iecal.curbox.data.models.ReelBlocker
 import neth.iecal.curbox.data.models.ReelBlockerConfig
+import neth.iecal.curbox.data.models.ScheduledUsageConfig
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.data.models.SettingsChangeDelayConfig
 import neth.iecal.curbox.data.models.TimeInterval
@@ -25,6 +26,7 @@ import neth.iecal.curbox.data.models.UiHiderConfig
 import neth.iecal.curbox.data.models.allowsAt
 import neth.iecal.curbox.data.models.limitMinutesOn
 import neth.iecal.curbox.data.models.limitOn
+import neth.iecal.curbox.data.models.restrictionAt
 import neth.iecal.curbox.data.models.upgradeLegacyConfig
 import neth.iecal.curbox.hardcoded.allScripts
 
@@ -324,8 +326,27 @@ object RestrictionComparator {
         if (!warningConfig(o.warningScreenConfig, n.warningScreenConfig)) return false
         val oldConfig = o.config ?: return false
         val newConfig = n.config ?: return false
-        return appTimeCoverageSameOrWider(oldConfig.schedule, newConfig.schedule) &&
-            usageLimitSameOrLower(oldConfig.usage, newConfig.usage)
+        return (0..6).all { day ->
+            (0 until 24 * 60).all { minute ->
+                keywordConfigSameOrStricterAt(day, minute, oldConfig, newConfig)
+            }
+        }
+    }
+
+    /** Asks what the blocker asks, so the two cannot read a stored value in different ways. */
+    private fun keywordConfigSameOrStricterAt(
+        day: Int,
+        minute: Int,
+        old: ScheduledUsageConfig,
+        new: ScheduledUsageConfig
+    ): Boolean {
+        val before = old.restrictionAt(day, minute) ?: return true
+        val after = new.restrictionAt(day, minute) ?: return false
+        if (after.limitMinutes <= 0L) return true
+        if (before.limitMinutes <= 0L) return false
+        // Usage since a later start can be smaller, which lets more through under the same limit
+        return after.limitMinutes <= before.limitMinutes &&
+            after.windowStartMinute <= before.windowStartMinute
     }
 
     fun reelBlocker(old: ReelBlocker, new: ReelBlocker): Boolean {

@@ -33,6 +33,7 @@ import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.data.models.AppUsageConfig
 import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.data.models.KeywordGroup
+import neth.iecal.curbox.data.models.keywordLimitOn
 import neth.iecal.curbox.data.models.upgradeLegacyKeywordGroupConfigs
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.trackers.WebsiteObservation
@@ -343,11 +344,7 @@ class KeywordBlocker : BaseBlocker() {
     }
 
     private fun limitForToday(config: AppUsageConfig): Long =
-        if (config.isDailyUniform) {
-            config.uniformLimit
-        } else {
-            config.dailyLimits[Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1]
-        }
+        config.keywordLimitOn(Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1)
 
     private var configJob: Job? = null
 
