@@ -56,7 +56,7 @@
 \*     two lines that run in ONE owner task: `outcome.runtimeRevision != latestRuntimeRevision`
 \*     (ARB:2706, inside guardianDismissalIntent) and the `service.sendBroadcast(dismissal)` right
 \*     after it (ARB:2680), both inside `postToOwner("guardian dismissal")` (ARB:2673, e0f48565).
-\*     Main is the only writer of the revision (ARB:3509 inside applySettingsSnapshot, called by
+\*     Main is the only writer of the revision (ARB:3502 inside applySettingsSnapshot, called by
 \*     applyAndSubmitRuntimePublication; ARB:953 takes latest+1 in the same task; ARB:780 is
 \*     createDecisionWorker in applyFirstSettings, before ready), so no apply can run between the
 \*     check and the send. Since c1b-e there is no runtimeLock; the one task is the whole guarantee. Before e0f48565 the check ran on IO and the send

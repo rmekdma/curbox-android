@@ -28,9 +28,9 @@ repo root에서 한 명령(Git Bash 기준, 확인함):
 
 | spec | sync commit |
 | --- | --- |
-| `GuardianConfirmation.tla` | `ddb7f4a0` |
-| `SettingsOwner.tla` | `ddb7f4a0` |
-| `GuardianDismissal.tla` | `ddb7f4a0` |
+| `GuardianConfirmation.tla` | `d43f3ba9` |
+| `SettingsOwner.tla` | `d43f3ba9` |
+| `GuardianDismissal.tla` | `d43f3ba9` |
 
 `SettingsOwner.tla`는 코드에서 한 줄씩 대조해 옮긴 것이다. 그래서 이 spec의 위반은 model만 본 것이 아니라 코드의 bug 후보다(아래 결과).
 
@@ -89,7 +89,7 @@ collector의 첫 값이 ready를 만들고, 그 뒤 값과 값 없는 trigger를
 | --- | --- | --- |
 | `DismissFreshAtSend` | 보내는 순간 평가한 설정 버전 = store 버전 (`AllowedFreshAtSend`와 같은 strict 형태) | 모든 config에서 위반. collector가 아직 새 값을 안 준 창과 read-then-send 창이 있어서다. 창이 있다는 기록이다. |
 | `DismissFreshAtCause` | 값 없는 원인(broadcast 보냄, usage reset broadcast, wake, guardian refresh 시작)이 생긴 순간의 store 버전 `cs`보다 평가한 버전이 작지 않다 | Current와 A는 위반, A0와 B는 성립. 아래 해석 참고 |
-| `DismissCurrentAtSend` | 보내는 순간 평가가 쓴 runtime revision = main이 적용한 최신 revision. 약속은 ARB:2706(`outcome.runtimeRevision != latestRuntimeRevision`)와 바로 뒤 send 2680이 한 owner task 안에 있다는 데서 나온다. 쓰는 곳은 main뿐이다(3509, 953. 준비 전의 초기값은 780). | 지금 코드(`b`, `ab`)는 성립. `SplitSend=TRUE`(옛 코드)와 2706를 뺀 mutant는 위반 |
+| `DismissCurrentAtSend` | 보내는 순간 평가가 쓴 runtime revision = main이 적용한 최신 revision. 약속은 ARB:2706(`outcome.runtimeRevision != latestRuntimeRevision`)와 바로 뒤 send 2680이 한 owner task 안에 있다는 데서 나온다. 쓰는 곳은 main뿐이다(3502, 953. 준비 전의 초기값은 780). | 지금 코드(`b`, `ab`)는 성립. `SplitSend=TRUE`(옛 코드)와 2706를 뺀 mutant는 위반 |
 
 `DismissFreshAtCause`는 collector 값이 원인인 요청(cs = 0)을 보지 않는다. 그래서 A0(값 없는 원인이 전혀 없음)에서는 vacuous하게 성립한다. A0의 의미는 이 row가 아니라 `a0-atsend` 위반(collector 지연만으로 같은 낡은 dismissal, 10 step)에 있다. 모든 평가를 allowed로 둔다(최악). 평가 창(ARB:2712-2728)은 항상 current로 둔다. `b` row만 MaxVer=2다. MaxVer=3은 2026-12-24에 한 번 돌려 두 성립 row가 성립했다(각 5593011 state, 약 6분). 매번 돌리기엔 길어 row로 두지 않는다.
 
@@ -117,8 +117,8 @@ line은 sync commit 기준이다.
 | --- | --- |
 | collector (`SettingsOwner`의 `Observe`/`CollPost`) | 561-598 (`onRefreshLane` 582, 안의 `postToOwner("settings refresh")` 583, `applyFirstSettings` 호출 585). collector의 첫 값이 연결을 ready로 만든다. 이 lane은 ready 전에는 아무도 막지 않는다(폐기 section) |
 | `applyFirstSettings`와 `destroyed` guard | 615-650, guard 619 (ready 뒤의 collector 값은 false를 받아 `applyAndSubmitRuntimePublication`으로 간다) |
-| single-use guard (연결 = instance 1개) | `setupStarted` 334, guard 499-502 (`destroyed \|\| !compareAndSet`), `rejectSetup` 4054. guard 뒤의 reconnect cleanup은 `a8b06f64`(F)가 지웠다. 상태는 field 초기값에서 시작한다 |
-| ready 판정 | `isReadyForChecks()` 4020 |
+| single-use guard (연결 = instance 1개) | `setupStarted` 334, guard 499-502 (`destroyed \|\| !compareAndSet`), `rejectSetup` 4047. guard 뒤의 reconnect cleanup은 `a8b06f64`(F)가 지웠다. 상태는 field 초기값에서 시작한다 |
+| ready 판정 | `isReadyForChecks()` 4013 |
 | 설정 owner (`SettingsOwner`): collector 값 적용, revision+1 | `applyAndSubmitRuntimePublication` 949-972 (`latestRuntimeRevision+1` 953) |
 | 값 없는 trigger (`trig`) | `publishRefreshTrigger` 979, `publishTriggerPublication` 990 (`appliedSettings ?: return false` 993). 호출처: refresh receiver 1691-1716 (`onRefreshLane` 1702), package receiver 3365-3386(필수 앱이 worker에 넘긴 것과 다를 때만, 3380), 보호자 refresh 2599-2636(`launchGuardianRuntimeRefresh` 2599-2612, `refreshRuntimeForGuardianCheck` 2614-2636, `onRefreshLane` 2620) |
 | 보호자 gate (`GateRead`, `GateDecide`, SUPERSEDED) | `GateRead` = IO의 `settingsInput.readCurrent()` 2803(`publishGuardianApprovalEvaluation` 2789-2826, test gate 대기 2799). `GateDecide` = main task 하나(post 2804, `handleGuardianApprovalEvaluation` 2839-2904에서 `classifyGuardianOutcome` 2858, `launchGuardianTargetIfCurrent` 2906-3013의 앞의 gate 2935, offer 앞의 재분류 2961, offer 2970). `classifyGuardianOutcome` 3156-3170 (SUPERSEDED 3167, SETTINGS_DIFFER 3168-3169) |
@@ -148,7 +148,7 @@ line은 sync commit 기준이다.
 - 연결 사이의 문제(재연결 ready 인계, 옛 연결의 늦은 post가 새 연결에 닿는 경로)는 single-use 이후 코드에 없어서 model이 없다. 옛 instance의 늦은 post가 instance 밖의 공유 상태(DataStore, DB, notification, alarm)에 닿는 경로는 이 skill 밖이다. alarm과 plugin job은 `.scratch/architecture-test-cleanup/invariants/tla/SettlementCatchup.tla`(`MaxSetups=1`)가 본다.
 - ready의 liveness(첫 설정을 결국 받는가)는 model이 없다. 첫 값이 collector에서만 오므로 ready는 collector가 값을 주는 데 달렸다(`collectSettingsWithRetry`의 재시도, ARB:561-598). 그 첫 값도 `refreshLane` 위에서 post한다(ARB:582-583). ready 전에 이 lane을 쓸 수 있는 것은 collector뿐이라는 근거는 위 ReadyAcrossReconnect section에 있다. 이 전제는 기기 test의 몫이다.
 - 지급과 건너뛰기 기록의 compaction(승인을 저장하는 transaction 안)과 결정 worker의 원장 삭제(정산 저장 뒤)는 두 model에 없다. 둘 다 JVM test(`AppRuleGuardianOverridesTest`, `SerializedDecisionWorkerCleanupTest`)가 본다.
-- `SettingsOwner`가 코드보다 넓게 잡은 곳(안전 property에는 보수적이다): (1) 보호자 outcome을 ALLOWED 상태에서도 만들고 gate도 거친다. 코드는 CHECKING에서만 평가를 대기시킨다(ARB:2752-2759, 그 밖은 CHECK_NOT_CURRENT). 그래서 `NoAllowedThenFailed`는 코드가 못 가는 상태에서도 본다. (2) 보호자 refresh(`GLaunch`)를 ready이고 확인 중이면 언제든 낸다. 코드는 모두 `launchGuardianRuntimeRefresh`(ARB:2599)로 낸다: 확인 시작(ARB:2465), 거절 뒤 재개(2493), WORKER_REPLACED(2860, 3001, 3197), 평가 창 만료(2886, 2930, 3008, 3202) 때만이다. 앞의 확인 시작과 재개를 뺀 호출은 이제 main outcome task 안에서 나간다. (3) 적용한 설정은 항상 새 snapshot이다. 코드는 invalid snapshot이면 revision만 올리고 옛 snapshot을 남긴다(ARB:3494-3501, 3509-3511).
+- `SettingsOwner`가 코드보다 넓게 잡은 곳(안전 property에는 보수적이다): (1) 보호자 outcome을 ALLOWED 상태에서도 만들고 gate도 거친다. 코드는 CHECKING에서만 평가를 대기시킨다(ARB:2752-2759, 그 밖은 CHECK_NOT_CURRENT). 그래서 `NoAllowedThenFailed`는 코드가 못 가는 상태에서도 본다. (2) 보호자 refresh(`GLaunch`)를 ready이고 확인 중이면 언제든 낸다. 코드는 모두 `launchGuardianRuntimeRefresh`(ARB:2599)로 낸다: 확인 시작(ARB:2465), 거절 뒤 재개(2493), WORKER_REPLACED(2860, 3001, 3197), 평가 창 만료(2886, 2930, 3008, 3202) 때만이다. 앞의 확인 시작과 재개를 뺀 호출은 이제 main outcome task 안에서 나간다. (3) 적용한 설정은 항상 새 snapshot이다. 코드는 invalid snapshot이면 revision만 올리고 옛 snapshot을 남긴다(ARB:3487-3494, 3502-3504).
 - `SettingsOwner`가 다루지 않는 것: WORKER_REPLACED(코드에서는 일어난다. 하지만 offer도 실패도 없이 trigger 하나만 내서 outcome drop과 `GLaunch`의 합에 든다. 근거는 아래 2026-12-16 memo), trigger가 받아들여지지 않을 때 `failGuardianCheckIfCurrent`(ARB:2631-2633, 연결이 끝났을 때만 일어나므로 `NoRuntimeRefusalFail`이 이 경로를 보지 못한다), package scope write(`writePackageScope`는 d43857c6 뒤 revision 비교 없이 owner에서 쓴다), `publishGuardianDismissal`(ARB:2663-2750).
 - `publishGuardianDismissal`(ARB:2663-2750)은 `GuardianDismissal.tla`가 다룬다(위 section). `SettingsOwner`에는 여전히 dismissal이 없다.
 
