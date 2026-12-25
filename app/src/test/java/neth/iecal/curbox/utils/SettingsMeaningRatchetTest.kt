@@ -68,8 +68,6 @@ class SettingsMeaningRatchetTest {
         "updateReelCounterOverlayConfig" to "횟수 표시의 모양",
         "updateAntiUninstallConfig" to "삭제 방지는 자기 해제 절차가 있다",
         "updateServiceProtectionConfig" to "접근성 보호는 사용 제한이 아니다",
-        // 다시 시작한 사용일은 쓴 시간을 새로 센다. 지연에 넣을지는 아직 정하지 않았다.
-        "updateUseDayResetTime" to "정해지지 않음",
     )
 
     private val functionName = Regex("""\bfun\s+(?:<[^>]*>\s*)?(\w+)\s*\(""")

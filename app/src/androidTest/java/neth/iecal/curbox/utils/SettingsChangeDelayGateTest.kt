@@ -143,6 +143,12 @@ class SettingsChangeDelayGateTest(private val field: GatedSettingsField) {
                 weaken = { it.updateWebsiteUsageTrackingEnabled(false) },
                 value = { it.isWebsiteUsageTrackingEnabled }
             )
+            // Any other reset time starts a new use day, so it counts as weaker.
+            GatedSettingsField.USE_DAY_RESET_TIME -> GateCase(
+                seed = { it },
+                weaken = { it.updateUseDayResetTime(5, 0) },
+                value = { Triple(it.useDayResetHour, it.useDayResetMinute, it.useDayGenerationStartedAtMs) }
+            )
             // The delay setting itself: a shorter wait is a weaker restriction.
             GatedSettingsField.CHANGE_DELAY -> GateCase(
                 seed = { it },

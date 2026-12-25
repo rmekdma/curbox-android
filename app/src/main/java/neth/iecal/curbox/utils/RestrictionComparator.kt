@@ -86,6 +86,9 @@ object RestrictionComparator {
                     !current.isWebsiteUsageTrackingEnabled || proposed.isWebsiteUsageTrackingEnabled
                 GatedSettingsField.CHANGE_DELAY ->
                     changeDelay(current.settingsChangeDelayConfig2, proposed.settingsChangeDelayConfig2)
+                // Any other time starts a new use day, which refills today's used time.
+                GatedSettingsField.USE_DAY_RESET_TIME ->
+                    current.useDayResetTime == proposed.useDayResetTime
             }
         } catch (e: Exception) {
             false

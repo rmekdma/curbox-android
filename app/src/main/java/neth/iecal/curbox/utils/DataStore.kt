@@ -984,39 +984,13 @@ class DataStoreManager(private val context: Context) {
     }
 
     /**
-     * Changes the global use-day boundary. This is local runtime configuration rather than a
-     * restriction snapshot: the tracker observes the settings flow and closes the old session at
-     * the moment the new boundary is saved. Existing aggregate rows are never rewritten.
+     * Changes the global use-day boundary. Another time starts a new use day, which refills
+     * today's used time, so it waits out the change delay. The new use day starts when the time is
+     * stored. Existing aggregate rows are never rewritten.
      */
     suspend fun updateUseDayResetTime(hour: Int, minute: Int) {
-        require(hour in 0..23) { "reset hour must be between 0 and 23" }
-        require(minute in 0..59) { "reset minute must be between 0 and 59" }
-        settingsDataStore.updateData {
-            if (it.useDayResetHour == hour && it.useDayResetMinute == minute) {
-                it
-            } else {
-                val generation = System.currentTimeMillis()
-                it.copy(
-                    useDayResetHour = hour,
-                    useDayResetMinute = minute,
-                    useDayGenerationStartedAtMs = generation,
-                    appRuleOverrideState = AppRuleOverrideState(
-                        useDayGenerationStartedAtMs = generation
-                    )
-                )
-            }
-        }
-    }
-
-    suspend fun updateUseDayResetMinutes(minutesSinceMidnight: Int) {
-        require(minutesSinceMidnight in 0 until 24 * 60) {
-            "reset time must be within one local day"
-        }
-        updateUseDayResetTime(minutesSinceMidnight / 60, minutesSinceMidnight % 60)
-    }
-
-    suspend fun updateUseDayResetTime(resetTime: UseDayResetTime) {
-        updateUseDayResetTime(resetTime.hour, resetTime.minute)
+        val resetTime = UseDayResetTime(hour, minute)
+        updateGated(GatedSettingsField.USE_DAY_RESET_TIME) { resetTime }
     }
 
     suspend fun updateWebsiteUsageTrackingEnabled(isEnabled: Boolean) {
@@ -1286,6 +1260,8 @@ class DataStoreManager(private val context: Context) {
     private fun overlayPendingChanges(settings: Settings): Settings {
         var displayed = settings
         settings.settingsChangeDelayConfig2.pendingChanges.forEach { change ->
+            // Screens count today's usage from the reset time, so it stays the live one.
+            if (change.field == GatedSettingsField.USE_DAY_RESET_TIME.name) return@forEach
             // The editor sees the requested membership, but not a fabricated effective timestamp.
             applyPendingValue(displayed, change)?.let { displayed = it }
         }
@@ -1378,6 +1354,12 @@ class DataStoreManager(private val context: Context) {
                         requireTamperProtectionOff = prefs.requireTamperProtectionOff
                     ))
                 }
+                GatedSettingsField.USE_DAY_RESET_TIME -> {
+                    // Gson skips the range checks, so build the value again.
+                    val parsed = gson.fromJson(valueJson, UseDayResetTime::class.java)
+                    val time = UseDayResetTime(parsed.hour, parsed.minute)
+                    settings.copy(useDayResetHour = time.hour, useDayResetMinute = time.minute)
+                }
             }
         }.getOrNull()
     }
@@ -1404,6 +1386,8 @@ class DataStoreManager(private val context: Context) {
                     requireTamperProtectionOff =
                         settings.settingsChangeDelayConfig2.requireTamperProtectionOff,
                 )
+                // Each device keeps its own reset time.
+                GatedSettingsField.USE_DAY_RESET_TIME -> return@runCatching null
             }
             gson.toJson(value)
         }.getOrNull()
