@@ -1,0 +1,6 @@
+Tamper protection can now block the Settings app too.
+Time on the Home screen no longer counts toward the last app you used.
+More changes that weaken a limit now wait for your change delay.
+Other apps can no longer turn off a block.
+If your settings file cannot be read, Curbox keeps it and tells you.
+The parent screen opens again even if it closed by surprise.
