@@ -1,0 +1,8 @@
+spec	label	constants	check	expect
+AutomaticLogin	before-fix	MaxTok=4;MaxRef=2;LostClaim="fail";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NoFalseManualLogin	violated
+AutomaticLogin	fixed	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NoFalseManualLogin OneLoginAtATime NewestLoginStays	holds
+AutomaticLogin	finding-shared	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT ManualLoginIsShared	violated
+AutomaticLogin	break-wait	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=TRUE;DropWriteGuard=FALSE	INVARIANT OneLoginAtATime	violated
+AutomaticLogin	break-write	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=TRUE	INVARIANT NewestLoginStays	violated
+AutomaticLogin	reach-share	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NeverShares	violated
+AutomaticLogin	reach-late-ok	MaxTok=4;MaxRef=2;LostClaim="retry";DropWait=FALSE;DropWriteGuard=FALSE	INVARIANT NeverLateThenOk	violated

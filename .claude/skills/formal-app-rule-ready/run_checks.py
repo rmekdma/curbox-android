@@ -14,7 +14,8 @@ exits 2. Rows run in parallel but print in checks-*.tsv order.
 Writes results/<spec>-<label>.txt (full TLC output, traces included; git-ignored) and merges the
 selected rows into results/<spec>.tsv (the tracked table; other rows stay, checks-*.tsv order).
 Each JVM has a bounded heap and runs TLC with -workers 1, so TLC's state counts are deterministic.
-Environment overrides: TLA_JAVA, TLA_JAR, TLC_META (TLC state dir, default is a temp dir),
+Environment overrides: TLA_SPEC_DIR (another skill's folder with its own SKILL.md, *.tla and
+checks-*.tsv; default is this folder), TLA_JAVA, TLA_JAR, TLC_META (TLC state dir, default is a temp dir),
 TLC_JOBS (rows at once), TLC_WORKERS (TLC workers per row), TLC_HEAP_MB (-Xmx per JVM).
 """
 import hashlib
@@ -28,7 +29,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(os.environ.get("TLA_SPEC_DIR", Path(__file__).parent)).resolve()
 JAVA = os.environ.get("TLA_JAVA", r"C:\Program Files\Eclipse Adoptium\jre-25.0.3.9-hotspot\bin\java.exe")
 JAR = os.environ.get("TLA_JAR", r"C:\Users\DELL\.tla\tla2tools.jar")
 META = Path(os.environ.get("TLC_META", str(Path(tempfile.gettempdir()) / "formal-app-rule-ready-tlc")))

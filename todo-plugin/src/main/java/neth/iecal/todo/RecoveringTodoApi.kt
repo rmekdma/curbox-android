@@ -73,9 +73,12 @@ internal class RecoveringTodoApi(private val delegate: TodoApi, private val stor
                         }
                         throw e
                     }
-                    return store.authTransaction { doc ->
-                        if (doc.authClaim != claim || doc.sessionRef != step.ref) {
+                    val stored = store.authTransaction { doc ->
+                        if (doc.sessionRef != step.ref) {
                             doc to Result.failure<TodoSession>(TodoApiException(true))
+                        } else if (doc.authClaim != claim) {
+                            // The claim ran out during this login and another one took over. Its outcome decides.
+                            doc to null
                         } else {
                             val error = result.exceptionOrNull() as? TodoApiException
                             if (error == null) store.writeSession(step.ref, result.getOrThrow())
@@ -83,7 +86,8 @@ internal class RecoveringTodoApi(private val delegate: TodoApi, private val stor
                                 authRetryAfter = if (error != null && !error.authenticationRequired) now() + 60_000 else 0,
                                 authGeneration = if (error == null) Math.addExact(doc.authGeneration, 1) else doc.authGeneration) to result
                         }
-                    }.getOrThrow()
+                    }
+                    if (stored != null) return stored.getOrThrow()
                 }
             }
         }

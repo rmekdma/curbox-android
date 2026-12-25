@@ -1,5 +1,6 @@
 package neth.iecal.todo
 
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Test
@@ -327,5 +328,50 @@ class LearningConcurrentAutomaticLoginTest {
         assertEquals(2, signIns.get())
         assertEquals(2, renewedCalls.get())
         assertEquals("token2", store.readSession(requireNotNull(store.read().sessionRef)).token)
+    }
+
+    @Test fun `monitor uses the shared login when its own login outlasts the claim`() = kotlinx.coroutines.runBlocking {
+        val store = MemoryLearningStore()
+        val clock = java.util.concurrent.atomic.AtomicLong(java.time.Instant.parse("2026-11-05T03:00:00Z").toEpochMilli())
+        val expired = java.util.concurrent.atomic.AtomicBoolean(false)
+        val signIns = java.util.concurrent.atomic.AtomicInteger()
+        lateinit var screen: LearningScreen
+        val api = object : TodoApi {
+            override fun signIn(email: String, password: String): TodoSession {
+                val call = signIns.incrementAndGet()
+                if (call == 2) {
+                    clock.addAndGet(90_001)
+                    screen.refresh()
+                }
+                return TodoSession("account", "token$call")
+            }
+            override fun catalog(session: TodoSession): List<TodoChild> {
+                if (expired.get() && session.token == "token1") throw TodoApiException(authenticationRequired = true)
+                return listOf(TodoChild("Child", mapOf(Subject.MATH to "math")))
+            }
+            override fun report(session: TodoSession, subject: Subject, userId: String, date: String) = DailyReport(2)
+        }
+        screen = LearningScreen(api, store, now = clock::get)
+        screen.signIn("example", "secret")
+        screen.toggleMonitor("Child")
+        expired.set(true)
+        val host = object : neth.iecal.plugin.CurboxHost {
+            override val observations = kotlinx.coroutines.flow.MutableStateFlow(neth.iecal.plugin.HostObservation(connection = neth.iecal.plugin.Connection.CONNECTED, accessibilityEnabled = true))
+            override suspend fun refreshObservation() = observations.value
+        }
+        val job = launch {
+            InitialMonitor(api, store, kotlinx.coroutines.flow.MutableStateFlow(NotificationPermission(true)), { true }, { _, _ -> }, clock::get).run(host)
+        }
+        try {
+            val monitor = kotlinx.coroutines.withTimeout(5000) {
+                store.changes.first { it.monitor.catalogFailures.isNotEmpty() || it.monitor.reports.isNotEmpty() }
+            }.monitor
+            assertEquals(emptyMap<String, LearningFailure>(), monitor.catalogFailures)
+            assertEquals(DailyReport(2), monitor.reports["Child" to Subject.MATH]?.value)
+            assertEquals("token3", store.readSession(requireNotNull(store.read().sessionRef)).token)
+        } finally {
+            job.cancel()
+            job.join()
+        }
     }
 }
