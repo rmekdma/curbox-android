@@ -1,5 +1,6 @@
 package neth.iecal.todo
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -407,5 +408,30 @@ class LearningAutomaticLoginCancelTest {
 
         assertNull(store.read().authFailure)
         assertEquals("Child", recovering.catalog(store.readSession("ref")).single().name)
+    }
+
+    @Test fun `closing the caller during a lookup is not reported as a network failure`() = runBlocking {
+        val store = MemoryLearningStore()
+        store.writeSession("ref", TodoSession("account", "token", "person@example.test", "secret"))
+        store.authTransaction { it.copy(sessionRef = "ref") to Unit }
+        val started = CompletableDeferred<Unit>()
+        val api = object : TodoApi {
+            override fun signIn(email: String, password: String) = error("unused")
+            override fun catalog(session: TodoSession): List<TodoChild> {
+                started.complete(Unit)
+                try { Thread.sleep(10_000) } catch (_: InterruptedException) { }
+                throw TodoApiException(kind = LearningFailure.NETWORK)
+            }
+            override fun report(session: TodoSession, subject: Subject, userId: String, date: String) = error("unused")
+        }
+        val recovering = RecoveringTodoApi(api, store) { 1_000L }
+        val outcome = CompletableDeferred<Throwable?>()
+        val closed = launch(Dispatchers.IO) {
+            outcome.complete(runCatching { recovering.catalog(store.readSession("ref")) }.exceptionOrNull())
+        }
+        started.await()
+        closed.cancel()
+
+        assertTrue(outcome.await() is CancellationException)
     }
 }

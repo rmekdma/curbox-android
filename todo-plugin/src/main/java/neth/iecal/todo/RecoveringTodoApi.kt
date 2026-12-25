@@ -20,7 +20,7 @@ internal class RecoveringTodoApi(private val delegate: TodoApi, private val stor
         val initial = readSession(ref)?.takeIf { it.accountId == session.accountId } ?: throw TodoApiException(true)
         val generation = snapshot.authGeneration
         try {
-            val value = runInterruptible { operation(initial) }
+            val value = request { operation(initial) }
             if (snapshot.authFailure != null) {
                 store.authTransaction { doc ->
                     if (doc.sessionRef == ref && doc.authGeneration == generation && doc.authFailure == snapshot.authFailure &&
@@ -34,7 +34,7 @@ internal class RecoveringTodoApi(private val delegate: TodoApi, private val stor
             if (!failure.authenticationRequired) throw failure
         }
         val recovered = recover(initial, ref, generation)
-        try { return runInterruptible { operation(recovered) } } catch (failure: TodoApiException) {
+        try { return request { operation(recovered) } } catch (failure: TodoApiException) {
             if (failure.authenticationRequired) store.authTransaction { doc ->
                 if (doc.sessionRef == ref && readSession(ref) == recovered) {
                     doc.copy(authFailure = LearningFailure.AUTHENTICATION, authRetryAfter = 0) to Unit
@@ -66,13 +66,7 @@ internal class RecoveringTodoApi(private val delegate: TodoApi, private val stor
                 Step.Wait -> { delay(250); continue }
                 is Step.Login -> {
                     val result = try {
-                        val next = try {
-                            runInterruptible { delegate.signIn(requireNotNull(step.session.email), requireNotNull(step.session.password)) }
-                        } catch (e: TodoApiException) {
-                            // An interrupted request looks like a network failure, which would hold back every caller.
-                            currentCoroutineContext().ensureActive()
-                            throw e
-                        }
+                        val next = request { delegate.signIn(requireNotNull(step.session.email), requireNotNull(step.session.password)) }
                         if (next.accountId != step.session.accountId) throw TodoApiException(true)
                         Result.success(next.copy(email = step.session.email, password = step.session.password, storageRef = step.ref))
                     } catch (e: TodoApiException) { Result.failure(e) } catch (e: Throwable) {
@@ -99,6 +93,14 @@ internal class RecoveringTodoApi(private val delegate: TodoApi, private val stor
                 }
             }
         }
+    }
+
+    /** Ends as canceled when the caller is gone: an interrupted request would otherwise look like a network failure. */
+    private suspend fun <T> request(call: () -> T): T = try {
+        runInterruptible { call() }
+    } catch (e: TodoApiException) {
+        currentCoroutineContext().ensureActive()
+        throw e
     }
 
     private fun readSession(ref: String): TodoSession? = try {
