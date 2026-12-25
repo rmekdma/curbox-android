@@ -87,13 +87,23 @@ internal data class ForegroundPresenceEvidence(
      * event. The worker evaluates those two as visible even when the window list omits them (some
      * OEM lists omit the front app), so the list alone is no proof.
      */
-    fun provesGone(packageName: String): Boolean {
+    fun provesGone(packageName: String): Boolean =
+        listOmits(packageName) &&
+            packageName != activeRootPackage &&
+            packageName != lastRealEventPackage
+
+    /**
+     * True when a reliable read of an unlocked display shows another package in front and does not
+     * list [packageName]. Unlike [provesGone] it does not wait for a newer real event.
+     */
+    fun showsAnotherInFront(packageName: String): Boolean =
+        listOmits(packageName) && activeRootPackage != null && activeRootPackage != packageName
+
+    private fun listOmits(packageName: String): Boolean {
         val view = view ?: return false
         return view.windowsReliable &&
             view.displayState == DisplayState.UNLOCKED &&
-            packageName !in view.applicationPackages &&
-            packageName != activeRootPackage &&
-            packageName != lastRealEventPackage
+            packageName !in view.applicationPackages
     }
 }
 
@@ -106,13 +116,19 @@ internal data class ForegroundPresenceEvidence(
  * ([ForegroundPresenceEvidence.provesGone]). Everything else passes unchanged: allowed verdicts, a
  * missing or unreliable view, a locked display, and a package that is still visible (including one
  * side of a split screen). When the evidence cannot prove absence, the denial applies as before.
+ *
+ * Without [windowsRead] the denial names the app of the last real event, not one that was seen on
+ * screen. That event cannot also vouch for the app, so another package in front is enough to drop it
+ * ([ForegroundPresenceEvidence.showsAnotherInFront]). The reread that follows a rule change decides.
  */
 internal fun dropDeniedVerdictsForGonePackages(
     verdicts: Map<String, Boolean>,
-    latest: ForegroundPresenceEvidence
+    latest: ForegroundPresenceEvidence,
+    windowsRead: Boolean
 ): Map<String, Boolean> {
     return verdicts.filter { (packageName, isAllowed) ->
-        isAllowed || !latest.provesGone(packageName)
+        isAllowed ||
+            !(latest.provesGone(packageName) || !windowsRead && latest.showsAnotherInFront(packageName))
     }
 }
 

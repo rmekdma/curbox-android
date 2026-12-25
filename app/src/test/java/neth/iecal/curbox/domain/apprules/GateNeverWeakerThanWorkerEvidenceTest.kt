@@ -25,6 +25,9 @@ import org.junit.Test
  * The essential package appears as an event, an active root and a window, so a launcher or system
  * window event that replaces the last real event is covered.
  *
+ * The gate is asked as for a result that read the windows. A rule change result reads none, and its
+ * denial is dropped on less proof on purpose ([DropDeniedVerdictsForGonePackagesTest]).
+ *
  * What is not enumerated: RECONNECT, SCREEN_WAKE and USER_PRESENT, because production never
  * submits them as foreground decisions. Sequences over two captures: what both sides carry
  * forward is the last real event and the last complete window list, and one earlier capture sets
@@ -228,7 +231,7 @@ class GateNeverWeakerThanWorkerEvidenceTest {
     }
 
     private fun gateKeeps(packageName: String, evidence: ForegroundPresenceEvidence): Boolean =
-        dropDeniedVerdictsForGonePackages(mapOf(packageName to false), evidence)
+        dropDeniedVerdictsForGonePackages(mapOf(packageName to false), evidence, windowsRead = true)
             .containsKey(packageName)
 
     // endregion

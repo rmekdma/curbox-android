@@ -16,10 +16,12 @@ class DropDeniedVerdictsForGonePackagesTest {
         verdicts: Map<String, Boolean>,
         view: ForegroundWindowView?,
         lastRealEventPackage: String? = null,
-        activeRootPackage: String? = null
+        activeRootPackage: String? = null,
+        windowsRead: Boolean = true
     ) = dropDeniedVerdictsForGonePackages(
         verdicts,
-        ForegroundPresenceEvidence(view, activeRootPackage, lastRealEventPackage)
+        ForegroundPresenceEvidence(view, activeRootPackage, lastRealEventPackage),
+        windowsRead
     )
 
     @Test
@@ -122,6 +124,28 @@ class DropDeniedVerdictsForGonePackagesTest {
             emptyMap<String, Boolean>(),
             drop(deniedA, view(B), lastRealEventPackage = B, activeRootPackage = B)
         )
+    }
+
+    @Test
+    fun aRuleChangeDenialIsDroppedOnceAnotherAppIsInFrontEvenIfTheLastEventWasTheDeniedApp() {
+        assertEquals(
+            emptyMap<String, Boolean>(),
+            drop(deniedA, view(B), lastRealEventPackage = A, activeRootPackage = B, windowsRead = false)
+        )
+    }
+
+    @Test
+    fun aRuleChangeDenialStaysWhileTheScreenDoesNotShowThatTheAppLeft() {
+        val screens = mapOf(
+            "the app is in front" to ForegroundPresenceEvidence(view(A), A, A),
+            "the list omits the app in front" to ForegroundPresenceEvidence(view(B), A, A),
+            "the app is behind a system window" to ForegroundPresenceEvidence(view(A), B, A),
+            "nothing is known to be in front" to ForegroundPresenceEvidence(view(B), null, A),
+            "the list is partial" to ForegroundPresenceEvidence(view(B, reliable = false), B, A),
+            "nothing was read yet" to ForegroundPresenceEvidence(null, null, A)
+        )
+        val dropped = screens.filterValues { dropDeniedVerdictsForGonePackages(deniedA, it, windowsRead = false).isEmpty() }
+        assertEquals(emptySet<String>(), dropped.keys)
     }
 
     @Test
