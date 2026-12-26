@@ -52,7 +52,7 @@ class AppRuleBlockerDestroyDrainTest {
                 appRules = listOf(AppRule(id = "rule1", name = "Rule 1", appGroupId = "grp1", allowedMinutes = 60))
             )
         )
-        invokePrivate(blocker, "scheduleRecheck", TEST_PACKAGE, 5_000L, 20_000L, 0L)
+        invokePrivate(blocker, "scheduleRecheckAtWallClock", TEST_PACKAGE, blocker.wallClockMsProvider() + 5_000L)
         val scheduled = checkNotNull(fakeScheduler.getScheduled(TEST_PACKAGE)) { "recheck was not scheduled" }
         val staleWake = checkNotNull(fakeScheduler.onWake) { "wake callback was not installed" }
 

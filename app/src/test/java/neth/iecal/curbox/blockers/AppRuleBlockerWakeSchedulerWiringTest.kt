@@ -71,7 +71,7 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         coordinator.accept(sampleSnapshot())
 
         // Schedule a recheck for 5000ms in the future
-        invokePrivate(blocker, "scheduleRecheck", TEST_PACKAGE, 5_000L, 20_000L, 0L)
+        invokePrivate(blocker, "scheduleRecheckAtWallClock", TEST_PACKAGE, blocker.wallClockMsProvider() + 5_000L)
 
         // 1. Verify FakeWakeScheduler received the schedule call
         assertTrue(fakeScheduler.hasScheduled(TEST_PACKAGE))
@@ -111,7 +111,7 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(sampleSnapshot())
 
-        invokePrivate(blocker, "scheduleRecheck", TEST_PACKAGE, 5_000L, 20_000L, 0L)
+        invokePrivate(blocker, "scheduleRecheckAtWallClock", TEST_PACKAGE, blocker.wallClockMsProvider() + 5_000L)
         assertTrue(fakeScheduler.hasScheduled(TEST_PACKAGE))
 
         // Trigger wake through fakeScheduler
@@ -144,7 +144,7 @@ class AppRuleBlockerWakeSchedulerWiringTest {
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(sampleSnapshot())
 
-        invokePrivate(blocker, "scheduleRecheck", TEST_PACKAGE, 5_000L, 20_000L, 0L)
+        invokePrivate(blocker, "scheduleRecheckAtWallClock", TEST_PACKAGE, blocker.wallClockMsProvider() + 5_000L)
         assertTrue(fakeScheduler.hasScheduled(TEST_PACKAGE))
 
         // Cancel all

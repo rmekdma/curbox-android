@@ -15,7 +15,6 @@ import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.FocusStatsEntity
 import neth.iecal.curbox.data.models.LegacyAppRuleMigration
 import neth.iecal.curbox.hardcoded.allScripts
-import neth.iecal.curbox.trackers.ReelsCountTracker
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.DndHelper
 import neth.iecal.curbox.utils.TimeTools
@@ -172,7 +171,6 @@ object CurboxApiCommands {
 
     private suspend fun setReelCounter(context: Context, dataStore: DataStoreManager, enable: Boolean) {
         dataStore.updateReelCounterState(enable)
-        broadcast(context, ReelsCountTracker.INTENT_ACTION_REFRESH_REEL_COUNTER)
     }
 
     /** Reads a state for a query. Returns the values the client can read, or null if unknown. */

@@ -301,7 +301,6 @@ open class AppBlockerService : BaseBlockingService() {
                     add(Feature.UI_HIDER to { uiHider.setupReceivers() })
                     add(Feature.NODE_PICKER to { nodePicker.setupReceivers() })
                 }
-                add(Feature.REELS_COUNT to { reelsCountTracker.setupReceivers() })
             },
             onFailure = ::logFeatureSetupFailure
         )
