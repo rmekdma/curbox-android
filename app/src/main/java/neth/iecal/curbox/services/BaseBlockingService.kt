@@ -34,6 +34,9 @@ open class BaseBlockingService : AccessibilityService() {
     }
 
     private val protectionScope = featureScope(Dispatchers.IO)
+
+    /** One at a time: an app that hangs in picture in picture then holds one thread, not one per call. */
+    private val pictureInPictureLane = Dispatchers.IO.limitedParallelism(1)
     private var lastHeartbeatMs = 0L
 
     var lastBackPressTimeStamp: Long =
@@ -229,6 +232,13 @@ open class BaseBlockingService : AccessibilityService() {
             val root = window.root ?: continue
             val packageName = root.packageName?.toString() ?: continue
             if (isBlocked(packageName)) root.performAction(AccessibilityNodeInfo.ACTION_DISMISS)
+        }
+    }
+
+    /** [closePictureInPicture] for a caller on the main thread. Ends with the service. */
+    fun closePictureInPictureSoon(packageNames: Set<String>) {
+        protectionScope.launch(pictureInPictureLane) {
+            containFeatureStep { closePictureInPicture { it in packageNames } }
         }
     }
 

@@ -7,11 +7,9 @@ import android.content.Intent
 import android.graphics.Rect
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.R
 import neth.iecal.curbox.data.db.AppDatabase
@@ -31,8 +29,6 @@ import neth.iecal.curbox.domain.apprules.UsageResetRepository
 import neth.iecal.curbox.ui.overlay.BlockOverlayWindowManager
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.services.ServiceWatchdogJob
-import neth.iecal.curbox.services.containFeatureStep
-import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.ui.activity.FragmentActivity
 import neth.iecal.curbox.utils.DataStoreManager
 import java.io.IOException
@@ -142,14 +138,10 @@ data class AppRuleDeps(
 
 /** Production effects. They call the service the blocker was set up with. */
 class ServiceAppRuleEffects(private val service: BaseBlockingService) : AppRuleEffects {
-    private val scope = featureScope(Dispatchers.IO)
-
     override fun pressHome() = service.pressHome()
 
-    // Reading a window can wait for an app that hangs, so not on the main thread.
-    override fun closePictureInPicture(packageNames: Set<String>) {
-        scope.launch { containFeatureStep { service.closePictureInPicture { it in packageNames } } }
-    }
+    override fun closePictureInPicture(packageNames: Set<String>) =
+        service.closePictureInPictureSoon(packageNames)
 
     override fun startActivity(intent: Intent) = service.startActivity(intent)
 
