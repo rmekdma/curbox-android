@@ -36,6 +36,7 @@ class ServiceFeatureContainmentRatchetTest {
         "services/AppBlockerService.kt", // 접근성 service 본체
         "services/BaseBlockingService.kt", // heartbeat와 보호 설정
         "services/FeatureScope.kt", // 기능 scope와 collector helper
+        "services/FrontApp.kt", // 앞에 있는 앱을 읽어 색과 문구에 알린다
         "utils/TimerNotification.kt", // Focus, Keyword, Reel blocker가 쓴다
         "utils/UsageStatsCleaner.kt", // service가 watch()를 부른다
     )

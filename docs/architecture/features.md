@@ -25,7 +25,7 @@ Broadcast actions use companion constants (e.g. `ReelBlocker.INTENT_ACTION_REFRE
 - `blockers/BrowserBlocker.kt` & `blockers/AntiUninstallBlocker.kt`: Browser navigation restrictions and device admin protection.
 - `blockers/uihider/`: Overlay-based UI hiding and script language parser. Node picking uses `services/NodePickerService`.
 - `trackers/`: App usage, website usage, and short video counts. `WebsiteUsageTracker` includes a 15-second heartbeat for browsers lacking URL change events. An event from another app does not end site or short video time by itself; `BaseBlockingService.hasLeft` decides.
-- `anti_stimulants/`: `AutoDnd`, `GrayScaleFilter`, and `MindfulMessage`. DND state requests are aggregated via `AppBlockerService.syncDndState()`.
+- `anti_stimulants/`: `AutoDnd`, `GrayScaleFilter`, and `MindfulMessage`. DND state requests are aggregated via `AppBlockerService.syncDndState()`. `GrayScaleFilter` and `MindfulMessage` learn the app in front from `services/FrontApp.kt`, not from the package of an event.
 - `hardcoded/`: View IDs and per-app configuration for reel apps and browsers. Never inline view IDs in feature code.
 - `api/`: Exported AIDL service, user approval flows, and auth storage. See `docs/CURBOX_API.md` and `:apitester`.
 - Plugins: bundled feature implementation and its host contract. See the [Todo plugin spec](../spec/todo-plugin.md) for behavior and the [plugin guide](../../todo-plugin/docs/learning.md) for integration.
