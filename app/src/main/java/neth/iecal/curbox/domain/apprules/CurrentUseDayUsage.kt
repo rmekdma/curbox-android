@@ -71,26 +71,6 @@ object CurrentUseDayUsageAggregator {
         }.sortedByDescending { it.totalTimeMs }
     }
 
-    fun usageMillisBetween(
-        sessions: Iterable<ForegroundSession>,
-        packageNames: Set<String>,
-        startMs: Long,
-        endMs: Long,
-        nowMs: Long,
-        generationStartedAtMs: Long = 0L
-    ): Long {
-        if (packageNames.isEmpty() || endMs <= startMs) return 0L
-        return mergedIntervals(sessions, nowMs, generationStartedAtMs)
-            .filterKeys { it in packageNames }
-            .values
-            .sumOf { intervals ->
-                intervals.sumOf { (sessionStart, sessionEnd) ->
-                    (minOf(endMs, sessionEnd) - maxOf(startMs, sessionStart))
-                        .coerceAtLeast(0L)
-                }
-            }
-    }
-
     private fun mergedIntervals(
         sessions: Iterable<ForegroundSession>,
         nowMs: Long,

@@ -20,7 +20,6 @@ import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.UsageStatsHelper
 import neth.iecal.curbox.utils.getDefaultLauncherPackageName
-import java.time.LocalDate
 
 class ScreentimeWidgetProvider : AppWidgetProvider() {
 
@@ -80,14 +79,14 @@ class ScreentimeWidgetProvider : AppWidgetProvider() {
         }
         ignoredPackages.addAll(ignoredApps)
 
-        val localList = runBlocking { usageStatsHelper.getForegroundStatsByRelativeDay(0) }.filter {
+        val localList = runBlocking { usageStatsHelper.getForegroundStatsForCurrentUseDay() }.filter {
             it.totalTime >= 1_000 && it.packageName !in ignoredPackages
         }
 
         // Fold in app + website usage synced from the user's other devices, same
         // as AllAppsUsageViewModel, so the widget total matches the in-app total.
         // Empty on F-Droid (NoopSyncProvider) and whenever nothing has synced yet.
-        val today = LocalDate.now().toString()
+        val today = runBlocking { usageStatsHelper.useDayCalculator() }.idAt(System.currentTimeMillis())
         val remoteApps = runBlocking {
             runCatching { SyncGateway.provider.remoteAppUsage(today) }.getOrDefault(emptyMap())
         }

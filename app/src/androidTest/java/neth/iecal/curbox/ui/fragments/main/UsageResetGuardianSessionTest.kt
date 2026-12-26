@@ -204,7 +204,7 @@ class UsageResetGuardianSessionTest {
                     R.id.fragment_holder,
                     AppUsageBreakdown(
                         stat = AllAppsUsageFragment.Stat(packageName, USED_MS, 1),
-                        canResetUsage = true
+                        resettableUseDayWindow = Long.MIN_VALUE..Long.MAX_VALUE
                     )
                 )
                 .addToBackStack(null)

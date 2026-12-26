@@ -4,20 +4,22 @@ import android.content.Context
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.AppUsageEntity
 import neth.iecal.curbox.data.db.RoomCurrentUseDaySessionRepository
+import neth.iecal.curbox.data.db.WebsiteHourlyUsageCodec
+import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.data.models.ForegroundSession
+import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.CurrentUseDayUsageAggregator
 import neth.iecal.curbox.domain.apprules.CurrentUseDayUsageRepository
 import neth.iecal.curbox.ui.fragments.main.usage.AllAppsUsageFragment
 import kotlinx.coroutines.flow.first
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import kotlin.math.roundToLong
 
 class UsageStatsHelper(context: Context) {
 
     private val database = AppDatabase.getInstance(context.applicationContext)
     private val dao = database.appUsageDao()
+    private val websiteDao = database.websiteStatsDao()
     private val currentUseDayRepository: CurrentUseDayUsageRepository =
         RoomCurrentUseDaySessionRepository(
             database.foregroundSessionDao(),
@@ -25,23 +27,75 @@ class UsageStatsHelper(context: Context) {
         )
     private val dataStore = DataStoreManager(context.applicationContext)
 
-    suspend fun getForegroundStatsByRelativeDay(offset: Int): List<AllAppsUsageFragment.Stat> {
-        return if (offset == 0) {
-            getForegroundStatsForCurrentUseDay()
-        } else {
-            getForegroundStatsByDay(LocalDate.now().minusDays(offset.toLong()))
+    /** The use-day clock set by the user. Read it again after a settings change. */
+    suspend fun useDayCalculator(): UseDayCalculator = calculatorFor(dataStore.settings.first())
+
+    /**
+     * App usage of [useDay], most used first. A past use day is cut out of the calendar rows, so
+     * its open counts are those of the calendar date.
+     */
+    suspend fun getForegroundStatsForUseDay(useDay: LocalDate): List<AllAppsUsageFragment.Stat> {
+        val calculator = useDayCalculator()
+        if (useDay.toString() == calculator.idAt(System.currentTimeMillis())) {
+            return getForegroundStatsForCurrentUseDay()
         }
+        val onDate = dao.getForDate(TimeTools.dayKey(useDay)).associateBy { it.packageName }
+        val onNextDate = dao.getForDate(TimeTools.dayKey(useDay.plusDays(1))).associateBy { it.packageName }
+        return (onDate.keys + onNextDate.keys).map { packageName ->
+            val usage = CalendarHourlyUsage.ofUseDay(
+                onDate[packageName]?.toDayUsage(),
+                onNextDate[packageName]?.toDayUsage(),
+                calculator.resetTime
+            )
+            AllAppsUsageFragment.Stat(
+                packageName = packageName,
+                totalTime = usage.totalMs,
+                sessions = onDate[packageName]?.launchCount ?: 0,
+                hourlyUsage = usage.hourlyMs
+            )
+        }.sortedByDescending { it.totalTime }
     }
 
-    suspend fun getForegroundStatsByDay(date: LocalDate): List<AllAppsUsageFragment.Stat> {
-        return if (date == LocalDate.now()) {
-            getForegroundStatsForCurrentUseDay()
-        } else {
-            getLegacyForegroundStatsByDay(date)
+    /** App usage summed over every use day from [first] to [last], both included. */
+    suspend fun getForegroundStatsForUseDays(first: LocalDate, last: LocalDate): List<AllAppsUsageFragment.Stat> {
+        val merged = HashMap<String, AllAppsUsageFragment.Stat>()
+        var useDay = first
+        while (!useDay.isAfter(last)) {
+            for (stat in getForegroundStatsForUseDay(useDay)) {
+                val sum = merged[stat.packageName]
+                merged[stat.packageName] = if (sum == null) stat else AllAppsUsageFragment.Stat(
+                    packageName = stat.packageName,
+                    totalTime = sum.totalTime + stat.totalTime,
+                    sessions = sum.sessions + stat.sessions,
+                    hourlyUsage = LongArray(24) { sum.hourlyUsage[it] + stat.hourlyUsage[it] }
+                )
+            }
+            useDay = useDay.plusDays(1)
         }
+        return merged.values.sortedByDescending { it.totalTime }
     }
 
-    /** Current use-day rows are authoritative; calendar aggregates remain historical data. */
+    /** Website usage of [useDay]. The rows are keyed by the use day, not by a stored date. */
+    suspend fun getWebsiteStatsForUseDay(useDay: LocalDate): List<WebsiteStatsEntity> {
+        val resetTime = useDayCalculator().resetTime
+        val key = { row: WebsiteStatsEntity -> row.packageName to row.urlIdentifier }
+        val onDate = websiteDao.getStatsForDate(TimeTools.dayKey(useDay)).associateBy(key)
+        val onNextDate = websiteDao.getStatsForDate(TimeTools.dayKey(useDay.plusDays(1))).associateBy(key)
+        return (onDate.keys + onNextDate.keys).mapNotNull { id ->
+            val here = onDate[id]
+            val next = onNextDate[id]
+            val usage = CalendarHourlyUsage.ofUseDay(here?.toDayUsage(), next?.toDayUsage(), resetTime)
+            // All of its time belongs to the use day before or after this one.
+            if (usage.totalMs == 0L && (here == null || here.totalTime > 0L)) return@mapNotNull null
+            (here ?: next)?.copy(
+                date = TimeTools.dayKey(useDay),
+                totalTime = usage.totalMs,
+                hourlyUsage = WebsiteHourlyUsageCodec.encode(IntArray(24) { usage.hourlyMs[it].toInt() })
+            )
+        }.sortedByDescending { it.totalTime }
+    }
+
+    /** Current use-day rows are authoritative; past use days come from the calendar rows. */
     suspend fun getForegroundStatsForCurrentUseDay(
         nowMs: Long = System.currentTimeMillis()
     ): List<AllAppsUsageFragment.Stat> {
@@ -62,161 +116,38 @@ class UsageStatsHelper(context: Context) {
         }
     }
 
-    private suspend fun getLegacyForegroundStatsByDay(date: LocalDate): List<AllAppsUsageFragment.Stat> {
-        return dao.getForDate(TimeTools.dayKey(date))
-            .map { it.toStat() }
-            .sortedByDescending { it.totalTime }
-    }
-
-    suspend fun getForegroundStatsByTimestamps(start: Long, end: Long): List<AllAppsUsageFragment.Stat> {
-        val dates = datesBetween(start, end)
-        if (dates.isEmpty()) return emptyList()
-
-        val merged = HashMap<String, AllAppsUsageFragment.Stat>()
-        for (row in dao.getForDates(dates)) {
-            val existing = merged[row.packageName]
-            if (existing == null) {
-                merged[row.packageName] = row.toStat()
-            } else {
-                val hourly = existing.hourlyUsage.copyOf()
-                val incoming = parseHourly(row.hourlyUsage)
-                for (i in 0 until 24) hourly[i] += incoming[i]
-                merged[row.packageName] = AllAppsUsageFragment.Stat(
-                    packageName = row.packageName,
-                    totalTime = existing.totalTime + row.totalTime,
-                    sessions = existing.sessions + row.launchCount,
-                    hourlyUsage = hourly
-                )
-            }
-        }
-        return merged.values.sortedByDescending { it.totalTime }
-    }
-
-    suspend fun getEarliestTimestamp(): Long = dao.earliestTimestamp() ?: System.currentTimeMillis()
-
-    /**
-     * Uses the same hourly buckets shown by AppUsageBreakdown and returns only the portion that
-     * overlaps [startMs, endMs]. Sessions are already split on hour boundaries by AppUsageTracker.
-     */
-    suspend fun getForegroundUsageBetween(
-        packageNames: Set<String>,
-        startMs: Long,
-        endMs: Long
-    ): Long {
-        if (packageNames.isEmpty() || endMs <= startMs) return 0L
-        val nowMs = System.currentTimeMillis()
-        val effectiveEndMs = minOf(endMs, nowMs)
-        if (effectiveEndMs <= startMs) return 0L
-        val current = currentUseDayData(nowMs)
-        val currentWindow = current.calculator.windowFor(current.useDayId)
-        val currentStart = maxOf(startMs, currentWindow.first)
-        val currentEnd = minOf(effectiveEndMs, currentWindow.last + 1L)
-        var total = 0L
-        if (currentStart < currentEnd) {
-            total += CurrentUseDayUsageAggregator.usageMillisBetween(
-                sessions = current.sessions,
-                packageNames = packageNames,
-                startMs = currentStart,
-                endMs = currentEnd,
-                nowMs = nowMs,
-                generationStartedAtMs = current.generationStartedAtMs
-            )
-        }
-        if (startMs < currentStart) {
-            total += getLegacyForegroundUsageBetween(
-                packageNames,
-                startMs,
-                minOf(effectiveEndMs, currentStart)
-            )
-        }
-        if (effectiveEndMs > currentEnd) {
-            total += getLegacyForegroundUsageBetween(
-                packageNames,
-                maxOf(startMs, currentEnd),
-                effectiveEndMs
-            )
-        }
-        return total
-    }
-
-    private suspend fun getLegacyForegroundUsageBetween(
-        packageNames: Set<String>,
-        startMs: Long,
-        endMs: Long
-    ): Long {
-        if (packageNames.isEmpty() || endMs <= startMs) return 0L
-        val zone = ZoneId.systemDefault()
-        val dates = datesBetween(startMs, endMs)
-        var total = 0.0
-        dao.getForDates(dates).asSequence()
-            .filter { it.packageName in packageNames }
-            .forEach { row ->
-                val date = TimeTools.parseDayKey(row.date) ?: return@forEach
-                val hourly = parseHourly(row.hourlyUsage)
-                for (hour in 0 until 24) {
-                    val bucketStart = date.atTime(hour, 0).atZone(zone).toInstant().toEpochMilli()
-                    val bucketEnd = date.atTime(hour, 0).plusHours(1)
-                        .atZone(zone).toInstant().toEpochMilli()
-                    val overlap = (minOf(endMs, bucketEnd) - maxOf(startMs, bucketStart))
-                        .coerceAtLeast(0L)
-                    if (overlap > 0L) {
-                        total += hourly[hour] * (overlap.toDouble() / (bucketEnd - bucketStart))
-                    }
-                }
-            }
-        return total.roundToLong()
-    }
-
     private suspend fun currentUseDayData(nowMs: Long): CurrentUseDayData {
         val settings = dataStore.settings.first()
-        val zone = ZoneId.systemDefault()
-        val resetTime = runCatching {
-            UseDayResetTime(settings.useDayResetHour, settings.useDayResetMinute)
-        }.getOrDefault(UseDayResetTime())
-        val calculator = ConfigurableUseDayCalculator(zone, resetTime)
+        val calculator = calculatorFor(settings)
+        val zone = calculator.zone
         val useDayId = calculator.idAt(nowMs)
         val generation = settings.useDayGenerationStartedAtMs
         return CurrentUseDayData(
-            useDayId = useDayId,
             generationStartedAtMs = generation,
             zone = zone,
-            calculator = calculator,
             sessions = currentUseDayRepository.sessionsForUseDay(useDayId, generation),
             launches = currentUseDayRepository.launchesForUseDay(useDayId, generation)
         )
     }
 
     private data class CurrentUseDayData(
-        val useDayId: String,
         val generationStartedAtMs: Long,
         val zone: ZoneId,
-        val calculator: ConfigurableUseDayCalculator,
         val sessions: List<ForegroundSession>,
         val launches: List<neth.iecal.curbox.domain.apprules.ForegroundLaunch>
     )
 
-    private fun datesBetween(start: Long, end: Long): List<String> {
-        val zone = ZoneId.systemDefault()
-        val startDate = Instant.ofEpochMilli(start).atZone(zone).toLocalDate()
-        val endDate = Instant.ofEpochMilli(end).atZone(zone).toLocalDate()
-        if (endDate.isBefore(startDate)) return emptyList()
+    private fun calculatorFor(settings: Settings): UseDayCalculator = ConfigurableUseDayCalculator(
+        resetTime = runCatching {
+            UseDayResetTime(settings.useDayResetHour, settings.useDayResetMinute)
+        }.getOrDefault(UseDayResetTime())
+    )
 
-        val result = ArrayList<String>()
-        var cursor = startDate
-        while (!cursor.isAfter(endDate)) {
-            result.add(TimeTools.dayKey(cursor))
-            cursor = cursor.plusDays(1)
-        }
-        return result
-    }
+    private fun AppUsageEntity.toDayUsage() = CalendarDayUsage(totalTime, parseHourly(hourlyUsage))
 
-    private fun AppUsageEntity.toStat(): AllAppsUsageFragment.Stat {
-        return AllAppsUsageFragment.Stat(
-            packageName = packageName,
-            totalTime = totalTime,
-            sessions = launchCount,
-            hourlyUsage = parseHourly(hourlyUsage)
-        )
+    private fun WebsiteStatsEntity.toDayUsage(): CalendarDayUsage {
+        val buckets = WebsiteHourlyUsageCodec.decode(hourlyUsage)
+        return CalendarDayUsage(totalTime, LongArray(24) { buckets[it].toLong() })
     }
 
     private fun parseHourly(serialized: String?): LongArray {

@@ -7,9 +7,9 @@ import org.junit.Test
 class UsageResetUiPolicyTest {
     @Test
     fun currentDayEligibilityExpiresAtTheNextCalendarDay() {
-        assertTrue(UsageResetUiPolicy.isCurrentResetEligible(42L, 42L))
-        assertFalse(UsageResetUiPolicy.isCurrentResetEligible(42L, 43L))
-        assertFalse(UsageResetUiPolicy.isCurrentResetEligible(null, 42L))
+        assertTrue(UsageResetUiPolicy.isCurrentResetEligible(100L until 200L, 199L))
+        assertFalse(UsageResetUiPolicy.isCurrentResetEligible(100L until 200L, 200L))
+        assertFalse(UsageResetUiPolicy.isCurrentResetEligible(null, 150L))
     }
 
     @Test

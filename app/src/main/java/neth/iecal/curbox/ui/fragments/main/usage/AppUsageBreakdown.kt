@@ -37,17 +37,15 @@ import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.GuardianOwnedDialog
 import neth.iecal.curbox.utils.UsageResetManager
 import neth.iecal.curbox.utils.UsageResetStatus
-import java.time.LocalDate
 
 class AppUsageBreakdown(
     private val stat: AllAppsUsageFragment.Stat,
-    private val canResetUsage: Boolean = false
+    /** The current use day when [stat] belongs to it, else null. The reset is offered only inside it. */
+    private val resettableUseDayWindow: LongRange? = null
 ) : Fragment() {
 
     private lateinit var binding: FragmentAppUsageBreakdownBinding
     private val viewModel: SetupShortcutViewModel by viewModels()
-    private val resetEligibleEpochDay: Long? =
-        if (canResetUsage) LocalDate.now().toEpochDay() else null
     private var resetRequested = false
 
     override fun onCreateView(
@@ -167,8 +165,8 @@ class AppUsageBreakdown(
 
     private fun isResetCurrentlyEligible(): Boolean =
         UsageResetUiPolicy.isCurrentResetEligible(
-            resetEligibleEpochDay = resetEligibleEpochDay,
-            currentEpochDay = LocalDate.now().toEpochDay()
+            shownUseDayWindow = resettableUseDayWindow,
+            nowMs = System.currentTimeMillis()
         )
 
     private fun updateResetButtonVisibility() {

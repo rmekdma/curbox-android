@@ -83,38 +83,6 @@ class CurrentUseDayUsageAggregatorTest {
     }
 
     @Test
-    fun groupUsageUsesExactSessionIntersectionOncePerPackage() {
-        val sessions = listOf(
-            ForegroundSession(
-                packageName = "com.example.one",
-                startedAtMs = 0L,
-                endedAtMs = 2_000L
-            ),
-            ForegroundSession(
-                packageName = "com.example.one",
-                startedAtMs = 1_000L,
-                endedAtMs = 3_000L
-            ),
-            ForegroundSession(
-                packageName = "com.example.two",
-                startedAtMs = 500L,
-                endedAtMs = 2_500L
-            )
-        )
-
-        assertEquals(
-            4_000L,
-            CurrentUseDayUsageAggregator.usageMillisBetween(
-                sessions = sessions,
-                packageNames = setOf("com.example.one", "com.example.two"),
-                startMs = 500L,
-                endMs = 2_500L,
-                nowMs = 10_000L
-            )
-        )
-    }
-
-    @Test
     fun hourlyUsageUsesActualLocalHourBoundaries() {
         val result = CurrentUseDayUsageAggregator.aggregate(
             sessions = listOf(
