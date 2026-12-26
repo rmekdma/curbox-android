@@ -503,6 +503,9 @@ class KeywordBlocker : BaseBlocker() {
     }
 
     fun removeReceivers() {
+        // First, because unregisterReceiver throws when the receivers were never registered.
+        configJob?.cancel()
+        configJob = null
         service.unregisterReceiver(refreshReceiver)
         observationJob?.cancel()
         observationJob = null
