@@ -2182,6 +2182,7 @@ class SerializedDecisionWorkerTest {
                 override fun hide(packageName: String) { covered -= packageName }
             },
             scheduleCheck = {},
+            readScreen = {},
             onError = { throw it },
             sendHome = {},
             scheduleOpen = {},
@@ -2233,6 +2234,7 @@ class SerializedDecisionWorkerTest {
                 override fun hide(packageName: String) { covered -= packageName }
             },
             scheduleCheck = {},
+            readScreen = {},
             onError = { throw it },
             sendHome = {},
             scheduleOpen = {},
@@ -2359,6 +2361,7 @@ class SerializedDecisionWorkerTest {
                 override fun hide(packageName: String) { covered -= packageName }
             },
             scheduleCheck = {},
+            readScreen = {},
             onError = { throw it },
             sendHome = {},
             scheduleOpen = {},

@@ -523,6 +523,7 @@ class AppRuleBlocker(
                     ownerPost.remove(blockOverlayCheck)
                     ownerPost.postDelayed(blockOverlayCheck, delayMs)
                 },
+                readScreen = { postVisibleApplicationCheck(observationKind = ObservationKind.REFRESH) },
                 onError = ::logNonFatal,
                 sendHome = { effects.pressHome() },
                 scheduleOpen = { delayMs ->
