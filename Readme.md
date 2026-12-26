@@ -126,9 +126,7 @@ We welcome contributions from the community! If you want to help improve Curbox,
 Developing for accessibility services and blockers is complex. It requires understanding how different apps structure their views. We appreciate any help in discovering new ways to block distracting content.
 Please don't open a PR if you "vibe code" and have no idea what you're doing or what the code does. Preferably, just open an issue with the feature request.
 
-Please read the [CONTRIBUTING.md](CONTRIBUTING.md) file before working on the project or learning
-how to make quick contributions like adding support for a modded app in the reel counter, adding support
-for a new browser, etc.
+To add a browser or a modded app to the reel counter, see [service features](docs/agents/service-features.md).
 
 
 ### Special Thanks

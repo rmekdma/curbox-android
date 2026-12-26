@@ -79,7 +79,7 @@ Keep optional behavior gated by its `BuildConfig` flag at every entry point (UI,
 - Use Material defaults and dynamic colors. Keep the visual style calm, minimal, and easy to scan.
 - Coolvetica is for strong onboarding typography. Inter is the normal app font.
 - Put all user-facing text in the module's `strings.xml`. Lint catches a literal only in `:app` layouts and `setText`, not in toasts, dialogs, or `:todo-plugin`.
-- Write for a nontechnical reader at about a sixth grade level. Short, concrete sentences.
+- Write for a nontechnical reader at about a sixth grade level. Short, concrete sentences without dashes.
 
 ## Build and verification
 
@@ -130,6 +130,5 @@ Consult these targeted guides when working in corresponding areas:
 | Continuing earlier work, when the untracked `.scratch/` exists in the main checkout | `.scratch/AGENTS.md` |
 | Running or authoring ADB-based device automation and Pester tests | [`device-tests/AGENTS.md`](device-tests/AGENTS.md) |
 | Changing the exported AIDL API | [`apitester/README.md`](apitester/README.md) is the guide for client apps |
-| Contributor workflows, translations, and repository conventions | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 
 When a decision changes, write a new ADR with the old approach under Considered Options, and delete the old one. An ADR holds the reason, not what the code does.
