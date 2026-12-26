@@ -9,12 +9,12 @@
 \* current check, and does neither side stay in "checking" without a timer?
 \*
 \* STEPS. One receiver handler on one main looper is one step. Work that leaves main and posts back
-\* is split in two: the service timeout delay (ARB:2427-2438, 3062), the guardian runtime refresh
-\* and the store read before the outcome handler (ARB:2579-2616, 2769-2806, both behind `work`),
+\* is split in two: the service timeout delay (ARB:2430-2441, 3065), the guardian runtime refresh
+\* and the store read before the outcome handler (ARB:2582-2619, 2772-2809, both behind `work`),
 \* and on the screen the suspending launch workflow (WF:117-189).
 \*
 \* CONNECTION = one AppRuleBlocker instance (ARB:495-498). Destroy drops the coordinator, the
-\* timeout job and every pending post (ARB:1616-1657). Receivers are registered only when ready and
+\* timeout job and every pending post (ARB:1617-1658). Receivers are registered only when ready and
 \* unregistered at destroy, so a broadcast sent to a service that is not up is simply lost.
 \*
 \* DELIVERY. Fifo=TRUE: broadcasts arrive in send order, per direction. Fifo=FALSE: in any order.
@@ -30,11 +30,11 @@
 \*  - The refresh lane post and the store read post are one pending item (`work`). Both do nothing
 \*    unless the check is still current and CHECKING, which the handler step looks at again.
 \*  - The offer id is not modelled: a check has one outstanding offer (GAC:156-169).
-\*  - Not drawn: a late refresh failure ending an OFFERED check (ARB:2609-2613, only when the
-\*    connection is ending), an invalid receipt (ARB:2341-2355), and a second approval on the same
+\*  - Not drawn: a late refresh failure ending an OFFERED check (ARB:2612-2616, only when the
+\*    connection is ending), an invalid receipt (ARB:2344-2358), and a second approval on the same
 \*    screen after "time remaining" (one operation per screen request).
-\*  - onStart's repeated OPENED (GAA:745-750) is left out. The screen is never alive and stopped
-\*    except inside a recreate, because onStop finishes it (GAA:1814-1820).
+\*  - onStart's repeated OPENED (GAA:747-752) is left out. The screen is never alive and stopped
+\*    except inside a recreate, because onStop finishes it (GAA:1829-1835).
 \*  - A run ends at the first app launch.
 \*  - `dead` is the highest screen id whose process died. An OPENED that a dead process sent is
 \*    delivered late; linking to that process fails and the service closes the screen at once.
@@ -42,16 +42,16 @@
 \*    theOldProcessDeathKeepsAScreenThatReturnedFromANewProcess).
 \*  - The timeout job, its fired posts and the pending evaluations are three booleans about the
 \*    CURRENT check. A post or evaluation of an earlier check does nothing when it runs: check ids
-\*    are never reused and every handler compares them (GAC:217-223, ARB:3087). The same argument
+\*    are never reused and every handler compares them (GAC:217-223, ARB:3090). The same argument
 \*    is why `matches` needs no connection number (GEN1 removed it): destroy drops the
-\*    posts (ARB:1650, 1654), and even a surviving one carries an old check id.
+\*    posts (ARB:1651, 1655), and even a surviving one carries an old check id.
 \*
 \* Break removes one code guard or code line (mutants). "none" is the code.
 EXTENDS Naturals, Sequences, Bags
 
-CONSTANTS MaxCheck,   \* check ids 1..MaxCheck, never reused (newCheckId, a random UUID, GAA:1411)
+CONSTANTS MaxCheck,   \* check ids 1..MaxCheck, never reused (newCheckId, a random UUID, GAA:1426)
           MaxConn,    \* 1: no reconnect. 2: one destroy and one new instance
-          Retry,      \* the guardian may press "check again" (GAA:1396)
+          Retry,      \* the guardian may press "check again" (GAA:1411)
           Second,     \* a second screen request: onNewIntent, or close and open again
           Death,      \* the main process may die once, no CLOSED
           Recreate,   \* one configuration change recreate with saved state
@@ -86,7 +86,7 @@ PutSvc(q, m) == IF svc.up THEN Put(q, m) ELSE q
 NoScr == [id |-> 0, appr |-> FALSE, ck |-> 0, chk |-> FALSE, fail |-> FALSE, req |-> 0,
           reg |-> 0, cc |-> 0, pk |-> "none", pc |-> 0, tm |-> 0, how |-> "first"]
 
-Conn(s) == IF s.req # 0 THEN s.req ELSE s.reg      \* GAA:753, 1885
+Conn(s) == IF s.req # 0 THEN s.req ELSE s.reg      \* GAA:755, 1900
 
 Init ==
     /\ dead = 0
@@ -94,7 +94,7 @@ Init ==
     /\ tmr = FALSE /\ posted = FALSE /\ work = FALSE
     /\ scr = [NoScr EXCEPT !.id = 1]
     /\ att = NoAtt
-    /\ toSvc = Put(<<>>, Msg("opened", 1, 0, 0, "new"))   \* onCreate, GAA:556
+    /\ toSvc = Put(<<>>, Msg("opened", 1, 0, 0, "new"))   \* onCreate, GAA:558
     /\ toScr = <<>>
     /\ nxt = 1
     /\ once = {}
@@ -106,25 +106,25 @@ Live == g.launched = "no"
 
 \* ===== screen =====
 
-\* startConfirmationCheck (GAA:1414-1417). Arming replaces the previous wait (GAA:1424).
+\* startConfirmationCheck (GAA:1429-1432). Arming replaces the previous wait (GAA:1439).
 Arm(s, c) == IF Break = "scrNoRearm" /\ c > 1 THEN s ELSE [s EXCEPT !.tm = c]
-\* "scrNoStartArm" deletes the arm in startConfirmationCheck (GAA:1416) and keeps the one at send.
+\* "scrNoStartArm" deletes the arm in startConfirmationCheck (GAA:1431) and keeps the one at send.
 Start(s, how) ==
     LET s2 == [s EXCEPT !.ck = nxt, !.chk = TRUE, !.fail = FALSE, !.how = how] IN
     IF Break = "scrNoStartArm" THEN s2 ELSE Arm(s2, nxt)
 
-\* queueOrSendApprovalCheck (GAA:1437-1457) with sendApprovalConfirmationRequest (1459-1497).
+\* queueOrSendApprovalCheck (GAA:1452-1472) with sendApprovalConfirmationRequest (1474-1512).
 \* Sets scr' and toSvc'.
 QueueOrSend(s, act) ==
     IF s.reg = 0 \/ s.reg # s.req
     THEN /\ scr' = [s EXCEPT !.pk = act, !.pc = s.ck]
          /\ toSvc' = IF s.reg = 0
-                     THEN PutSvc(toSvc, Msg("opened", s.id, Conn(s), 0, "new"))   \* GAA:1450
+                     THEN PutSvc(toSvc, Msg("opened", s.id, Conn(s), 0, "new"))   \* GAA:1465
                      ELSE toSvc
-    ELSE /\ scr' = Arm([s EXCEPT !.pk = "none", !.pc = 0, !.cc = s.reg], s.ck)   \* GAA:1466
+    ELSE /\ scr' = Arm([s EXCEPT !.pk = "none", !.pc = 0, !.cc = s.reg], s.ck)   \* GAA:1481
          /\ toSvc' = PutSvc(toSvc, Msg("check", s.id, s.reg, s.ck, act))
 
-\* The approval write finished: beginApprovalConfirmation (GAA:1377-1390).
+\* The approval write finished: beginApprovalConfirmation (GAA:1392-1405).
 Approve ==
     /\ UNCHANGED dead
     /\ Live /\ scr.id # 0 /\ ~scr.appr /\ nxt <= MaxCheck
@@ -132,7 +132,7 @@ Approve ==
     /\ QueueOrSend(Start([scr EXCEPT !.appr = TRUE], "first"), "stored")
     /\ UNCHANGED <<svc, tmr, posted, work, att, toScr, once, g>>
 
-\* retryApprovalConfirmation (GAA:1396-1410). The button shows only in the failed state.
+\* retryApprovalConfirmation (GAA:1411-1425). The button shows only in the failed state.
 PressRetry ==
     /\ UNCHANGED dead
     /\ Live /\ Retry /\ scr.id # 0 /\ scr.fail /\ ~scr.chk /\ scr.appr /\ nxt <= MaxCheck
@@ -140,7 +140,7 @@ PressRetry ==
     /\ QueueOrSend(Start(scr, "retry"), IF scr.cc # scr.reg THEN "recover" ELSE "retry")
     /\ UNCHANGED <<svc, tmr, posted, work, att, toScr, once, g>>
 
-\* awaitConfirmationAnswer wakes up (GAA:1425-1434). No clock: any time while armed.
+\* awaitConfirmationAnswer wakes up (GAA:1440-1449). No clock: any time while armed.
 ScreenTimer ==
     /\ UNCHANGED dead
     /\ Live /\ scr.id # 0 /\ scr.tm # 0
@@ -149,11 +149,11 @@ ScreenTimer ==
               ELSE [scr EXCEPT !.tm = 0]
     /\ UNCHANGED <<svc, tmr, posted, work, att, toSvc, toScr, nxt, once, g>>
 
-\* guardianStateRequestReceiver (GAA:356-393).
+\* guardianStateRequestReceiver (GAA:358-395).
 OnStateRequest(m) ==
     /\ g' = [g EXCEPT !.heard = IF m.k > @ THEN m.k ELSE @,
                       !.badToken = @ \/ (m.k < g.heard /\ m.k # scr.req /\ m.k # scr.reg)]
-    /\ IF m.k # scr.req /\ m.k # scr.reg                                   \* GAA:371-372
+    /\ IF m.k # scr.req /\ m.k # scr.reg                                   \* GAA:373-374
        THEN LET s == [scr EXCEPT !.req = m.k, !.pk = "none", !.pc = 0] IN
             IF s.chk /\ s.appr
             THEN /\ nxt <= MaxCheck /\ nxt' = nxt + 1
@@ -161,9 +161,9 @@ OnStateRequest(m) ==
                     scr' = [s2 EXCEPT !.pk = "recover", !.pc = s2.ck]
             ELSE scr' = s /\ nxt' = nxt
        ELSE scr' = scr /\ nxt' = nxt
-    /\ toSvc' = PutSvc(toSvc, Msg("opened", scr.id, m.k, 0, "new"))       \* GAA:391
+    /\ toSvc' = PutSvc(toSvc, Msg("opened", scr.id, m.k, 0, "new"))       \* GAA:393
 
-\* guardianScreenRegisteredReceiver (GAA:395-440).
+\* guardianScreenRegisteredReceiver (GAA:397-442).
 OnRegistered(m) ==
     /\ UNCHANGED nxt
     /\ IF m.s = scr.id /\ (scr.req = 0 \/ scr.req = m.k)
@@ -171,23 +171,23 @@ OnRegistered(m) ==
                               !.badToken = @ \/ m.k < g.heard]
             /\ LET s == [scr EXCEPT !.req = m.k, !.reg = m.k] IN
                IF s.pk # "none" /\ s.chk /\ s.ck = s.pc
-               THEN \* GAA:434-438 sends without setting askedConnectionId.
+               THEN \* GAA:436-440 sends without setting askedConnectionId.
                     /\ scr' = Arm([s EXCEPT !.pk = "none", !.pc = 0], s.ck)
                     /\ toSvc' = PutSvc(toSvc, Msg("check", s.id, m.k, s.ck, s.pk))
                ELSE scr' = s /\ toSvc' = toSvc
        ELSE UNCHANGED <<g, scr, toSvc>>
 
-\* The identity the launch path compares (WF:225, GAA:1647-1659, 1673-1678,
-\* GuardianApprovalLaunchAuthorization.kt:51) and requested == registered (GAA:1657).
+\* The identity the launch path compares (WF:225, GAA:1662-1674, 1688-1693,
+\* GuardianApprovalLaunchAuthorization.kt:51) and requested == registered (GAA:1672).
 SameCheck(c) == Break = "noIdentity" \/ c = scr.ck
 Current(o) == o.s = scr.id /\ SameCheck(o.c) /\ o.k = scr.reg /\ scr.req = scr.reg
 
-\* handleConfirmationResult (GAA:1523-1576) and handleAllowedOffer (1578-1609, WF:87-89).
+\* handleConfirmationResult (GAA:1538-1591) and handleAllowedOffer (1593-1624, WF:87-89).
 OnResult(m) ==
     /\ UNCHANGED <<nxt, toSvc>>
     /\ IF /\ m.s = scr.id /\ scr.appr
-          /\ (Break = "noResultCheckId" \/ SameCheck(m.c))               \* GAA:1532
-          /\ (Break = "noResultConn" \/ m.k = scr.reg) /\ scr.req = scr.reg   \* GAA:1533-1534
+          /\ (Break = "noResultCheckId" \/ SameCheck(m.c))               \* GAA:1547
+          /\ (Break = "noResultConn" \/ m.k = scr.reg) /\ scr.req = scr.reg   \* GAA:1548-1549
        THEN CASE m.x = "fail"   -> scr' = [scr EXCEPT !.chk = FALSE, !.fail = TRUE] /\ att' = att
               [] m.x = "remain" -> scr' = [scr EXCEPT !.chk = FALSE, !.fail = FALSE] /\ att' = att
               [] m.x = "allow"  ->
@@ -208,7 +208,7 @@ ScreenReceive ==
     /\ UNCHANGED <<svc, tmr, posted, work, once>>
 
 \* The workflow resumes after its suspend points and launches or gives up (WF:117-189,
-\* GAA:1612-1645, 1693-1731). Cleared scope: a gone screen never resumes (att is reset).
+\* GAA:1627-1660, 1708-1746). Cleared scope: a gone screen never resumes (att is reset).
 Launch ==
     /\ UNCHANGED dead
     /\ Live /\ scr.id # 0 /\ att # NoAtt
@@ -222,18 +222,18 @@ Launch ==
                         !.badDead = ~svc.up \/ att.k # svc.conn]
                /\ scr' = NoScr
                /\ toSvc' = PutSvc(toSvc, Msg("closed", att.s, Conn(scr), 0, "confirmed"))
-            \/ \* OfferInvalidated (GAA:1708-1710)
+            \/ \* OfferInvalidated (GAA:1723-1725)
                /\ toSvc' = PutSvc(toSvc, Msg("invalid", att.s, att.k, att.c, ""))
                /\ UNCHANGED <<scr, g>>
-            \/ \* LookupFailed, LaunchFailed: the screen stays in checking (GAA:1699, 1726-1729)
+            \/ \* LookupFailed, LaunchFailed: the screen stays in checking (GAA:1714, 1741-1744)
                /\ toSvc' = PutSvc(toSvc, Msg("launchFail", att.s, att.k, att.c, ""))
                /\ UNCHANGED <<scr, g>>
-            \/ \* SettingsReadFailed (GAA:1702-1707)
+            \/ \* SettingsReadFailed (GAA:1717-1722)
                /\ scr' = [scr EXCEPT !.chk = FALSE, !.fail = TRUE]
                /\ toSvc' = PutSvc(toSvc, Msg("launchFail", att.s, att.k, att.c, ""))
                /\ UNCHANGED g
 
-\* Back or leaving the screen: onStop sends CLOSED and finishes (GAA:1814-1820, 1872-1891).
+\* Back or leaving the screen: onStop sends CLOSED and finishes (GAA:1829-1835, 1887-1906).
 CloseScreen ==
     /\ UNCHANGED dead
     /\ Live /\ Second /\ scr.id # 0 /\ g.used = 1 /\ "close" \notin once
@@ -249,7 +249,7 @@ ProcessDeath ==
     /\ scr' = NoScr /\ att' = NoAtt /\ toScr' = <<>>
     /\ UNCHANGED <<svc, tmr, posted, work, toSvc, nxt, g>>
 
-\* The service reopens the screen for the next denial (ARB:1063-1071) with a new request id.
+\* The service reopens the screen for the next denial (ARB:1064-1072) with a new request id.
 NewScreen ==
     /\ UNCHANGED dead
     /\ Live /\ scr.id = 0 /\ g.used = 1
@@ -258,7 +258,7 @@ NewScreen ==
     /\ toSvc' = PutSvc(toSvc, Msg("opened", 2, 0, 0, "new"))
     /\ UNCHANGED <<svc, tmr, posted, work, att, toScr, nxt, once>>
 
-\* onNewIntent (GAA:714-742): same Activity, new request id. requested, registered and the running
+\* onNewIntent (GAA:716-744): same Activity, new request id. requested, registered and the running
 \* wait are kept. A pending launch attempt keeps the old identity.
 NewIntent ==
     /\ UNCHANGED dead
@@ -270,7 +270,7 @@ NewIntent ==
     /\ g' = [g EXCEPT !.used = 2]
     /\ UNCHANGED <<svc, tmr, posted, work, att, toScr, nxt, once>>
 
-\* onSaveInstanceState (GAA:580-603) and restoreConfirmationState (618-657). The old instance's
+\* onSaveInstanceState (GAA:582-605) and restoreConfirmationState (620-659). The old instance's
 \* receivers are gone, so what was on the way to it is lost.
 ConfigRecreate ==
     /\ UNCHANGED dead
@@ -298,11 +298,11 @@ Result(s, c, x) == ToScr(Msg("result", s, svc.conn, c, x))
 \* A check that ends or is replaced takes its timeout, post and evaluation with it.
 Drop == tmr' = FALSE /\ posted' = FALSE /\ work' = FALSE
 
-\* receiveGuardianScreenOpened (ARB:2096-2177).
-AsksConnection(m) ==                                                              \* ARB:2108, 2116
+\* receiveGuardianScreenOpened (ARB:2099-2180).
+AsksConnection(m) ==                                                              \* ARB:2111, 2119
     (m.k # 0 /\ m.k # svc.conn) \/ (svc.own = 0 /\ m.k # svc.conn)
-Replaces(m) == Break # "noReplace" /\ m.k = svc.conn /\ m.x = "replace" /\ svc.own = 1  \* ARB:2127-2134
-Rejected(m) ==                                                                    \* ARB:2135
+Replaces(m) == Break # "noReplace" /\ m.k = svc.conn /\ m.x = "replace" /\ svc.own = 1  \* ARB:2130-2137
+Rejected(m) ==                                                                    \* ARB:2138
     ~AsksConnection(m) /\ svc.own # 0 /\ svc.own # m.s /\ ~Replaces(m)
 
 SvcOpened(m) ==
@@ -316,18 +316,18 @@ SvcOpened(m) ==
             /\ UNCHANGED toScr
        ELSE /\ svc' = IF svc.own = m.s THEN svc
                       ELSE [svc EXCEPT !.own = m.s, !.lnk = Break # "noDeathLink" /\ m.s > dead, !.ck = 0, !.ph = "none"]
-            /\ IF svc.own # 0 /\ svc.own # m.s THEN Drop                         \* ARB:2139
+            /\ IF svc.own # 0 /\ svc.own # m.s THEN Drop                         \* ARB:2142
                ELSE UNCHANGED <<tmr, posted, work>>
             /\ toScr' = ToScr(Msg("registered", m.s, svc.conn, 0, ""))
 
-\* receiveGuardianScreenClosed (ARB:2191-2227).
+\* receiveGuardianScreenClosed (ARB:2194-2230).
 SvcClosed(m) ==
     /\ UNCHANGED toScr
     /\ IF (m.k = 0 \/ m.k = svc.conn) /\ svc.own = m.s
        THEN /\ svc' = [svc EXCEPT !.own = 0, !.lnk = FALSE, !.ck = 0, !.ph = "none"] /\ Drop
        ELSE IF Break = "noCloseOwner" /\ (m.k = 0 \/ m.k = svc.conn)
-       \* Without the guard (ARB:2206-2213) closeScreen still refuses (GAC:196), but the job is
-       \* cancelled (ARB:2223).
+       \* Without the guard (ARB:2209-2216) closeScreen still refuses (GAC:196), but the job is
+       \* cancelled (ARB:2226).
        THEN tmr' = FALSE /\ UNCHANGED <<svc, posted, work>>
        ELSE UNCHANGED <<svc, tmr, posted, work>>
 
@@ -337,31 +337,31 @@ Accepts(m) ==
       [] m.x = "retry"   -> svc.ck # 0 /\ (Break = "noBusy" \/ svc.ph # "checking") /\ m.c # svc.ck
       [] m.x = "recover" -> svc.ck = 0 \/ m.c # svc.ck
 
-\* receiveGuardianApprovalCheck (ARB:2317-2446).
+\* receiveGuardianApprovalCheck (ARB:2320-2449).
 SvcCheck(m) ==
     /\ UNCHANGED toScr
-    /\ IF /\ (Break = "noSvcConn" \/ m.k = svc.conn)                             \* ARB:2330
-          /\ svc.own = m.s                                                        \* ARB:2373-2386
+    /\ IF /\ (Break = "noSvcConn" \/ m.k = svc.conn)                             \* ARB:2333
+          /\ svc.own = m.s                                                        \* ARB:2376-2389
           /\ Accepts(m)
        THEN /\ svc' = [svc EXCEPT !.ck = m.c, !.ph = "checking"]
-            /\ tmr' = (Break # "svcNoTimer")                                     \* ARB:2426-2427
+            /\ tmr' = (Break # "svcNoTimer")                                     \* ARB:2429-2430
             /\ posted' = FALSE
-            /\ work' = TRUE                                                        \* ARB:2445
+            /\ work' = TRUE                                                        \* ARB:2448
        ELSE UNCHANGED <<svc, tmr, posted, work>>
 
-\* receiveGuardianOfferInvalidated (ARB:2448-2475).
+\* receiveGuardianOfferInvalidated (ARB:2451-2478).
 SvcInvalid(m) ==
     /\ UNCHANGED <<tmr, posted, toScr>>
     /\ IF m.k = svc.conn /\ svc.own = m.s /\ svc.ck = m.c /\ svc.ph = "offered"
        THEN svc' = [svc EXCEPT !.ph = "checking"] /\ work' = TRUE
        ELSE UNCHANGED <<svc, work>>
 
-\* failGuardianCheckIfCurrent (ARB:3036-3055) for the current check.
+\* failGuardianCheckIfCurrent (ARB:3039-3058) for the current check.
 Finish(x) ==
     /\ svc' = [svc EXCEPT !.ph = "finished"] /\ Drop
     /\ toScr' = Result(svc.own, svc.ck, x)
 
-\* receiveGuardianLaunchFailure (ARB:2477-2503).
+\* receiveGuardianLaunchFailure (ARB:2480-2506).
 SvcLaunchFail(m) ==
     IF m.k = svc.conn /\ svc.own = m.s /\ svc.ck = m.c /\ svc.ph \in {"checking", "offered"}
     THEN Finish("fail")
@@ -388,12 +388,12 @@ SvcReceive ==
                                /\ ~(svc.lnk /\ svc.own <= dead))]
     /\ UNCHANGED <<scr, att, nxt, once>>
 
-\* The evaluation comes back: handleGuardianApprovalEvaluation (ARB:2819-2884, 2886-2993).
+\* The evaluation comes back: handleGuardianApprovalEvaluation (ARB:2822-2887, 2889-2996).
 Handle ==
     /\ UNCHANGED dead
     /\ Live /\ svc.up /\ work
-    /\ IF svc.ph = "checking"                                                    \* ARB:3076-3089
-       THEN \/ /\ svc' = [svc EXCEPT !.ph = "offered"]                            \* ARB:2950
+    /\ IF svc.ph = "checking"                                                    \* ARB:3079-3092
+       THEN \/ /\ svc' = [svc EXCEPT !.ph = "offered"]                            \* ARB:2953
                /\ toScr' = Result(svc.own, svc.ck, "allow")
                /\ work' = FALSE /\ UNCHANGED <<tmr, posted>>
             \/ Finish("remain")
@@ -407,7 +407,7 @@ TimeoutFires ==
     /\ posted' = TRUE /\ tmr' = FALSE
     /\ UNCHANGED <<svc, work, scr, att, toSvc, toScr, nxt, once, g>>
 
-\* timeOutGuardianConfirmationIfCurrent (ARB:3062-3074, GAC:203-215).
+\* timeOutGuardianConfirmationIfCurrent (ARB:3065-3077, GAC:203-215).
 TimeoutRuns ==
     /\ UNCHANGED dead
     /\ Live /\ svc.up /\ posted
@@ -425,7 +425,7 @@ OwnerProcessDied ==
     /\ svc' = [svc EXCEPT !.own = 0, !.lnk = FALSE, !.ck = 0, !.ph = "none"] /\ Drop
     /\ UNCHANGED <<dead, scr, att, toSvc, toScr, nxt, once, g>>
 
-\* onDestroy (ARB:1616-1657).
+\* onDestroy (ARB:1617-1658).
 Destroy ==
     /\ UNCHANGED dead
     /\ Live /\ svc.up /\ svc.conn < MaxConn

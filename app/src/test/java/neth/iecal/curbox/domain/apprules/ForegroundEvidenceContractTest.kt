@@ -414,6 +414,37 @@ class ForegroundEvidenceContractTest {
     }
 
     @Test
+    fun recentEventOfAnUnlistedAppDoesNotHideTheListedOnes() {
+        val eventPackage = "com.example.reader"
+        val listedPackage = "com.example.calendar"
+
+        val result = ForegroundEvidenceModule().classify(
+            ForegroundFacts(
+                capturedAtWallMs = 10_000L,
+                capturedAtElapsedMs = 10_000L,
+                signal = SignalFact(
+                    kind = ObservationKind.REAL_EVENT,
+                    eventPackage = eventPackage,
+                    eventWallMs = 9_000L,
+                    eventElapsedMs = 9_000L
+                ),
+                activeRoot = ActiveRootFact(readState = ForegroundReadState.EMPTY),
+                applicationWindows = ApplicationWindowsFact(
+                    packages = setOf(listedPackage),
+                    readState = ForegroundReadState.AVAILABLE,
+                    freshness = ApplicationWindowsFreshness.FRESH
+                )
+            ),
+            ForegroundEvidencePolicySnapshot()
+        )
+
+        val evaluated = result.outcomes
+            .filter { it.decisionPermission == DecisionPermission.EVALUATE }
+            .map { it.packageName }
+        assertEquals(listOf(eventPackage, listedPackage), evaluated)
+    }
+
+    @Test
     fun expiredRealEventWithEmptyWindowsKeepsLastPackageAsFailClosedCandidate() {
         val targetPackage = "com.example.reader"
         val module = ForegroundEvidenceModule()

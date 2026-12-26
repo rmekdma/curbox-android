@@ -8,11 +8,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
-import android.view.accessibility.AccessibilityEvent
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.collectLatestFeatureSettings
 import neth.iecal.curbox.services.featureScope
@@ -20,20 +19,19 @@ import neth.iecal.curbox.blockers.BaseBlocker
 import neth.iecal.curbox.data.models.GrayscaleGroup
 import neth.iecal.curbox.data.models.graysAt
 import neth.iecal.curbox.services.BaseBlockingService
+import neth.iecal.curbox.services.FrontApp
 import neth.iecal.curbox.utils.GrayscaleControl
-import neth.iecal.curbox.utils.getCurrentKeyboardPackageName
 import java.util.Calendar
 
 class GrayScaleFilter : BaseBlocker() {
 
     companion object {
         const val INTENT_ACTION_REFRESH_GRAYSCALE = "neth.iecal.curbox.refresh.grayscale"
-        private const val TARGET_EVENTS_MASK = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
     }
 
     private lateinit var service: BaseBlockingService
+    private lateinit var frontApp: FrontApp
     private val grayscaleControl = GrayscaleControl()
-    private var ignoredGrayScalePackages: List<String> = listOf()
     private var lastPackageName: String? = null
     private var lastAppliedGrayscale = false
     private var settingsJob: Job? = null
@@ -43,20 +41,10 @@ class GrayScaleFilter : BaseBlocker() {
     @Volatile
     private var grayscaleGroups: List<GrayscaleGroup> = emptyList()
 
-    fun doGrayscaleCheck(event: AccessibilityEvent?) {
-        if (event == null || (event.eventType and TARGET_EVENTS_MASK) == 0) return
-
-        val currentPackageName = event.packageName?.toString() ?: return
-        
-        // Skip check if it's the same package or system UI or keyboard
-        // We don't skip Curbox here because we want to disable grayscale when user is in the app
-        if (currentPackageName == lastPackageName || 
-            currentPackageName == "com.android.systemui" ||
-            ignoredGrayScalePackages.contains(currentPackageName)) return
-
-        lastPackageName = currentPackageName
-
-        applyGrayscale(currentPackageName, shouldGrayscale(currentPackageName))
+    private fun switchTo(packageName: String) {
+        if (packageName == lastPackageName) return
+        lastPackageName = packageName
+        applyGrayscale(packageName, shouldGrayscale(packageName))
     }
 
     private fun shouldGrayscale(packageName: String): Boolean {
@@ -90,14 +78,10 @@ class GrayScaleFilter : BaseBlocker() {
         if (enable != lastAppliedGrayscale) applyGrayscale(packageName, enable)
     }
 
-    fun setup(service: BaseBlockingService) {
+    fun setup(service: BaseBlockingService, frontApp: FrontApp) {
         this.service = service
-        ignoredGrayScalePackages = listOf(
-            getCurrentKeyboardPackageName(service) ?: "com.google.android.inputmethod.latin",
-            service.packageName,
-            "com.google.android.apps.wellbeing"
-        )
-        
+        this.frontApp = frontApp
+
         settingsJob?.cancel()
         settingsJob = scope.launch {
             collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
@@ -106,26 +90,15 @@ class GrayScaleFilter : BaseBlocker() {
                 
                 // Force a check for the current package to apply changes immediately
                 handler.post {
-                    try {
-                        val currentPackage = service.rootInActiveWindow?.packageName?.toString()
-                        if (currentPackage != null) {
-                            lastPackageName = null // Reset to force re-check
-                            @Suppress("DEPRECATION")
-                            val dummyEvent = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
-                            dummyEvent.packageName = currentPackage
-                            doGrayscaleCheck(dummyEvent)
-                            @Suppress("DEPRECATION")
-                            dummyEvent.recycle()
-                        }
-                    } catch (e: Exception) {
-                        Log.e("GrayScaleFilter", "Error in forced re-check", e)
-                    }
+                    lastPackageName = null // Reset to force re-check
+                    frontApp.look()
                 }
             }
         }
     }
 
     fun setupReceivers() {
+        frontApp.follow(::switchTo)
         val filter = IntentFilter().apply {
             addAction(INTENT_ACTION_REFRESH_GRAYSCALE)
             // System clock ticks, because a handler timer stops counting in deep sleep
@@ -147,7 +120,7 @@ class GrayScaleFilter : BaseBlocker() {
         } catch (e: Exception) {
             // Ignored
         }
-        settingsJob?.cancel()
+        scope.cancel()
         handler.removeCallbacksAndMessages(null)
     }
 
@@ -156,10 +129,14 @@ class GrayScaleFilter : BaseBlocker() {
             containFeatureStep {
                 if (intent == null) return
                 when (intent.action) {
-                    INTENT_ACTION_REFRESH_GRAYSCALE -> setup(service)
+                    INTENT_ACTION_REFRESH_GRAYSCALE -> setup(service, frontApp)
                     Intent.ACTION_TIME_TICK,
                     Intent.ACTION_TIME_CHANGED,
-                    Intent.ACTION_TIMEZONE_CHANGED -> recheckLastPackage()
+                    Intent.ACTION_TIMEZONE_CHANGED -> {
+                        // Moving between two still halves of a split screen may send no signal.
+                        frontApp.look()
+                        recheckLastPackage()
+                    }
                 }
             }
         }

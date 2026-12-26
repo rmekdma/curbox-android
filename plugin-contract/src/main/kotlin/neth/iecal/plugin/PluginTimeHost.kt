@@ -25,7 +25,10 @@ interface PluginTimeHost {
 }
 
 interface AdditionalTimeProvider {
-    suspend fun offer(ruleId: String): AdditionalTimeOffer?
+    /** Names this time source to the guardian, including while a lookup has not answered. */
+    val displayName: String
+    /** Returns null when the rule is not linked to this plugin or cannot take its time. */
+    suspend fun offer(ruleId: String): AdditionalTimeOfferResult?
     /** Records ended periods as part of the host's rollover write. This must be pure. */
     fun recordRollover(
         state: PluginTimeState, previouslySettledUseDayId: String?, settledUseDayId: String
@@ -33,6 +36,17 @@ interface AdditionalTimeProvider {
     /** Returns true when outstanding work should be retried. */
     suspend fun settleEnded(): Boolean
 }
+
+/** The answer for a linked rule. */
+sealed interface AdditionalTimeOfferResult {
+    /** [offer] has more than zero minutes to give. */
+    data class Offered(val offer: AdditionalTimeOffer) : AdditionalTimeOfferResult
+    data class Unavailable(
+        val displayName: String, val reason: AdditionalTimeUnavailableReason
+    ) : AdditionalTimeOfferResult
+}
+
+enum class AdditionalTimeUnavailableReason { NONE_LEFT, SIGN_IN_NEEDED, LOOKUP_FAILED }
 
 data class AdditionalTimeOffer(
     val displayName: String,

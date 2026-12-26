@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.first
@@ -27,7 +28,9 @@ import org.junit.Test
 import org.junit.Rule
 import org.junit.runner.RunWith
 import java.time.LocalTime
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import neth.iecal.curbox.data.models.ReelBlocker as ReelBlockerSettings
 
 /**
@@ -47,7 +50,44 @@ class ReelLimitTest {
     private val database = AppDatabase.getInstance(context)
 
     @Test
-    fun aRepeatingVideoIsBlockedWhenTheTimeLimitIsUsedUp() {
+    fun aRepeatingVideoIsBlockedWhenTheTimeLimitIsUsedUp() = withLimit(leftMs = LEFT_MS) { service, openVideo ->
+        openVideo()
+        assertEquals("block screens before the limit", 0, service.warnings.size)
+
+        SystemClock.sleep(PAST_THREE_SAVES_MS)
+
+        assertTrue("no block screen although the limit was used up", service.warnings.isNotEmpty())
+    }
+
+    @Test
+    fun aUsedUpLimitStillBlocksAfterTheLanguageChanges() = withLimit(leftMs = 0L) { service, openVideo ->
+        val before = Locale.getDefault()
+        try {
+            Locale.setDefault(if (before.language == "ko") Locale.ENGLISH else Locale.KOREA)
+            openVideo()
+            SystemClock.sleep(PAST_ONE_SAVE_MS)
+
+            assertTrue("a language change gave the used time back", service.warnings.isNotEmpty())
+        } finally {
+            Locale.setDefault(before)
+        }
+    }
+
+    /** Back goes to the focused app, so it must not be pressed for a video beside that app. */
+    @Test
+    fun aVideoBesideTheFocusedAppIsClosedWithHomeAndNoBack() = withLimit(leftMs = 0L) { service, openVideo ->
+        service.frontPackage = "neth.iecal.curbox.reellimit.calculator"
+
+        // The blocker waits 3 seconds after the service starts.
+        service.lastBackPressTimeStamp = 0L
+
+        openVideo()
+
+        assertEquals("Home presses", 1, service.homes.get())
+        assertEquals("Back would reach the other app", 0, service.backs.get())
+    }
+
+    private fun withLimit(leftMs: Long, act: (RecordingService, openVideo: () -> Unit) -> Unit) {
         assumeTrue("$REEL_APP is installed", context.packageManager.getLaunchIntentForPackage(REEL_APP) == null)
         assumeTrue("skipped near midnight", LocalTime.now() < LocalTime.of(23, 58))
         val before = runBlocking { dataStore.settings.first() }.reelBlockerConfig
@@ -57,7 +97,7 @@ class ReelLimitTest {
         val tracker = ReelUsageTracker()
         val blocker = ReelBlocker()
         runBlocking {
-            val fill = limitMinutes * 60_000L - usedToday() - LEFT_MS
+            val fill = limitMinutes * 60_000L - usedToday() - leftMs
             database.reelUsageStatsDao()
                 .addTime(TimeTools.getCurrentDate(), REEL_APP, fill, System.currentTimeMillis())
             dataStore.updateReelBlockerConfig(
@@ -78,12 +118,7 @@ class ReelLimitTest {
             }
             SystemClock.sleep(1_000L)
             tracker.setup(service, blocker::onReelOpen)
-            openVideo(tracker, blocker)
-            assertEquals("block screens before the limit", 0, service.warnings.size)
-
-            SystemClock.sleep(PAST_THREE_SAVES_MS)
-
-            assertTrue("no block screen although the limit was used up", service.warnings.isNotEmpty())
+            act(service) { openVideo(tracker, blocker) }
         } finally {
             tracker.onDestroy()
             instrumentation.runOnMainSync { blocker.removeReceivers() }
@@ -108,6 +143,20 @@ class ReelLimitTest {
     /** A service that is not connected, with the video app in front. It records the block screens and opens none. */
     private class RecordingService : BaseBlockingService() {
         val warnings = CopyOnWriteArrayList<Intent>()
+        val homes = AtomicInteger()
+        val backs = AtomicInteger()
+
+        @Volatile var frontPackage = REEL_APP
+
+        override fun pressHome() {
+            homes.incrementAndGet()
+            super.pressHome()
+        }
+
+        override fun pressBack() {
+            backs.incrementAndGet()
+            super.pressBack()
+        }
 
         fun attach(context: Context) = attachBaseContext(context)
 
@@ -115,9 +164,12 @@ class ReelLimitTest {
             if (intent.component?.className == WarningActivity::class.java.name) warnings += intent
         }
 
+        // No window list, so the active window decides what is on screen.
+        override fun getWindows() = mutableListOf<AccessibilityWindowInfo>()
+
         @Suppress("DEPRECATION")
         override fun getRootInActiveWindow(): AccessibilityNodeInfo? =
-            AccessibilityNodeInfo.obtain().apply { packageName = REEL_APP }
+            AccessibilityNodeInfo.obtain().apply { packageName = frontPackage }
     }
 
     private companion object {
@@ -126,5 +178,6 @@ class ReelLimitTest {
 
         /** The tracker saves every 5 seconds. */
         const val PAST_THREE_SAVES_MS = 17_000L
+        const val PAST_ONE_SAVE_MS = 8_000L
     }
 }

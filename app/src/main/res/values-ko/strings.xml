@@ -28,6 +28,11 @@
     <string name="guardian_accumulated_available_desc">사용 가능한 누적 시간 %1$d분</string>
     <string name="guardian_extra_minutes">추가 시간</string>
     <string name="guardian_total_extra_minutes">총 추가 시간</string>
+    <string name="guardian_offer_checking">%1$s 시간을 확인하고 있어요.</string>
+    <string name="guardian_offer_none_left">오늘 더 줄 수 있는 %1$s 시간이 없어요.</string>
+    <string name="guardian_offer_lookup_failed">%1$s 시간을 확인하지 못했어요. 이 창을 닫고 다시 시도해 주세요.</string>
+    <string name="guardian_offer_sign_in">%1$s 시간을 쓰려면 %1$s에 다시 로그인해 주세요.</string>
+    <string name="guardian_offer_not_exhausted">%1$s 시간은 사용 가능 시간이 다 됐을 때만 쓸 수 있어요.</string>
     <string name="guardian_current_total">현재 총 추가 시간 %1$d분</string>
     <string name="guardian_apply">적용</string>
     <string name="guardian_total_not_greater">총 추가 시간은 현재 값보다 커야 해요.</string>

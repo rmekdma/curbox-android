@@ -22,6 +22,7 @@ import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.Visibility
 import androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -47,6 +48,10 @@ import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantCandidate
 import neth.iecal.curbox.domain.apprules.GuardianApprovalConfirmationState
 import neth.iecal.curbox.domain.apprules.GuardianApprovalPolicyFingerprint
 import neth.iecal.curbox.domain.apprules.DecisionOutcome
+import neth.iecal.curbox.plugins.PluginTimeAnswer
+import neth.iecal.curbox.plugins.PluginTimeNotExhausted
+import neth.iecal.curbox.plugins.PluginTimeUnavailable
+import neth.iecal.plugin.AdditionalTimeUnavailableReason
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.tapWhenTouchable
 import neth.iecal.curbox.utils.DataStoreManager
@@ -602,6 +607,79 @@ class GuardianApprovalActivityLifecycleTest {
                 awaitDisplayed(R.id.approval_add_time)
                 onView(withId(R.id.approval_add_time)).perform(click())
                 awaitDisplayed(R.id.rule_picker, inDialog = true)
+            }
+        } finally {
+            restoreAppRuleSnapshot(context, originalSnapshot)
+        }
+    }
+
+    @Test
+    fun addTimeFormSaysWhyPluginTimeIsNotOfferedAndKeepsManualEntry() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val grantRuleId = "offer-sentence-${java.util.UUID.randomUUID()}"
+        val originalSnapshot = seedEligibleGrantRule(context, grantRuleId, "Offer sentence rule")
+        try {
+            val settings = runBlocking { DataStoreManager(context).settings.first() }
+            val rule = settings.appRuleSnapshot.appRules.first { it.id == grantRuleId }
+            val basis = GuardianExtraTimeGrantBasis.capture(
+                settings = settings,
+                ruleId = grantRuleId,
+                nowMs = System.currentTimeMillis()
+            ) ?: error("The seeded guardian grant rule must produce a grant basis")
+            val candidates = listOf(GuardianExtraTimeGrantCandidate(rule, basis))
+            fun unavailable(reason: AdditionalTimeUnavailableReason) = PluginTimeUnavailable("Todo", reason)
+            val cases = listOf(
+                unavailable(AdditionalTimeUnavailableReason.NONE_LEFT) to R.string.guardian_offer_none_left,
+                unavailable(AdditionalTimeUnavailableReason.SIGN_IN_NEEDED) to R.string.guardian_offer_sign_in,
+                unavailable(AdditionalTimeUnavailableReason.LOOKUP_FAILED) to R.string.guardian_offer_lookup_failed,
+                PluginTimeNotExhausted("Todo") to R.string.guardian_offer_not_exhausted
+            )
+            ActivityScenario.launch<GuardianApprovalActivity>(
+                approvalIntent(ruleId = grantRuleId, ruleName = "Offer sentence rule")
+            ).use { scenario ->
+                for ((answer, sentence) in cases) {
+                    val pending = CompletableDeferred<PluginTimeAnswer?>()
+                    val submitted = LinkedBlockingQueue<Long>()
+                    val lookups = AtomicInteger()
+                    var form: androidx.appcompat.app.AlertDialog? = null
+                    scenario.onActivity { activity ->
+                        form = GuardianExtraTimeGrantFormDialog(
+                            context = activity,
+                            inflater = activity.layoutInflater,
+                            scope = activity.lifecycleScope,
+                            readCurrentBasis = { basis },
+                            readCurrentCandidates = { candidates },
+                            onSubmit = { _, minutes -> submitted.offer(minutes) },
+                            readOffer = { _, onChecking ->
+                                lookups.incrementAndGet()
+                                onChecking("Todo")
+                                pending.await()
+                            }
+                        ).show(candidates)
+                    }
+                    awaitDisplayed(R.id.offer_status, inDialog = true)
+                    onView(withId(R.id.offer_status)).inRoot(isDialog())
+                        .check(matches(withText(context.getString(R.string.guardian_offer_checking, "Todo"))))
+                    onView(withId(R.id.additional_minutes_input)).inRoot(isDialog())
+                        .perform(replaceText("7"))
+
+                    pending.complete(answer)
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+
+                    onView(withId(R.id.offer_status)).inRoot(isDialog())
+                        .check(matches(withText(context.getString(sentence, "Todo"))))
+                    onView(withId(R.id.additional_minutes_input)).inRoot(isDialog())
+                        .check(matches(withText("7")))
+                    scenario.onActivity {
+                        requireNotNull(form?.findViewById<android.widget.AutoCompleteTextView>(R.id.rule_picker))
+                            .onItemClickListener.onItemClick(null, null, 0, 0)
+                    }
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                    assertEquals("picking the same rule asks again", 2, lookups.get())
+                    onView(withText(R.string.guardian_apply)).inRoot(isDialog()).tapWhenTouchable()
+                    assertEquals(7L, submitted.poll(5, TimeUnit.SECONDS))
+                    awaitDialogViewDismissed(R.id.rule_picker)
+                }
             }
         } finally {
             restoreAppRuleSnapshot(context, originalSnapshot)

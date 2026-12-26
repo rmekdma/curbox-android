@@ -2401,6 +2401,30 @@ class SerializedDecisionWorkerTest {
     }
 
     @Test
+    fun appInTheWindowListKeepsCountingBesideAWindowThatCannotBeRead() = withHomeWorker { _, outcomes, worker ->
+        val opened = request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L)
+        val besideUnreadable = request(2L, TARGET_PACKAGE, capturedAtMs = 11_000L)
+        submitAndAwaitIdle(worker, outcomes, opened)
+        submitAndAwaitIdle(
+            worker,
+            outcomes,
+            besideUnreadable.copy(
+                observation = besideUnreadable.observation.copy(
+                    activeRoot = ActiveRootFact(readState = ForegroundReadState.EMPTY),
+                    applicationWindows = ApplicationWindowsFact(
+                        packages = setOf(TARGET_PACKAGE, OTHER_PACKAGE),
+                        unknownSlotCount = 1,
+                        readState = ForegroundReadState.AVAILABLE
+                    )
+                )
+            )
+        )
+        submitAndAwaitIdle(worker, outcomes, request(3L, TARGET_PACKAGE, capturedAtMs = 21_000L))
+
+        assertEquals(20_000L, outcomes.targetUsedMillis(sourceOrder = 3L))
+    }
+
+    @Test
     fun goingHomeEndsTheAppAtTheHomeObservation() = withHomeWorker { repository, outcomes, worker ->
         submitAndAwaitIdle(worker, outcomes, request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
         submitAndAwaitIdle(worker, outcomes, homeRequest(2L, 11_000L))

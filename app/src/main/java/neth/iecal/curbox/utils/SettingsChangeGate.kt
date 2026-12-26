@@ -1,6 +1,7 @@
 package neth.iecal.curbox.utils
 
 import neth.iecal.curbox.data.models.AppGroupEditMode
+import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.GatedSettingsField
 import neth.iecal.curbox.data.models.PendingSettingsChange
 import neth.iecal.curbox.data.models.Settings
@@ -112,7 +113,8 @@ internal class SettingsChangeGate(private val stored: Settings) {
 
 /**
  * [proposed], with only [field] replaced in [base], as it would be stored at [nowMs]: group edits
- * get their effective time, and guardian time that the new rules no longer allow is cleared.
+ * get their effective time, guardian time that the new rules no longer allow is cleared, and
+ * another reset time starts a new use day.
  */
 internal fun settingsAsStoredNow(
     base: Settings,
@@ -144,11 +146,22 @@ private fun withRevocations(
     field: GatedSettingsField,
     proposed: Settings,
     nowMs: Long
-): Settings = if (field == GatedSettingsField.APP_RULES) {
-    applyGuardianExtraTimeRevocations(base, proposed, nowMs)
-} else {
-    proposed
+): Settings = when (field) {
+    GatedSettingsField.APP_RULES -> applyGuardianExtraTimeRevocations(base, proposed, nowMs)
+    GatedSettingsField.USE_DAY_RESET_TIME -> startNewUseDay(base, proposed, nowMs)
+    else -> proposed
 }
+
+/** Another reset time starts a new use day at [nowMs]. */
+private fun startNewUseDay(base: Settings, proposed: Settings, nowMs: Long): Settings =
+    if (base.useDayResetTime == proposed.useDayResetTime) {
+        proposed
+    } else {
+        proposed.copy(
+            useDayGenerationStartedAtMs = nowMs,
+            appRuleOverrideState = AppRuleOverrideState(useDayGenerationStartedAtMs = nowMs)
+        )
+    }
 
 private fun applyGroupEditEffectiveAt(
     proposed: Settings,

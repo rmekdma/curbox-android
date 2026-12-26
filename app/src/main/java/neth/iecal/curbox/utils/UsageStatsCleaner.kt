@@ -2,8 +2,6 @@ package neth.iecal.curbox.utils
 
 import android.content.Context
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -51,13 +49,9 @@ object UsageStatsCleaner {
     private suspend fun clean(context: Context) {
         val db = AppDatabase.getInstance(context)
         val cutoff = LocalDate.now().minusDays(RETENTION_DAYS)
-        // Same pattern the trackers write with (TimeTools.getCurrentDate).
-        val formatter = DateTimeFormatter.ofPattern("dd MMMM yyyy", Locale.getDefault())
-
-        // A date written under an older device language can't be parsed (or ever
-        // queried) anymore, so it counts as stale too.
+        // No query finds a row whose key is not a day key, so it counts as stale too.
         fun stale(dates: List<String>): List<String> = dates.filter { date ->
-            val parsed = runCatching { LocalDate.parse(date, formatter) }.getOrNull()
+            val parsed = TimeTools.parseDayKey(date)
             parsed == null || parsed.isBefore(cutoff)
         }
 

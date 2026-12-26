@@ -5,7 +5,6 @@ import neth.iecal.curbox.utils.AppLog
 import android.content.IntentFilter
 import android.provider.Settings
 import android.util.Log
-import android.view.accessibility.AccessibilityEvent
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -13,8 +12,8 @@ import neth.iecal.curbox.services.collectLatestFeatureSettings
 import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.data.models.MindfulMessageConfig
 import neth.iecal.curbox.services.BaseBlockingService
+import neth.iecal.curbox.services.FrontApp
 import neth.iecal.curbox.ui.overlay.MindfulMessageOverlayManager
-import neth.iecal.curbox.utils.getCurrentKeyboardPackageName
 
 class MindfulMessage {
 
@@ -23,14 +22,12 @@ class MindfulMessage {
          * must be provided packagename, duration to display and intent text
          */
         const val ADD_NEW_INTENT = "neth.iecal.curbox.ACTION_NEW_INTENT"
-        private const val TARGET_EVENTS_MASK = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
     }
     private lateinit var service: BaseBlockingService
     private lateinit var overlayManager: MindfulMessageOverlayManager
     private val scope = featureScope(Dispatchers.IO)
     private var config = MindfulMessageConfig()
     private var currentPkg: String? = null
-    private var ignoredpackages = listOf<String>()
 
     private val activeIntents = mutableMapOf<String, Pair<String, Long>>()
     private val intentReceiver = object : android.content.BroadcastReceiver() {
@@ -47,7 +44,7 @@ class MindfulMessage {
         }
     }
 
-    fun setup(service: BaseBlockingService) {
+    fun setup(service: BaseBlockingService, frontApp: FrontApp) {
         this.service = service
         this.overlayManager = MindfulMessageOverlayManager(service)
 
@@ -63,23 +60,16 @@ class MindfulMessage {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
-        ignoredpackages = listOf(getCurrentKeyboardPackageName(service) ?: "com.google.android.inputmethod.latin",
-            service.packageName,
-            "com.android.systemui",
-            "com.google.android.apps.wellbeing")
         scope.launch {
             collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 config = settings.mindfulMessageConfig
             }
         }
+        frontApp.follow(::showFor)
     }
 
-    fun onEvent(event: AccessibilityEvent?) {
-        if (event == null || (event.eventType and TARGET_EVENTS_MASK) == 0) return
-
-        val pkg = event.packageName?.toString() ?: return
-
-        if(ignoredpackages.contains(event.packageName.toString()) || currentPkg == event.packageName.toString()) return
+    private fun showFor(pkg: String) {
+        if (currentPkg == pkg) return
 
         activeIntents.entries.removeIf { System.currentTimeMillis() > it.value.second }
 

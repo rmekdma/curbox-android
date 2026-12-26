@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -131,6 +132,37 @@ class AppRuleReadyOnFirstSettingsTest {
         }
     }
 
+    @Test
+    fun aDeniedAppThatOnlyItsEventNamesIsCovered() = deniedAppNamedOnlyByItsEventIsCovered(sleptMs = 0L)
+
+    @Test
+    fun aDeniedAppThatOnlyItsEventNamesIsCoveredAfterTheDeviceSlept() =
+        deniedAppNamedOnlyByItsEventIsCovered(sleptMs = 60_000L)
+
+    /**
+     * The active root cannot be read and the window list holds only another app, so the event is
+     * all that says [DENIED] is in front. [sleptMs] is how far the elapsed clock is ahead of the
+     * uptime clock that stamps events.
+     */
+    private fun deniedAppNamedOnlyByItsEventIsCovered(sleptMs: Long) {
+        val input = GatedInput(deniedSettings())
+        Fixture(listOf(input), sleptMs = sleptMs).use { fixture ->
+            fixture.front = ALLOWED
+            fixture.setup()
+            input.release()
+            awaitReady(fixture.blocker)
+            awaitQuiescent(fixture.blocker)
+
+            fixture.listed = setOf(ALLOWED)
+            fixture.front = null
+            fixture.sendWindowEvent(DENIED, eventTimeMs = SystemClock.uptimeMillis())
+
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
+        }
+    }
+
     /** [DENIED] is in front and allowed. Its window event is the last one the blocker gets. */
     private fun useAllowedApp(fixture: Fixture, input: GatedInput) {
         fixture.front = DENIED
@@ -252,6 +284,47 @@ class AppRuleReadyOnFirstSettingsTest {
         assertEquals("covers", listOf(DENIED), fixture.windows.shown.toList())
         assertEquals("Home presses", 1, fixture.effects.homeCount.get())
         assertEquals("guardian starts", 1, fixture.effects.guardianStarts.get())
+    }
+
+    /** Two looks, because a block that needs only one is checked by a second look right after it. */
+    @Test
+    fun aMomentWithAnUnreadableScreenDoesNotBlockTheAppThatLeft() = withDeniedAppGoneButLastNamed { fixture ->
+        fixture.unreadableRereads.set(2)
+        fixture.sendRefreshBroadcast()
+        fixture.awaitRereads(2)
+        Thread.sleep(ALL_REREADS_MS) // a second cover, Home and start would be due
+
+        assertEquals("covers", listOf(DENIED), fixture.windows.shown.toList())
+        assertEquals("Home presses", 1, fixture.effects.homeCount.get())
+        assertEquals("guardian starts", 1, fixture.effects.guardianStarts.get())
+    }
+
+    /** Nothing ever says what is in front, so the app of the last event may still be there. */
+    @Test
+    fun aScreenThatStaysUnreadableBlocksTheAppOfTheLastEvent() = withDeniedAppGoneButLastNamed { fixture ->
+        fixture.unreadableRereads.set(Int.MAX_VALUE)
+        fixture.sendRefreshBroadcast()
+        fixture.awaitRereads(1)
+
+        val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ALL_REREADS_MS)
+        while (fixture.effects.homeCount.get() < 2 && System.nanoTime() < end) Thread.sleep(10L)
+        assertEquals("Home presses", 2, fixture.effects.homeCount.get())
+    }
+
+    /** The denied app was covered and left. Its own late event is the last one that names a package. */
+    private fun withDeniedAppGoneButLastNamed(test: (Fixture) -> Unit) = withDeniedAppCovered { fixture, _ ->
+        fixture.setupReceivers()
+        fixture.awaitGuardianStart()
+        fixture.front = fixture.curboxPackage
+        fixture.sendWindowEvent(DENIED)
+        awaitQuiescent(fixture.blocker)
+        fixture.runOnMain { fixture.blocker.onSchedulerWake() } // reads the screen, changes no rule
+        fixture.assertCoverGoesAway()
+        awaitQuiescent(fixture.blocker)
+        check(fixture.effects.homeCount.get() == 1) { "Home before the test: ${fixture.effects.homeCount}" }
+        check(fixture.effects.guardianStarts.get() == 1) { "starts before the test: ${fixture.effects.guardianStarts}" }
+        fixture.kinds.clear()
+        test(fixture)
     }
 
     /** Home is essential here, as on a real device, so it never gets a verdict of its own. */
@@ -979,7 +1052,9 @@ class AppRuleReadyOnFirstSettingsTest {
         private val ownerPost: OwnerPost = MainHandlerOwnerPost(),
         private val essentialReader: () -> Set<String> = { essential.get() },
         /** Replaces [inputs] for a test whose store is not a [GatedInput]. */
-        private val otherInput: AppRuleSettingsInput? = null
+        private val otherInput: AppRuleSettingsInput? = null,
+        /** When set, the blocker's elapsed clock is the uptime clock plus this much sleep. */
+        sleptMs: Long? = null
     ) : AutoCloseable {
         private val instrumentation = InstrumentationRegistry.getInstrumentation()
         private val service = RecordingService().also {
@@ -992,6 +1067,8 @@ class AppRuleReadyOnFirstSettingsTest {
         @Volatile var front: String? = null
         /** Set when the window list disagrees with [front], as on devices that omit the app in front. */
         @Volatile var listed: Set<String>? = null
+        /** How many of the next looks without an event cannot read the app in front. */
+        val unreadableRereads = AtomicInteger()
         @Volatile var display = DisplayState.UNLOCKED
         val kinds = CopyOnWriteArrayList<ObservationKind>()
         val windows = RecordingBlockOverlayWindows()
@@ -1004,8 +1081,10 @@ class AppRuleReadyOnFirstSettingsTest {
         init {
             val now = System.currentTimeMillis()
             val source = DeterministicForegroundObservationSource { trigger ->
-                kinds += trigger.kind
-                facts(trigger, front, display, listed)
+                val unreadable = trigger.kind != ObservationKind.REAL_EVENT &&
+                    unreadableRereads.getAndUpdate { maxOf(0, it - 1) } > 0
+                facts(trigger, front.takeUnless { unreadable }, display, listed ?: setOfNotNull(front))
+                    .also { kinds += trigger.kind }
             }
             blocker = AppRuleBlocker(
                 depsFactory = { host, context ->
@@ -1027,6 +1106,9 @@ class AppRuleReadyOnFirstSettingsTest {
                 notificationPublicationObserver = { publications += it }
                 screenInteractiveProvider = { display != DisplayState.SCREEN_OFF }
                 keyguardLockedProvider = { display == DisplayState.KEYGUARD }
+                if (sleptMs != null) {
+                    elapsedRealtimeMsProvider = { SystemClock.uptimeMillis() + sleptMs }
+                }
             }
         }
 
@@ -1077,13 +1159,15 @@ class AppRuleReadyOnFirstSettingsTest {
 
         fun destroy() = instrumentation.runOnMainSync { blocker.onDestroy() }
 
-        fun sendWindowEvent(packageName: String) {
+        /** [eventTimeMs] is on the uptime clock, as the framework stamps it. 0 leaves it unset. */
+        fun sendWindowEvent(packageName: String, eventTimeMs: Long = 0L) {
             instrumentation.runOnMainSync {
                 val event = AccessibilityFrameworkTestObjects.createEvent(
                     AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 )
                 try {
                     event.packageName = packageName
+                    event.eventTime = eventTimeMs
                     blocker.doAppRuleCheck(event)
                 } finally {
                     AccessibilityFrameworkTestObjects.releaseEvent(event)
@@ -1105,6 +1189,13 @@ class AppRuleReadyOnFirstSettingsTest {
         }
 
         val curboxPackage: String get() = service.packageName
+
+        /** Waits for [count] looks without an event since [kinds] was cleared. */
+        fun awaitRereads(count: Int) {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
+            while (kinds.count { it != ObservationKind.REAL_EVENT } < count && System.nanoTime() < deadline) Thread.sleep(10L)
+            assertTrue("the screen was read fewer than $count times", kinds.count { it != ObservationKind.REAL_EVENT } >= count)
+        }
 
         fun awaitGuardianStart() {
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
@@ -1133,6 +1224,8 @@ class AppRuleReadyOnFirstSettingsTest {
         const val SLOW_VERDICT_MS = 1_500L
         const val WAIT_MS = 10_000L
         const val LATE_POST_MS = 300L
+        /** Three rereads end within 1.5 seconds. The rest is room for a slow device. */
+        const val ALL_REREADS_MS = 2_500L
         const val SECOND_RETRY_WAIT_MS = 2_500L
 
         fun deniedSettings() = Settings(
@@ -1164,6 +1257,7 @@ class AppRuleReadyOnFirstSettingsTest {
             val elapsedMs = trigger.requestedAtElapsedMs
             val eventPackage = trigger.eventPackage.takeIf { trigger.kind == ObservationKind.REAL_EVENT }
             val readState = if (front == null) ForegroundReadState.EMPTY else ForegroundReadState.AVAILABLE
+            val listedPackages = listed ?: setOfNotNull(front)
             return ForegroundFacts(
                 capturedAtWallMs = wallMs,
                 capturedAtElapsedMs = elapsedMs,
@@ -1171,12 +1265,14 @@ class AppRuleReadyOnFirstSettingsTest {
                     kind = trigger.kind,
                     eventPackage = eventPackage,
                     eventWallMs = eventPackage?.let { wallMs },
-                    eventElapsedMs = eventPackage?.let { elapsedMs }
+                    // As the production source does: the event's own time when it has one.
+                    eventElapsedMs = eventPackage?.let { trigger.eventElapsedMs ?: elapsedMs }
                 ),
                 activeRoot = ActiveRootFact(packageName = front, readState = readState),
                 applicationWindows = ApplicationWindowsFact(
-                    packages = listed ?: setOfNotNull(front),
-                    readState = readState
+                    packages = listedPackages,
+                    readState = if (listedPackages.isEmpty()) ForegroundReadState.EMPTY
+                    else ForegroundReadState.AVAILABLE
                 ),
                 displayState = display
             )

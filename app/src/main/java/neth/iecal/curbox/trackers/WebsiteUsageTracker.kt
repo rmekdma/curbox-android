@@ -54,7 +54,7 @@ class WebsiteUsageTracker {
     private val heartbeat = object : Runnable {
         override fun run() {
             saveSession()
-            scope.launch { containFeatureStep { endSiteIfLeft(); startSiteInFront() } }
+            scope.launch { containFeatureStep { endSiteIfLeft(); startSiteOnScreen() } }
             mainHandler.postDelayed(this, HEARTBEAT_MS)
         }
     }
@@ -154,12 +154,18 @@ class WebsiteUsageTracker {
             return
         }
 
-        val rootNode = service.rootInActiveWindow ?: return
+        val frontNode = service.rootInActiveWindow
+        val frontPackage = frontNode?.packageName?.toString()
 
         AppLog.d("w source node",event.source.toString())
-        val siteInfo = readSite(packageName, rootNode, event) ?: return
+        val siteInfo = when {
+            frontPackage == packageName -> readSite(packageName, frontNode, event)
+            // The focused browser wins. Two sites on screen would otherwise take turns.
+            frontPackage != null && URL_BAR_ID_LIST.containsKey(frontPackage) -> null
+            else -> service.readWindowOf(packageName) { readSite(packageName, it, event) }
+        } ?: return
         // The listener goes Back, which would hit the other app when this browser is not in front.
-        if (rootNode.packageName?.toString() == packageName) reportSeen(siteInfo)
+        if (frontPackage == packageName) reportSeen(siteInfo)
         mainHandler.post { observeWebsite(packageName, siteInfo) }
     }
 
@@ -174,12 +180,24 @@ class WebsiteUsageTracker {
     }
 
     /** Coming back to a page that stays still sends no browser event that would start its time again. */
-    private fun startSiteInFront() {
-        val rootNode = service.rootInActiveWindow ?: return
-        val frontPackage = rootNode.packageName?.toString() ?: return
-        if (service.hasLeft(frontPackage)) return
-        val siteInfo = readSite(frontPackage, rootNode, event = null) ?: return
-        mainHandler.post { observeWebsite(frontPackage, siteInfo) }
+    private fun startSiteOnScreen() {
+        val frontNode = service.rootInActiveWindow
+        val frontPackage = frontNode?.packageName?.toString()
+        var site: Pair<String, SiteInfo>? = null
+        if (frontPackage != null && URL_BAR_ID_LIST.containsKey(frontPackage)) {
+            site = readSite(frontPackage, frontNode, event = null)?.let { frontPackage to it }
+        } else {
+            val timedPackage = currentPackage
+            service.readAppsOnScreen { packageName, root ->
+                // With two browsers beside another app, the one already timed stays.
+                if (site == null || packageName == timedPackage) {
+                    readSite(packageName, root, event = null)?.let { site = packageName to it }
+                }
+            }
+        }
+        val (packageName, siteInfo) = site ?: return
+        if (service.hasLeft(packageName)) return
+        mainHandler.post { observeWebsite(packageName, siteInfo) }
     }
 
     /**

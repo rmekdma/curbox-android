@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.CancellationException
 import neth.iecal.curbox.CrashLogger
@@ -225,10 +226,16 @@ private fun readActiveRoot(
     )
 }
 
+/**
+ * The application windows on screen. [visit] gets the app and root of each readable one, and the
+ * root is recycled after it returns. Reading a root can wait 5 seconds for an app that hangs.
+ */
 @Suppress("DEPRECATION")
-private fun readApplicationWindows(
+internal fun readApplicationWindows(
     service: AccessibilityService,
-    onNonFatalError: (Throwable) -> Unit
+    onNonFatalError: (Throwable) -> Unit,
+    includePictureInPicture: Boolean = true,
+    visit: (packageName: String, root: AccessibilityNodeInfo) -> Unit = { _, _ -> }
 ): ApplicationWindowsFact {
     val windows = try {
         service.windows
@@ -250,7 +257,8 @@ private fun readApplicationWindows(
     try {
         for (window in windows) {
             val isApplicationWindow = try {
-                window.type == AccessibilityWindowInfo.TYPE_APPLICATION
+                window.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                    (includePictureInPicture || !window.isInPictureInPictureMode)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
@@ -285,6 +293,7 @@ private fun readApplicationWindows(
                     unknownSlot = true
                 } else {
                     packages += packageName
+                    visit(packageName, root)
                 }
             } catch (error: CancellationException) {
                 throw error

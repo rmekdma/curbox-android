@@ -15,7 +15,7 @@ data class AutoDndGroup(
 
 /**
  * Whether the hours of this group ask for Do Not Disturb at this moment. A day with no hours never
- * does, the opposite of grayscale. Days count from 0 = Monday, unlike keywords and reels.
+ * does, unlike a grayscale group with no hours at all. Days count from 0 = Monday, unlike keywords and reels.
  * [AutoDndGroup.autoTurnOnDnd] is the caller's to check.
  */
 fun AutoDndGroup.silencesAt(dayOfWeek: Int, minuteOfDay: Int): Boolean {

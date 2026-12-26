@@ -89,4 +89,57 @@ class DuePendingSettingsChangeTest {
             after.settingsChangeDelayConfig2.pendingChanges.map { it.field }
         )
     }
+
+    @Test
+    fun aDueResetTimeStartsItsUseDayWhenItIsApplied() = runBlocking {
+        dataStore.updateUseDayResetTime(5, 0)
+        // The wait cannot be sat out in a test, so move the end time into the past.
+        store.updateData { current ->
+            val delay = current.settingsChangeDelayConfig2
+            current.copy(
+                settingsChangeDelayConfig2 = delay.copy(
+                    pendingChanges = delay.pendingChanges.map {
+                        if (it.field == GatedSettingsField.USE_DAY_RESET_TIME.name) {
+                            it.copy(requestedAtMs = 1L, appliesAtMs = 2L)
+                        } else {
+                            it
+                        }
+                    }
+                )
+            )
+        }
+        val beforeApplyMs = System.currentTimeMillis()
+
+        dataStore.applyDuePendingChanges()
+
+        val after = store.data.first()
+        assertEquals(5, after.useDayResetHour)
+        assertTrue(after.useDayGenerationStartedAtMs >= beforeApplyMs)
+        assertEquals(
+            after.useDayGenerationStartedAtMs,
+            after.appRuleOverrideState.useDayGenerationStartedAtMs
+        )
+    }
+
+    @Test
+    fun aWaitingResetTimeIsNotShownAsTheCurrentOne() = runBlocking {
+        dataStore.updateUseDayResetTime(5, 0)
+
+        assertEquals(4, dataStore.settingsForEditing.first().useDayResetHour)
+    }
+
+    @Test
+    fun aCancelledResetTimeChangesNothing() = runBlocking {
+        dataStore.updateUseDayResetTime(5, 0)
+
+        dataStore.cancelPendingSettingsChange(GatedSettingsField.USE_DAY_RESET_TIME.name)
+
+        val after = store.data.first()
+        assertEquals(4, after.useDayResetHour)
+        assertEquals(0L, after.useDayGenerationStartedAtMs)
+        assertFalse(
+            after.settingsChangeDelayConfig2.pendingChanges
+                .any { it.field == GatedSettingsField.USE_DAY_RESET_TIME.name }
+        )
+    }
 }

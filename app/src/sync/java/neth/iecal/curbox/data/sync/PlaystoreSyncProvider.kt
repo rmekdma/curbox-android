@@ -4,7 +4,6 @@ import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import java.security.MessageDigest
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -670,14 +669,13 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
             },
         )
         scope.launch {
-            currentDayFlow().flatMapLatest { native ->
-                db.websiteStatsDao().observeStatsForDate(native).map { native to it }
-            }.sample(USAGE_PUSH_SAMPLE_MS).collect { (native, rows) ->
-                val iso = isoFor(native) ?: return@collect
+            currentDayFlow().flatMapLatest { date ->
+                db.websiteStatsDao().observeStatsForDate(date).map { date to it }
+            }.sample(USAGE_PUSH_SAMPLE_MS).collect { (date, rows) ->
                 if (dek != null && entitled && keys.syncUsageStats) {
                     try {
                         retryAfterRefreshingAccess {
-                            pushMutex.withLock { pushWebRows(iso, rows) }
+                            pushMutex.withLock { pushWebRows(date, rows) }
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -688,14 +686,13 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
             }
         }
         scope.launch {
-            currentDayFlow().flatMapLatest { native ->
-                db.appUsageDao().observeForDate(native).map { native to it }
-            }.sample(USAGE_PUSH_SAMPLE_MS).collect { (native, rows) ->
-                val iso = isoFor(native) ?: return@collect
+            currentDayFlow().flatMapLatest { date ->
+                db.appUsageDao().observeForDate(date).map { date to it }
+            }.sample(USAGE_PUSH_SAMPLE_MS).collect { (date, rows) ->
                 if (dek != null && entitled && keys.syncUsageStats) {
                     try {
                         retryAfterRefreshingAccess {
-                            pushMutex.withLock { pushAppRows(iso, rows) }
+                            pushMutex.withLock { pushAppRows(date, rows) }
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -710,7 +707,7 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
     private fun currentDayFlow(): Flow<String> = flow {
         var last: String? = null
         while (true) {
-            val today = todayNative()
+            val today = todayKey()
             if (today != last) {
                 last = today
                 emit(today)
@@ -764,15 +761,13 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
 
     private suspend fun pushUsage() {
         if (!keys.syncUsageStats) return
-        for (native in db.websiteStatsDao().getDistinctDates().sorted()) {
-            val iso = isoFor(native) ?: continue
-            if (!isRetainedUsageDate(iso)) continue
-            pushWebRows(iso, db.websiteStatsDao().getStatsForDate(native))
+        for (date in db.websiteStatsDao().getDistinctDates().sorted()) {
+            if (!isRetainedUsageDate(date)) continue
+            pushWebRows(date, db.websiteStatsDao().getStatsForDate(date))
         }
-        for (native in db.appUsageDao().getDistinctDates().sorted()) {
-            val iso = isoFor(native) ?: continue
-            if (!isRetainedUsageDate(iso)) continue
-            pushAppRows(iso, db.appUsageDao().getForDate(native))
+        for (date in db.appUsageDao().getDistinctDates().sorted()) {
+            if (!isRetainedUsageDate(date)) continue
+            pushAppRows(date, db.appUsageDao().getForDate(date))
         }
     }
 
@@ -1205,18 +1200,10 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
         )
     }
 
-    private fun todayNative(): String = neth.iecal.curbox.utils.TimeTools.getCurrentDate()
-    private fun isoFor(native: String): String? = try {
-        java.time.LocalDate.parse(
-            native,
-            java.time.format.DateTimeFormatter.ofPattern("dd MMMM yyyy", Locale.getDefault()),
-        ).toString()
-    } catch (e: Exception) {
-        null
-    }
+    private fun todayKey(): String = neth.iecal.curbox.utils.TimeTools.getCurrentDate()
 
-    private fun isRetainedUsageDate(iso: String): Boolean {
-        val date = java.time.LocalDate.parse(iso)
+    private fun isRetainedUsageDate(key: String): Boolean {
+        val date = neth.iecal.curbox.utils.TimeTools.parseDayKey(key) ?: return false
         val today = java.time.LocalDate.now()
         return !date.isBefore(today.minusDays(28)) && !date.isAfter(today.plusDays(28))
     }

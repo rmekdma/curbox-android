@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.gson.Gson
@@ -24,6 +25,7 @@ import neth.iecal.curbox.trackers.WebsiteUsageTracker
 import neth.iecal.curbox.ui.activity.WarningActivity
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.TimeTools
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -86,8 +88,39 @@ class SiteLimitTest {
         )
     }
 
-    /** Runs [test] with the made up site open under its own limit, of which [usedMs] is already used. */
-    private fun onOpenSite(limitMinutes: Long, usedMs: Long = 0L, test: (RecordingService) -> Unit) {
+    @Test
+    fun anOpenPageIsBlockedAgainWhenItsExtraTimeEndsWithoutUsageTracking() =
+        onOpenSite(limitMinutes = 0, extraTimeMs = 4_000L, trackingOn = false) { service ->
+            assertTrue("blocked during the extra time", service.warnings.isEmpty())
+            assertTrue(
+                "no block screen although the extra time ended",
+                waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.warnings.isNotEmpty() }
+            )
+        }
+
+    /** Back goes to the focused app, so it must not be pressed for a browser beside that app. */
+    @Test
+    fun aSiteBesideTheFocusedAppIsClosedWithHomeAndNoBack() = onOpenSite(
+        limitMinutes = 1,
+        usedMs = 61_000L,
+        frontPackage = "neth.iecal.curbox.sitelimit.calculator"
+    ) { service ->
+        assertTrue("Home was not pressed", waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.homes.get() > 0 })
+        assertEquals("Back would reach the other app", 0, service.backs.get())
+    }
+
+    /**
+     * Runs [test] with the made up site open under its own limit, of which [usedMs] is already
+     * used. [extraTimeMs] is what the block screen gave just before the site was opened.
+     */
+    private fun onOpenSite(
+        limitMinutes: Long,
+        usedMs: Long = 0L,
+        extraTimeMs: Long = 0L,
+        trackingOn: Boolean = true,
+        frontPackage: String = browser,
+        test: (RecordingService) -> Unit
+    ) {
         val before = runBlocking { store.data.first() }
         val group = KeywordGroup(
             id = UUID.randomUUID().toString(),
@@ -97,13 +130,13 @@ class SiteLimitTest {
             isActive = true
         )
         runBlocking {
-            store.updateData { it.copy(isWebsiteUsageTrackingEnabled = true) }
+            store.updateData { it.copy(isWebsiteUsageTrackingEnabled = trackingOn) }
             dataStore.updateKeywordBlockerConfig {
                 it.copy(isActive = true, keywordGroups = it.keywordGroups + group)
             }
             if (usedMs > 0L) storeUsed(usedMs)
         }
-        val service = RecordingService(browser)
+        val service = RecordingService(frontPackage)
         val tracker = WebsiteUsageTracker()
         val blocker = KeywordBlocker()
         val observations = CoroutineScope(Dispatchers.IO)
@@ -114,6 +147,15 @@ class SiteLimitTest {
                 blocker.setupReceivers()
             }
             SystemClock.sleep(1_000L)
+            if (extraTimeMs > 0L) {
+                context.sendBroadcast(
+                    Intent(KeywordBlocker.INTENT_ACTION_REFRESH_KEYWORD_BLOCKER_COOLDOWN)
+                        .setPackage(context.packageName)
+                        .putExtra("result_id", group.id)
+                        .putExtra("selected_time", extraTimeMs)
+                )
+                SystemClock.sleep(1_000L)
+            }
             onMain {
                 tracker.setup(service) { observations.launch { blocker.onWebsiteObserved(it) } }
                 tracker.observeWebsite(browser, WebsiteUsageTracker.SiteInfo(site, site))
@@ -166,12 +208,27 @@ class SiteLimitTest {
     /** A service that is not connected, with [frontPackage] in front. It records the block screens and opens none. */
     private class RecordingService(private val frontPackage: String) : BaseBlockingService() {
         val warnings = CopyOnWriteArrayList<Intent>()
+        val homes = AtomicInteger()
+        val backs = AtomicInteger()
 
         fun attach(context: Context) = attachBaseContext(context)
+
+        override fun pressHome() {
+            homes.incrementAndGet()
+            super.pressHome()
+        }
+
+        override fun pressBack() {
+            backs.incrementAndGet()
+            super.pressBack()
+        }
 
         override fun startActivity(intent: Intent) {
             if (intent.component?.className == WarningActivity::class.java.name) warnings += intent
         }
+
+        // No window list, so the active window decides what is on screen.
+        override fun getWindows() = mutableListOf<AccessibilityWindowInfo>()
 
         @Suppress("DEPRECATION")
         override fun getRootInActiveWindow(): AccessibilityNodeInfo? =

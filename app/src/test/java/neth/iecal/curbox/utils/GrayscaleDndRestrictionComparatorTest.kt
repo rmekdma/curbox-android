@@ -39,8 +39,18 @@ class GrayscaleDndRestrictionComparatorTest {
     }
 
     @Test
-    fun givingAGrayscaleDayWithNoHoursOneHourIsWeaker() {
-        assertFalse(gray(perDay(), perDay(nineToTen)))
+    fun removingOneDaysGrayscaleHoursIsWeaker() {
+        assertFalse(gray(perDay(nineToFive), perDay()))
+    }
+
+    @Test
+    fun givingAGrayscaleDayWithNoHoursOneHourIsStricter() {
+        assertTrue(gray(perDay(), perDay(nineToTen)))
+    }
+
+    @Test
+    fun removingTheGrayscaleHoursOfEveryDayIsStricter() {
+        assertTrue(gray(perDay(nineToFive), AppTimeConfig(isEveryday = false)))
     }
 
     @Test

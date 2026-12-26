@@ -55,6 +55,8 @@ import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.GuardianOwnedDialog
 import neth.iecal.curbox.utils.GuardianExtraTimeGrantWrite
 import neth.iecal.curbox.plugins.PluginRuntime
+import neth.iecal.curbox.plugins.PluginTimeAnswer
+import neth.iecal.curbox.plugins.PluginTimeNotExhausted
 import neth.iecal.curbox.plugins.PluginTimeOffer
 import neth.iecal.curbox.utils.GuardianExtraTimeGrantQueryFactory
 import java.time.Duration
@@ -85,7 +87,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
     }
     private val pluginRuntime by lazy { PluginRuntime(applicationContext) }
     private var offerPrefetchKey: String? = null
-    private var offerPrefetch = emptyMap<String, Deferred<Pair<GuardianExtraTimeGrantBasis, PluginTimeOffer>?>>()
+    private var offerPrefetch = emptyMap<String, Deferred<Pair<GuardianExtraTimeGrantBasis, PluginTimeAnswer?>?>>()
     private var denials: List<AppRuleGuardianDenial> = emptyList()
     private var targetPackageName: String = ""
     private var selectedRuleId: String? = null
@@ -841,7 +843,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
             lifecycleScope.async(Dispatchers.IO) {
                 try {
                     val basis = grantQuery.currentBasis(ruleId) ?: return@async null
-                    pluginRuntime.offer(basis)?.let { basis to it }
+                    basis to pluginRuntime.offer(basis)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
@@ -851,12 +853,28 @@ class GuardianApprovalActivity : AppCompatActivity() {
         }
     }
 
-    private suspend fun offerFor(basis: GuardianExtraTimeGrantBasis): PluginTimeOffer? {
-        val cached = offerPrefetch[basis.ruleId]?.await()
-        if (cached != null && cached.first == basis && pluginRuntime.isCurrent(cached.second, basis)) {
-            return cached.second
+    private suspend fun offerFor(basis: GuardianExtraTimeGrantBasis): PluginTimeAnswer? {
+        val prefetch = offerPrefetch[basis.ruleId] ?: return pluginRuntime.offer(basis)
+        val wasRunning = !prefetch.isCompleted
+        val (prefetchedBasis, answer) = prefetch.await() ?: return pluginRuntime.offer(basis)
+        if (prefetchedBasis == basis) {
+            if (answer is PluginTimeOffer && pluginRuntime.isCurrent(answer, basis)) return answer
+            // A failure that arrived while the parent waited is this lookup's answer. An older one
+            // is asked again.
+            if (answer !is PluginTimeOffer && wasRunning) return answer
         }
         return pluginRuntime.offer(basis)
+    }
+
+    private suspend fun timeAnswerFor(
+        basis: GuardianExtraTimeGrantBasis, onChecking: (String) -> Unit
+    ): PluginTimeAnswer? {
+        val name = pluginRuntime.linkedName(basis.ruleId) ?: return null
+        if (denials.none { it.ruleId == basis.ruleId && it.isAllowanceExhausted }) {
+            return PluginTimeNotExhausted(name)
+        }
+        onChecking(name)
+        return offerFor(basis)
     }
 
     private fun updateGuardianGrantButton() {
@@ -997,10 +1015,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
                 ownedDialogs.remove(dismissedDialog)
                 if (grantFormDialog === dismissedDialog) grantFormDialog = null
             },
-            readOffer = { basis ->
-                if (denials.none { it.ruleId == basis.ruleId && it.isAllowanceExhausted }) null
-                else offerFor(basis)
-            },
+            readOffer = ::timeAnswerFor,
             onOfferSubmit = { basis, offer, manual, contributed ->
                 if (canHandleCallbacks() && !grantInProgress) {
                     grantInProgress = true

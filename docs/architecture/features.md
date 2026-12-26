@@ -24,8 +24,8 @@ Broadcast actions use companion constants (e.g. `ReelBlocker.INTENT_ACTION_REFRE
 - `blockers/FocusModeBlocker.kt`: Temporary app and keyword blocking during focus sessions.
 - `blockers/BrowserBlocker.kt` & `blockers/AntiUninstallBlocker.kt`: Browser navigation restrictions and device admin protection.
 - `blockers/uihider/`: Overlay-based UI hiding and script language parser. Node picking uses `services/NodePickerService`.
-- `trackers/`: App usage, website usage, and short video counts. `WebsiteUsageTracker` includes a 15-second heartbeat for browsers lacking URL change events. An event from another app does not end site or short video time by itself; `BaseBlockingService.hasLeft` decides.
-- `anti_stimulants/`: `AutoDnd`, `GrayScaleFilter`, and `MindfulMessage`. DND state requests are aggregated via `AppBlockerService.syncDndState()`.
+- `trackers/`: App usage, website usage, and short video counts. `WebsiteUsageTracker` includes a 15-second heartbeat for browsers lacking URL change events. An event from another app does not end site or short video time by itself; `BaseBlockingService.hasLeft` decides from the windows on screen, so the other half of a split screen still counts and picture in picture does not. A site or short video beside the focused app is closed with Home, not Back. A focus session sends away a blocked app that is already on screen when it starts or blocks more apps.
+- `anti_stimulants/`: `AutoDnd`, `GrayScaleFilter`, and `MindfulMessage`. DND state requests are aggregated via `AppBlockerService.syncDndState()`. `GrayScaleFilter` and `MindfulMessage` learn the app in front from `services/FrontApp.kt`, not from the package of an event.
 - `hardcoded/`: View IDs and per-app configuration for reel apps and browsers. Never inline view IDs in feature code.
 - `api/`: Exported AIDL service, user approval flows, and auth storage. See `docs/CURBOX_API.md` and `:apitester`.
 - Plugins: bundled feature implementation and its host contract. See the [Todo plugin spec](../spec/todo-plugin.md) for behavior and the [plugin guide](../../todo-plugin/docs/learning.md) for integration.
@@ -40,4 +40,4 @@ When an app rule denies the foreground app, `AppRuleBlocker` also covers that ap
 
 ## Service protection
 
-`ServiceWatchdogJob`, `utils/ServiceProtectionManager`, `receivers/BootReceiver`, and the `BaseBlockingService` heartbeat keep the accessibility service active. The watchdog only sees whether the accessibility setting is on. It does not notice a service that stopped while the setting stayed on. The heartbeat stores `appBlockerLastAliveMs`, but nothing reads it. Anti-uninstall UI lives in `ui/fragments/main/reducers/advanced/`.
+`ServiceWatchdogJob`, `utils/ServiceProtectionManager`, `receivers/BootReceiver`, and the `BaseBlockingService` heartbeat keep the accessibility service active. The watchdog only sees whether the accessibility setting is on. It does not notice a service that stopped while the setting stayed on. `appBlockerLastAliveMs` is an unused field of older versions. It stays because the stored format is unchanged. Anti-uninstall UI lives in `ui/fragments/main/reducers/advanced/`.

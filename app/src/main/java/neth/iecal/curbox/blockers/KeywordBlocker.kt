@@ -191,14 +191,15 @@ class KeywordBlocker : BaseBlocker() {
             val window = group.config?.schedule?.activeWindow(now) ?: continue
             if (isUsageLimitExceeded(group, window)) {
                 if (!claimBlock(packageName, urlIdentifier, group.id)) return
-                handleBlocking(group)
+                handleBlocking(group, packageName)
                 return
             }
         }
 
         // None blocked → schedule the soonest re-check across the matched groups
         var soonest = 0L
-        for (group in eligible) {
+        // Also the groups in extra time: an open page may send nothing when that time ends.
+        for (group in matched) {
             val recheck = computeNextRecheck(group)
             if (recheck > now && (soonest == 0L || recheck < soonest)) soonest = recheck
         }
@@ -226,9 +227,10 @@ class KeywordBlocker : BaseBlocker() {
     private fun blockTarget(packageName: String, urlIdentifier: String, groupId: String): String =
         "$groupId\u0000$packageName\u0000$urlIdentifier"
 
-    private fun handleBlocking(group: KeywordGroup) {
+    private fun handleBlocking(group: KeywordGroup, packageName: String) {
         Thread.sleep(250)
-        service.pressBack()
+        // Back goes to the focused app, so beside another app it would act there.
+        if (service.isInFront(packageName)) service.pressBack()
         service.pressHome()
         Thread.sleep(1000)
 
@@ -373,10 +375,10 @@ class KeywordBlocker : BaseBlocker() {
 
     private fun reevaluateCurrentWebsite() {
         val observation = lastWebsiteObservation ?: return
-        val currentPackage = runCatching {
-            service.rootInActiveWindow?.packageName?.toString()
-        }.getOrNull()
-        if (currentPackage != observation.packageName) return
+        val isOnScreen = runCatching {
+            service.isOnScreen(observation.packageName)
+        }.getOrDefault(false)
+        if (!isOnScreen) return
 
         try {
             evaluateAndBlock(observation.packageName, observation.urlIdentifier)

@@ -9,8 +9,15 @@ import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
-class SyntheticFixture private constructor(val revision: String, val children: List<TodoChild>, private val reports: Map<Triple<String, Subject, String>, Result<DailyReport>>) {
-    fun report(user: String, subject: Subject, date: String): DailyReport = reports[Triple(user, subject, date)]?.getOrThrow() ?: throw TodoApiException(kind = LearningFailure.INVALID_DATA)
+class SyntheticFixture private constructor(val revision: String, val children: List<TodoChild>, private val reports: Map<Triple<String, Subject, String>, Answer>) {
+    private class Answer(val delayMillis: Long, val result: Result<DailyReport>)
+
+    /** Blocks for the configured delay, like a slow server, and stays interruptible. */
+    fun report(user: String, subject: Subject, date: String): DailyReport {
+        val answer = reports[Triple(user, subject, date)] ?: throw TodoApiException(kind = LearningFailure.INVALID_DATA)
+        if (answer.delayMillis > 0) Thread.sleep(answer.delayMillis)
+        return answer.result.getOrThrow()
+    }
 
     companion object {
         fun parse(text: String): SyntheticFixture {
@@ -35,7 +42,7 @@ class SyntheticFixture private constructor(val revision: String, val children: L
                 TodoChild(name, users)
             }
             require(children.size <= 10)
-            val reports = mutableMapOf<Triple<String, Subject, String>, Result<DailyReport>>()
+            val reports = mutableMapOf<Triple<String, Subject, String>, Answer>()
             val list = root.getAsJsonArray("reports")
             require(list.size() <= 100)
             list.forEach { element ->
@@ -46,12 +53,18 @@ class SyntheticFixture private constructor(val revision: String, val children: L
                 require(children.any { it.userIds[subject] == user })
                 require(date.matches(Regex("[0-9]{8}")))
                 LocalDate.parse(date, DateTimeFormatter.BASIC_ISO_DATE)
+                val delayMillis = if (obj.has("delayMillis")) {
+                    require(obj.get("delayMillis").toString().matches(Regex("[0-9]{1,5}")))
+                    obj.get("delayMillis").asLong.also { require(it <= 60_000) }
+                } else 0L
                 val value = if (obj.has("failure")) {
-                    require(obj.keySet() == setOf("user", "subject", "date", "failure"))
-                    Result.failure(TodoApiException(kind = LearningFailure.valueOf(obj.get("failure").asString)))
+                    require(obj.keySet() - "delayMillis" == setOf("user", "subject", "date", "failure"))
+                    val kind = LearningFailure.valueOf(obj.get("failure").asString)
+                    // Only a refused session, not the kind alone, makes the client sign in again.
+                    Result.failure(TodoApiException(authenticationRequired = kind == LearningFailure.AUTHENTICATION, kind = kind))
                 } else {
                     require(obj.keySet().containsAll(setOf("user", "subject", "date", "count")))
-                    require(obj.keySet().all { it in setOf("user", "subject", "date", "count", "minutes", "seconds", "learningSecondsByCategory") })
+                    require(obj.keySet().all { it in setOf("user", "subject", "date", "count", "minutes", "seconds", "learningSecondsByCategory", "delayMillis") })
                     require(obj.get("count").toString().matches(Regex("[0-9]{1,6}")))
                     val count = obj.get("count").asInt
                     require(count in 0..100000)
@@ -62,7 +75,7 @@ class SyntheticFixture private constructor(val revision: String, val children: L
                     }
                     Result.success(DailyReport(count, durations))
                 }
-                require(reports.put(Triple(user, subject, date), value) == null)
+                require(reports.put(Triple(user, subject, date), Answer(delayMillis, value)) == null)
             }
             return SyntheticFixture(revision, children, reports)
         }

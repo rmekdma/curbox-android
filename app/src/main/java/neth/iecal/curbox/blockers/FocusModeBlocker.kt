@@ -56,6 +56,24 @@ internal fun focusModeSendsHome(
     }
 }
 
+/** The first app of [onScreen] that [group] sends Home, null when none does. */
+internal fun focusModeBlockedApp(
+    group: ManualFocusGroup,
+    homePackages: Set<String>,
+    neverSentHome: Set<String>,
+    onScreen: List<String>
+): String? = onScreen.firstOrNull {
+    it !in neverSentHome &&
+        focusModeSendsHome(group, homePackages, it, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+}
+
+/** Whether going from [before] to [now] can block an app that was allowed until now. */
+internal fun focusModeBlocksOtherApps(before: ManualFocusGroup?, now: ManualFocusGroup): Boolean =
+    before == null ||
+        before.groupId != now.groupId ||
+        before.blockMode != now.blockMode ||
+        before.packages != now.packages
+
 class FocusModeBlocker : BaseBlocker() {
 
     private data class ManualFocusModeData(
@@ -140,6 +158,14 @@ class FocusModeBlocker : BaseBlocker() {
         updateSuspendedPackages(service)
     }
 
+    /** True when no time is left. Then the session is ended here. */
+    private fun endFocusModeIfOver(): Boolean {
+        val focus = focusModeData ?: return false
+        if (focus.endTimeInMillis > System.currentTimeMillis()) return false
+        turnOffFocusMode()
+        return true
+    }
+
     fun doFocusModeCheck(event: AccessibilityEvent?) {
         val packageName = event?.packageName?.toString() ?: return
         checkPackage(packageName, event.eventType)
@@ -148,17 +174,14 @@ class FocusModeBlocker : BaseBlocker() {
     private fun checkPackage(packageName: String, eventType: Int) {
         if (packageName == service.packageName) return
         if (!service.isDelayOver(HOME_GATE_MS)) {
-            if (focusModeData != null) checkAppInFrontAfterGate()
+            if (focusModeData != null) checkScreenAfterGate()
             return
         }
 
         val focus = focusModeData
         if (focus != null) {
             // First, because a blocked app in front returns below on every event.
-            if (focus.endTimeInMillis < System.currentTimeMillis()) {
-                turnOffFocusMode()
-                return
-            }
+            if (endFocusModeIfOver()) return
 
             if (focusModeSendsHome(focus.focusGroupData, homePackages, packageName, eventType)) {
                 service.pressHome()
@@ -200,21 +223,40 @@ class FocusModeBlocker : BaseBlocker() {
     }
 
     /**
-     * An app opened while the gate drops events may send nothing more once it is on screen, so
-     * waiting for its next event could leave it open until focus mode ends.
+     * An app on screen may send nothing more, so waiting for its next event could leave it open until
+     * focus mode ends. Reads the windows on IO, as an app that hangs would stop the main thread.
      */
-    private fun checkAppInFrontAfterGate() {
-        mainHandler.removeCallbacks(appInFrontCheck)
+    private fun checkAppsOnScreen() {
+        scope.launch {
+            containFeatureStep {
+                // Also the active window, for a screen that reports no app window.
+                val onScreen = listOfNotNull(service.rootInActiveWindow?.packageName?.toString()) +
+                    service.readAppsOnScreen().packages
+                val neverSentHome =
+                    setOfNotNull(service.packageName, getCurrentKeyboardPackageName(service))
+                mainHandler.post {
+                    containFeatureStep {
+                        val group = focusModeData?.focusGroupData ?: return@post
+                        focusModeBlockedApp(group, homePackages, neverSentHome, onScreen)?.let {
+                            checkPackage(it, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** An app opened while the gate drops events may send nothing more once it is on screen. */
+    private fun checkScreenAfterGate() {
+        mainHandler.removeCallbacks(screenCheckAfterGate)
         val gateOpensInMs = service.lastBackPressTimeStamp + HOME_GATE_MS - SystemClock.uptimeMillis()
-        mainHandler.postDelayed(appInFrontCheck, gateOpensInMs.coerceAtLeast(0L) + 100L)
+        mainHandler.postDelayed(screenCheckAfterGate, gateOpensInMs.coerceAtLeast(0L) + 100L)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val appInFrontCheck = Runnable {
+    private val screenCheckAfterGate = Runnable {
         containFeatureStep {
-            service.rootInActiveWindow?.packageName?.toString()?.let {
-                checkPackage(it, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
-            }
+            checkAppsOnScreen()
             // A browser opened within the gate may send nothing more either.
             if (focusModeData?.websitePatterns != null) requestWebsiteReread()
         }
@@ -238,7 +280,7 @@ class FocusModeBlocker : BaseBlocker() {
     }
 
     fun removeReceivers() {
-        mainHandler.removeCallbacks(appInFrontCheck)
+        mainHandler.removeCallbacks(screenCheckAfterGate)
         mainHandler.removeCallbacks(websiteReread)
         settingsJob?.cancel()
         containFeatureStep { dndRequest.end() }
@@ -300,16 +342,23 @@ class FocusModeBlocker : BaseBlocker() {
                     currentFocusingGroup
                 }
                 homePackages = getHomePackageNames(service.packageManager)
+                val previousGroup = focusModeData?.focusGroupData
                 focusModeData = ManualFocusModeData(
                     effectiveGroup,
                     settings.activeManualFocusGroupId.second,
                     focusWebsitePatterns(effectiveGroup.keywords)
                 )
+                // Before the next suspension point: newer settings cancel this and see the group as known.
+                if (focusModeBlocksOtherApps(previousGroup, effectiveGroup)) checkAppsOnScreen()
                 withContext(Dispatchers.Main) {
+                    val endTime = focusModeData!!.endTimeInMillis
                     notificationManager.startTimer(
-                        focusModeData!!.endTimeInMillis - System.currentTimeMillis(),
-                        timerId = "focus_mode",
-                        title = service.getString(R.string.notification_title_focus_mode_on)
+                        endTime - System.currentTimeMillis(),
+                        // A session with another end needs its own timer.
+                        timerId = "focus_mode:$endTime",
+                        title = service.getString(R.string.notification_title_focus_mode_on),
+                        // With the screen off no app sends a signal that would end the session.
+                        onFinishCallback = { containFeatureStep { endFocusModeIfOver() } }
                     )
                 }
             } else {

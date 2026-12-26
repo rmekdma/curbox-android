@@ -45,6 +45,7 @@ open class AppBlockerService : BaseBlockingService() {
     private val nodePicker = NodePicker()
     private val antiUninstallBlocker = AntiUninstallBlocker()
 
+    private val frontApp = FrontApp(this)
     private var grayScaleFilter = GrayScaleFilter()
 
     // Usage tracking, which used to live in its own accessibility service, now
@@ -111,9 +112,9 @@ open class AppBlockerService : BaseBlockingService() {
         }
 
         try {
-            if (isReady(Feature.GRAYSCALE)) grayScaleFilter.doGrayscaleCheck(event)
+            frontApp.onSignal(event)
         } catch (t: Throwable) {
-            Log.e("Grayscale error", t.toString())
+            Log.e("Front app error", t.toString())
             crashLogger.logNonFatalError(Exception(t))
         }
 
@@ -151,13 +152,6 @@ open class AppBlockerService : BaseBlockingService() {
                 crashLogger.logNonFatalError(Exception(t))
             }
         )
-
-        try {
-            if (isReady(Feature.MINDFUL_MESSAGE)) mindfulMessage.onEvent(event)
-        } catch (t: Throwable) {
-            Log.e("Mindful message error", t.toString())
-            crashLogger.logNonFatalError(Exception(t))
-        }
 
         val eventCopy = AccessibilityEvent.obtain(event)
         val result = eventChannel.trySend(eventCopy)
@@ -239,7 +233,7 @@ open class AppBlockerService : BaseBlockingService() {
                 add(Feature.KEYWORD_BLOCKER to {
                     keywordBlocker.setupBlocker(this@AppBlockerService, websiteUsageTracker::recheckAt)
                 })
-                add(Feature.GRAYSCALE to { grayScaleFilter.setup(this@AppBlockerService) })
+                add(Feature.GRAYSCALE to { grayScaleFilter.setup(this@AppBlockerService, frontApp) })
                 if (BuildConfig.SUPPORTS_UI_HIDER) {
                     add(Feature.UI_HIDER to { uiHider.setupBlocker(this@AppBlockerService) })
                     add(Feature.NODE_PICKER to { nodePicker.setupBlocker(this@AppBlockerService) })
@@ -259,7 +253,7 @@ open class AppBlockerService : BaseBlockingService() {
                         reelUsageTracker::onReelCounted
                     )
                 })
-                add(Feature.MINDFUL_MESSAGE to { mindfulMessage.setup(this@AppBlockerService) })
+                add(Feature.MINDFUL_MESSAGE to { mindfulMessage.setup(this@AppBlockerService, frontApp) })
                 add(Feature.WEBSITE_USAGE to {
                     websiteUsageTracker.setup(
                         this@AppBlockerService,
@@ -382,6 +376,7 @@ open class AppBlockerService : BaseBlockingService() {
         cleanupFeature("AutoDnd") { autoDnd.stop() }
         cleanupFeature("ReelBlocker") { reelBlocker.removeReceivers() }
         cleanupFeature("KeywordBlocker") { keywordBlocker.removeReceivers() }
+        cleanupFeature("FrontApp") { frontApp.stop() }
         cleanupFeature("GrayScaleFilter") { grayScaleFilter.unregisterReceivers() }
         if (BuildConfig.SUPPORTS_UI_HIDER) {
             cleanupFeature("UiHider") { uiHider.removeReceivers() }

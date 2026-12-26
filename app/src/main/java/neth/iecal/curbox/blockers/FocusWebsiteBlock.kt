@@ -2,7 +2,6 @@ package neth.iecal.curbox.blockers
 
 import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.utils.KeywordMatcher
-import java.util.Locale
 
 /** The compiled website list of a focus group, or null when the group lists none. */
 internal fun focusWebsitePatterns(keywords: Collection<String>): Pair<List<Regex>, List<String>>? =
@@ -25,11 +24,16 @@ internal fun focusModeBlocksWebsite(
     return if (blockMode == FocusBlockMode.BLOCK_SELECTED) matched else !matched
 }
 
+/**
+ * The bar's text starts with an address when its first word has a dot inside. The browser can add
+ * a note after the address. Anything else is the bar's own text, such as its hint, in any language.
+ */
 private fun isInternalBrowserPage(url: String): Boolean {
-    val lower = url.lowercase(Locale.ROOT)
-    return lower.startsWith("chrome://") || lower.startsWith("about:") ||
-           lower.contains("newtab") || lower.contains("bookmarks") ||
-           lower.contains("history") || lower.startsWith("search") ||
-           lower.endsWith("url") || lower.contains("Search Google or type URL") ||
-           !lower.contains('.') || lower.contains("null")
+    val firstWord = url.trim().split(WHITESPACE, limit = 2).first().trimEnd('.')
+    return '.' !in firstWord || BROWSER_PAGE_SCHEME.containsMatchIn(firstWord)
 }
+
+private val WHITESPACE = Regex("\\s+")
+
+/** chrome://, brave://, about: and the like. Only the start counts: a site can carry an address in its query. */
+private val BROWSER_PAGE_SCHEME = Regex("^(?!https?://)(?:[a-z][a-z0-9+.-]*://|about:)", RegexOption.IGNORE_CASE)

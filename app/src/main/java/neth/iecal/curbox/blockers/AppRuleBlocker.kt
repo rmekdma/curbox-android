@@ -1765,10 +1765,14 @@ class AppRuleBlocker(
             val hasUnknownOutcome = result.outcomes.any { outcome ->
                 outcome is ForegroundEvidenceOutcome.Unknown
             }
-            val needsObservationRetry = result.outcomes.any { outcome ->
-                outcome is ForegroundEvidenceOutcome.Unknown &&
-                    outcome.followUp == FollowUpKind.RETRY_FOR_RELIABLE_EVIDENCE
-            }
+            val canRetryObservation = !observationBoundary.foregroundEvidenceSuspended &&
+                observationAttempt < MAX_VISIBILITY_RETRIES &&
+                result.outcomes.any { it.followUp == FollowUpKind.RETRY_FOR_RELIABLE_EVIDENCE }
+            // Only the last event names these apps, and the event of an app that left can come late.
+            val packagesAwaitingRetry = result.outcomes
+                .filterIsInstance<ForegroundEvidenceOutcome.Visible>()
+                .filter { canRetryObservation && it.followUp == FollowUpKind.RETRY_FOR_RELIABLE_EVIDENCE }
+                .mapTo(mutableSetOf()) { it.packageName }
             val resolvedPackages = (
                 result.outcomes.filterIsInstance<ForegroundEvidenceOutcome.Visible>() +
                     result.outcomes.filterIsInstance<ForegroundEvidenceOutcome.NotVisible>()
@@ -1789,7 +1793,8 @@ class AppRuleBlocker(
                     }
                     is ForegroundEvidenceOutcome.Visible -> {
                         if (outcome.decisionPermission ==
-                                neth.iecal.curbox.domain.apprules.DecisionPermission.EVALUATE
+                                neth.iecal.curbox.domain.apprules.DecisionPermission.EVALUATE &&
+                            outcome.packageName !in packagesAwaitingRetry
                         ) {
                             dispatchSyntheticCheck(outcome.packageName, observationBoundary)
                         }
@@ -1807,24 +1812,21 @@ class AppRuleBlocker(
                     }
                 }
             }
-            val canRetryUnknownVisibility = needsObservationRetry &&
-                !observationBoundary.foregroundEvidenceSuspended &&
-                observationAttempt < MAX_VISIBILITY_RETRIES
-            if (canRetryUnknownVisibility) {
+            if (canRetryObservation) {
                 val posted = postVisibleApplicationCheck(
                     delayMillis = VISIBILITY_RETRY_DELAY_MS * (observationAttempt + 1),
                     observationKind = ObservationKind.SYNTHETIC_RECHECK,
                     observationAttempt = observationAttempt + 1
                 )
                 if (!posted && isCurrentLifecycleBoundary(observationBoundary)) {
-                    result.outcomes.filterIsInstance<ForegroundEvidenceOutcome.Unknown>()
+                    val unknownPackages = result.outcomes.filterIsInstance<ForegroundEvidenceOutcome.Unknown>()
                         .filter {
                             it.decisionPermission ==
                                 neth.iecal.curbox.domain.apprules.DecisionPermission.EVALUATE_FAIL_CLOSED &&
                                 it.followUp == FollowUpKind.RETRY_FOR_RELIABLE_EVIDENCE
                         }
                         .mapNotNull { it.candidatePackage }
-                        .distinct()
+                    (packagesAwaitingRetry + unknownPackages)
                         .forEach { dispatchSyntheticCheck(it, observationBoundary) }
                 }
             } else {
@@ -3529,6 +3531,7 @@ class AppRuleBlocker(
         kind: ObservationKind
     ): CapturedForegroundObservation? {
         val source = foregroundObservationSource ?: return null
+        val nowElapsedMs = observationElapsedRealtimeMs()
         val trigger = ObservationTrigger(
             sourceOrderIdentity = sourceOrderSequencer.nextSourceOrderIdentity(),
             kind = kind,
@@ -3537,8 +3540,12 @@ class AppRuleBlocker(
                 ?.trim()
                 ?.takeIf(String::isNotEmpty),
             requestedAtWallMs = observationWallClockMs(),
-            requestedAtElapsedMs = observationElapsedRealtimeMs(),
-            eventElapsedMs = event?.eventTime?.takeIf { it > 0L }
+            requestedAtElapsedMs = nowElapsedMs,
+            // Events are stamped on the uptime clock, which stops in deep sleep. Only the age carries over.
+            eventElapsedMs = event?.eventTime?.takeIf { it > 0L }?.let { eventUptimeMs ->
+                val ageMs = (SystemClock.uptimeMillis() - eventUptimeMs).coerceAtLeast(0L)
+                (nowElapsedMs - ageMs).coerceAtLeast(0L)
+            }
         )
         val facts = source.capture(trigger).heldUntilUserPresent()
         return CapturedForegroundObservation(trigger.sourceOrderIdentity, facts)

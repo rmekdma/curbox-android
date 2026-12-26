@@ -202,6 +202,96 @@ class SettingsChangeGateTest {
         assertEquals("requested", decision.settings.pending().single().newValueJson)
     }
 
+    @Test
+    fun anyOtherResetTimeIsHeldAndTodaysUsageStays() {
+        val stored = resetAtFour().copy(settingsChangeDelayConfig2 = oneHour)
+
+        listOf(3, 5).forEach { hour ->
+            val decision = SettingsChangeGate(stored).decide(stored, resetTime(stored, hour), NOW_MS)
+
+            assertEquals("the reset time changed although the delay is on", 4, decision.settings.useDayResetHour)
+            assertEquals(stored, decision.settings.copy(settingsChangeDelayConfig2 = oneHour))
+            assertTrue(decision is GateDecision.Held)
+            assertEquals("USE_DAY_RESET_TIME", decision.settings.pending().single().field)
+        }
+    }
+
+    @Test
+    fun withoutAGateAnotherResetTimeStartsANewUseDayAtOnce() {
+        val stored = resetAtFour()
+
+        val decision = SettingsChangeGate(stored).decide(stored, resetTime(stored, 5), NOW_MS)
+
+        assertTrue(decision is GateDecision.Applied)
+        assertEquals("no new use day started", NOW_MS, decision.settings.useDayGenerationStartedAtMs)
+        assertEquals(newUseDayAtFive(NOW_MS), decision.settings)
+    }
+
+    @Test
+    fun aHeldResetTimeStartsItsUseDayWhenItIsAppliedNotWhenItWasAsked() {
+        val stored = resetAtFour()
+        val appliedAtMs = NOW_MS + 7_200_000L
+
+        val due = settingsAsStoredNow(
+            stored,
+            GatedSettingsField.USE_DAY_RESET_TIME,
+            resetTime(stored, 5).proposed,
+            emptyMap(),
+            appliedAtMs
+        )
+
+        assertEquals("the use day must start when applied", appliedAtMs, due.useDayGenerationStartedAtMs)
+        assertEquals(newUseDayAtFive(appliedAtMs), due)
+    }
+
+    @Test
+    fun theSameResetTimeChangesNothing() {
+        listOf(resetAtFour(), resetAtFour().copy(settingsChangeDelayConfig2 = oneHour)).forEach { stored ->
+            val decision = SettingsChangeGate(stored).decide(stored, resetTime(stored, 4), NOW_MS)
+
+            assertTrue(decision is GateDecision.Applied)
+            assertEquals("the same time started a new use day", 1_000L, decision.settings.useDayGenerationStartedAtMs)
+            assertEquals(stored, decision.settings)
+        }
+    }
+
+    @Test
+    fun askingForTheCurrentResetTimeAgainDropsTheHeldOne() {
+        val stored = resetAtFour().copy(
+            settingsChangeDelayConfig2 = oneHour.copy(
+                pendingChanges = listOf(held("USE_DAY_RESET_TIME", """{"hour":5,"minute":0}"""))
+            )
+        )
+
+        val decision = SettingsChangeGate(stored).decide(stored, resetTime(stored, 4), NOW_MS)
+
+        assertEquals("the same time started a new use day", 1_000L, decision.settings.useDayGenerationStartedAtMs)
+        assertEquals(resetAtFour().copy(settingsChangeDelayConfig2 = oneHour), decision.settings)
+    }
+
+    private fun newUseDayAtFive(startedAtMs: Long) = resetAtFour().copy(
+        useDayResetHour = 5,
+        useDayGenerationStartedAtMs = startedAtMs,
+        appRuleOverrideState = AppRuleOverrideState(useDayGenerationStartedAtMs = startedAtMs)
+    )
+
+    private fun resetAtFour() = Settings(
+        useDayResetHour = 4,
+        useDayResetMinute = 0,
+        useDayGenerationStartedAtMs = 1_000L,
+        appRuleOverrideState = AppRuleOverrideState(
+            useDayId = "2026-12-24",
+            grants = listOf(AppRuleGuardianGrant(ruleId = "rule", useDayId = "2026-12-24")),
+            useDayGenerationStartedAtMs = 1_000L
+        )
+    )
+
+    private fun resetTime(base: Settings, hour: Int) = GatedChange(
+        GatedSettingsField.USE_DAY_RESET_TIME,
+        """{"hour":$hour,"minute":0}""",
+        base.copy(useDayResetHour = hour)
+    )
+
     private fun reelCounter(base: Settings, isOn: Boolean) = GatedChange(
         GatedSettingsField.REEL_COUNTER,
         isOn.toString(),

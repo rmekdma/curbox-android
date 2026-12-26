@@ -10,10 +10,14 @@ import java.util.concurrent.TimeUnit
 
 class TimeTools {
     companion object {
-        private val DAY_KEY_FORMATTER = DateTimeFormatter.ofPattern("dd MMMM yyyy", Locale.getDefault())
+        /**
+         * The key usage rows are stored under for [date]. It does not depend on the device language,
+         * so a language change never hides stored usage.
+         */
+        fun dayKey(date: LocalDate): String = date.toString()
 
-        fun dayKey(date: LocalDate): String = date.format(DAY_KEY_FORMATTER)
-        fun dayKeyFormatter(): DateTimeFormatter = DAY_KEY_FORMATTER
+        /** The date of a key made by [dayKey], or null when [key] is not one. */
+        fun parseDayKey(key: String): LocalDate? = runCatching { LocalDate.parse(key) }.getOrNull()
 
         fun convertToMinutesFromMidnight(hour: Int, minute: Int): Int {
             return (hour * 60) + minute
@@ -23,18 +27,8 @@ class TimeTools {
             return Pair(minutes / 60, minutes % 60)
         }
 
-        fun getCurrentDate(): String {
-            val currentDate = LocalDate.now()
-
-            val formatter = DateTimeFormatter.ofPattern("dd MMMM yyyy")
-            return currentDate.format(formatter)
-        }
-        fun getPreviousDate(daysAgo:Long = 1): String {
-            val previousDate = LocalDate.now().minusDays(daysAgo)
-
-            val formatter = DateTimeFormatter.ofPattern("dd MMMM yyyy")
-            return previousDate.format(formatter)
-        }
+        fun getCurrentDate(): String = dayKey(LocalDate.now())
+        fun getPreviousDate(daysAgo: Long = 1): String = dayKey(LocalDate.now().minusDays(daysAgo))
 
 
         fun getCurrentTime(): String {
@@ -43,18 +37,6 @@ class TimeTools {
             val formatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
             return currentTime.format(formatter)
-        }
-
-        fun shortenDate(dateString: String): String {
-            val parts = dateString.split(" ")
-
-            if (parts.size >= 2) {
-                val day = parts[0]
-                val month = parts[1].take(3)
-                return "$day $month"
-            }
-
-            return dateString
         }
 
         fun formatDate(timestamp: Long): String {
