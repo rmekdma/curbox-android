@@ -219,6 +219,19 @@ open class BaseBlockingService : AccessibilityService() {
         visit = visit
     )
 
+    /**
+     * Closes the picture in picture window of each app that [isBlocked] names, which Home leaves
+     * playing. An app or device that refuses keeps its window. Not on the main thread.
+     */
+    fun closePictureInPicture(isBlocked: (packageName: String) -> Boolean) {
+        for (window in windows) {
+            if (!window.isInPictureInPictureMode) continue
+            val root = window.root ?: continue
+            val packageName = root.packageName?.toString() ?: continue
+            if (isBlocked(packageName)) root.performAction(AccessibilityNodeInfo.ACTION_DISMISS)
+        }
+    }
+
     /** What [read] makes of the root of the window of [packageName] on screen, null without one. */
     internal fun <T> readWindowOf(packageName: String, read: (AccessibilityNodeInfo) -> T?): T? {
         var result: T? = null

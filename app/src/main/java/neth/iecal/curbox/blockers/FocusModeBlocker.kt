@@ -187,6 +187,8 @@ class FocusModeBlocker : BaseBlocker() {
             if (focusModeSendsHome(focus.focusGroupData, homePackages, packageName, eventType)) {
                 service.pressHome()
                 AppLog.d("focus mode", "home pressed $packageName")
+                // Home can turn a video into picture in picture, which then keeps playing.
+                checkScreenAfterGate()
             }
         }
     }
@@ -245,6 +247,11 @@ class FocusModeBlocker : BaseBlocker() {
                         focusModeBlockedApp(group, homePackages, neverSentHome, onScreen)?.let {
                             checkPackage(it, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
                         }
+                    }
+                }
+                focusModeData?.focusGroupData?.let { group ->
+                    service.closePictureInPicture {
+                        focusModeBlockedApp(group, homePackages, neverSentHome, listOf(it)) != null
                     }
                 }
             }
