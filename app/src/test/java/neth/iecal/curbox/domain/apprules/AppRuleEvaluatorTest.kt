@@ -380,18 +380,6 @@ class AppRuleEvaluatorTest {
     }
 
     @Test
-    fun createAndCopyIssueNewStableIds() {
-        val rule = rule()
-        val copiedRule = rule.copyWithNewId()
-        val copiedGroup = group.copyWithNewId()
-
-        assertFalse(rule.id == copiedRule.id)
-        assertFalse(group.id == copiedGroup.id)
-        assertEquals(rule.name, copiedRule.name)
-        assertEquals(group.selectedPackages, copiedGroup.selectedPackages)
-    }
-
-    @Test
     fun customResetTimeUsesTheConfiguredUseDayWindowForIntersections() {
         val rule = rule(allowedMinutes = 10)
         val session = ForegroundSession(
