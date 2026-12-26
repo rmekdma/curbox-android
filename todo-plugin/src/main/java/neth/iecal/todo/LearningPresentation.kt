@@ -22,3 +22,10 @@ fun learningDisplayReports(state: LearningState, monitor: MonitorState, child: S
 internal fun latestDisplayReport(manual: ReportState?, monitor: ReportState?, today: String): ReportState? =
     listOfNotNull(manual, monitor).filter { it.value != null && it.date == today }
         .maxByOrNull { it.checkedAt ?: Long.MIN_VALUE }
+
+/** The progress text of a subject and its arguments, or null for goal 0, where there is nothing to count. */
+internal fun subjectProgress(goal: Int, count: Int?): Pair<LearningText, List<Int>>? = when {
+    goal == 0 -> null
+    count == null -> LearningText.UNKNOWN_PROGRESS to listOf(goal)
+    else -> LearningText.PROGRESS_COUNT to listOf(count, goal)
+}

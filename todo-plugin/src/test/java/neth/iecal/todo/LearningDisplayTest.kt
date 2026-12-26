@@ -42,4 +42,11 @@ class LearningDisplayTest {
         assertNull(latestDisplayReport(manual.copy(date = "yesterday"), monitor.copy(date = "yesterday"), "today"))
         assertNull(latestDisplayReport(ReportState(failed = true), null, "today"))
     }
+
+    @Test fun `a subject with goal 0 shows no progress count`() {
+        assertNull(subjectProgress(goal = 0, count = 3))
+        assertNull(subjectProgress(goal = 0, count = null))
+        assertEquals(LearningText.PROGRESS_COUNT to listOf(3, 5), subjectProgress(goal = 5, count = 3))
+        assertEquals(LearningText.UNKNOWN_PROGRESS to listOf(5), subjectProgress(goal = 5, count = null))
+    }
 }

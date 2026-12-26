@@ -1666,6 +1666,7 @@ function Restart-TestCurboxCold(
         }
         Start-Sleep -Milliseconds 500
     }
+    Save-AccessibilityBindingDiagnostics -PackageName $PackageName
     return [PSCustomObject]@{ Skipped = $false; ProcessId = $null }
 }
 
@@ -1684,12 +1685,31 @@ function Restart-DeviceAccessibilityServiceIfEnabled(
     return (Restart-TestCurboxCold -AccessibilitySettings $AccessibilitySettings -TimeoutSeconds $TimeoutSeconds -PackageName $PackageName -ProcessName $ProcessName)
 }
 
+# A failed connection is rare and turning accessibility off and on erases its traces, so they are saved first.
+function Save-AccessibilityBindingDiagnostics([string]$PackageName = "neth.iecal.curbox.debug") {
+    $commands = @(
+        "date",
+        "settings get secure enabled_accessibility_services",
+        "dumpsys accessibility",
+        "dumpsys activity services $PackageName/neth.iecal.curbox.services.AppBlockerService",
+        "ps -A -o PID,ETIME,NAME | grep $PackageName",
+        "logcat -d -v threadtime -t 5000"
+    )
+    $path = Join-Path ([IO.Path]::GetTempPath()) "curbox-accessibility-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff').txt"
+    foreach ($command in $commands) {
+        try { $output = Get-TestDeviceShellOutput -Command $command } catch { $output = "failed: $_" }
+        Add-Content -LiteralPath $path -Encoding UTF8 -Value "===== $command", $output
+    }
+    Write-Host "[WARN] The accessibility service is not bound. State saved to $path" -ForegroundColor Yellow
+}
+
 function Wait-AccessibilityServiceBound([string]$PackageName = "neth.iecal.curbox.debug", [int]$TimeoutSeconds = 15) {
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
     do {
         if (Test-AccessibilityServiceBound -PackageName $PackageName) { return $true }
         Start-Sleep -Milliseconds 500
     } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    Save-AccessibilityBindingDiagnostics -PackageName $PackageName
     return $false
 }
 

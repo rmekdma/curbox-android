@@ -1219,6 +1219,34 @@ u0_a1351      6271   964 0 11:03 ?        00:00:54 neth.iecal.curbox.debug
         }
     }
 
+    Context "Wait-AccessibilityServiceBound" {
+        It "saves the state of a connection that never came, even when one read fails" {
+            $tempNames = @('TMP', 'TEMP'); $savedTemp = @{}
+            foreach ($name in $tempNames) { $savedTemp[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, "$TestDrive") }
+            $originalBound = (Get-Item Function:\Test-AccessibilityServiceBound).ScriptBlock
+            $script:DeviceTestShellOutputHandler = {
+                param($Command)
+                if ($Command -eq 'dumpsys accessibility') { return 'Binding services:{stuck}' }
+                if ($Command -like 'dumpsys activity services*') { throw 'device is busy' }
+                if ($Command -like 'logcat*') { return 'last log line' }
+            }
+            try {
+                Set-Item Function:\Test-AccessibilityServiceBound { param($PackageName) return $false }
+                (Wait-AccessibilityServiceBound -TimeoutSeconds 0) | Should Be $false
+                $files = @(Get-ChildItem "$TestDrive" -Filter 'curbox-accessibility-*.txt')
+                $files.Count | Should Be 1
+                $saved = Get-Content -LiteralPath $files[0].FullName -Raw
+                $saved | Should Match 'Binding services:\{stuck\}'
+                $saved | Should Match 'device is busy'
+                $saved | Should Match 'last log line'
+            } finally {
+                Set-Item Function:\Test-AccessibilityServiceBound $originalBound
+                $script:DeviceTestShellOutputHandler = $null
+                foreach ($name in $tempNames) { [Environment]::SetEnvironmentVariable($name, $savedTemp[$name]) }
+            }
+        }
+    }
+
     Context "Ensure-AccessibilityServiceBound" {
         It "does not toggle an already bound service" {
             Mock Enable-AccessibilityService { return $true }

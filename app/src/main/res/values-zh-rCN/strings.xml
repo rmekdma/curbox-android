@@ -489,7 +489,7 @@
     <string name="service_protection_autostart_manual">请打开你的手机设置，允许 Curbox 自启动。</string>
     <string name="service_protection_advanced_header">高级</string>
     <string name="service_protection_device_owner">把 Curbox 设为设备所有者</string>
-    <string name="service_protection_device_owner_warning">这是最强的保护选项。即使强制停止后也会保持开启，并完全阻止卸载。它只能在没有添加任何账户的手机上使用，之后也很难撤销。请确定后再操作。</string>
+    <string name="service_protection_device_owner_warning">Android 设备所有者是一项高级设备设置，不是 Curbox 提供的保证。Android 或设备的主人仍然可以停止或移除无障碍、悬浮窗和普通设备管理员提供的保护。请仅在了解其限制以及如何撤销时继续。</string>
     <string name="service_protection_cancel">取消</string>
     <string name="service_protection_continue">继续</string>
     <string name="service_protection_help_popup">手机常常会为了省电而关闭后台应用。这个页面会开启电池自由、自启动、一个监视我服务状态的看门狗，以及（如果你设置了 Shizuku）自我重新开启服务的能力。没有什么能让一个应用真正无法被停止，但这些一起使用会非常接近这一点。</string>

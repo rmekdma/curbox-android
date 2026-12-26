@@ -489,7 +489,7 @@
     <string name="service_protection_autostart_manual">Abra as configurações do seu celular e permita que o Curbox inicie automaticamente.</string>
     <string name="service_protection_advanced_header">Avançado</string>
     <string name="service_protection_device_owner">Tornar o Curbox proprietário do dispositivo</string>
-    <string name="service_protection_device_owner_warning">Essa é a opção mais forte. Continua ativa mesmo depois de uma parada forçada e bloqueia totalmente a desinstalação. Só funciona em um celular sem contas adicionadas, e é difícil de desfazer depois. Só faça isso se tiver certeza.</string>
+    <string name="service_protection_device_owner_warning">Configurar o proprietário do dispositivo do Android é um ajuste avançado do aparelho, não uma garantia do Curbox. O Android ou o dono do aparelho ainda podem parar ou remover a proteção de acessibilidade, de sobreposição e do administrador do dispositivo comum. Continue apenas se você entende os limites e sabe como desfazer.</string>
     <string name="service_protection_cancel">Cancelar</string>
     <string name="service_protection_continue">Continuar</string>
     <string name="service_protection_help_popup">Os celulares costumam encerrar apps em segundo plano para economizar bateria. Essa tela ativa a liberdade de bateria, o início automático, um vigia que verifica meu serviço e, se você configurar o Shizuku, a capacidade de religar meu serviço sozinho. Nada pode tornar um app realmente impossível de parar, mas juntas essas coisas chegam bem perto disso.</string>

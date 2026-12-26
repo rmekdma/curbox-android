@@ -275,12 +275,8 @@ class LearningFragment : Fragment() {
                         contentDescription = this@LearningFragment.text(LearningText.COMPLETE)
                     })
                 }
-                if (goal != 0) {
-                    val progress = if (todayValue != null) {
-                        text(LearningText.PROGRESS_COUNT, todayValue.count, goal)
-                    } else {
-                        text(LearningText.UNKNOWN_PROGRESS, goal)
-                    }
+                subjectProgress(goal, todayValue?.count)?.let { (key, args) ->
+                    val progress = text(key, *args.toTypedArray())
                     row.addView(TextView(requireContext()).apply { text = "  $progress"; setSingleLine() })
                 }
                 if (report?.failed == true) content.addView(TextView(requireContext()).apply { text = this@LearningFragment.text(LearningText.MANUAL_ERROR, failureText(report.failure)) })
