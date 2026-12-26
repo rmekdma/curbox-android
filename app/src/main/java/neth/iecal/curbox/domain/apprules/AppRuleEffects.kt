@@ -10,6 +10,12 @@ interface AppRuleEffects {
     /** Sends the user to the home screen. */
     fun pressHome()
 
+    /**
+     * Closes the picture in picture windows of [packageNames], which Home leaves playing. Returns
+     * at once. An app or device that refuses keeps its window.
+     */
+    fun closePictureInPicture(packageNames: Set<String>) {}
+
     /** Starts a separate screen, for example the guardian approval screen. */
     fun startActivity(intent: Intent)
 

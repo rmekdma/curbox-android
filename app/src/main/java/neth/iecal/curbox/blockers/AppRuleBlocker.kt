@@ -1045,6 +1045,8 @@ class AppRuleBlocker(
                         outcome.windowView,
                         observationElapsedRealtimeMs()
                     )
+                    val denied = applied.filterValues { isAllowed -> !isAllowed }.keys
+                    if (denied.isNotEmpty()) effects.closePictureInPicture(denied)
                 } catch (error: Throwable) {
                     logNonFatal(error)
                 }

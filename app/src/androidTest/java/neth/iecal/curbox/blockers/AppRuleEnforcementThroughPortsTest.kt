@@ -66,6 +66,21 @@ class AppRuleEnforcementThroughPortsTest {
         }
     }
 
+    /** Home leaves a video playing in picture in picture, where its cover would keep the keyboard focus. */
+    @Test
+    fun onlyTheDeniedAppLosesItsPictureInPicture() {
+        Fixture().use { fixture ->
+            fixture.bringToFront(ALLOWED)
+            awaitQuiescent(fixture.blocker)
+            assertEquals(emptySet<String>(), fixture.effects.closedPictureInPicture.toSet())
+
+            fixture.bringToFront(DENIED)
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+            assertEquals(setOf(DENIED), fixture.effects.closedPictureInPicture.toSet())
+        }
+    }
+
     @Test
     fun allowedAppComingToTheFrontIsNeitherCoveredNorSentHome() {
         Fixture().use { fixture ->
@@ -605,9 +620,14 @@ class AppRuleEnforcementThroughPortsTest {
     private class RecordingEffects : AppRuleEffects {
         val homeCount = AtomicInteger()
         val started = CopyOnWriteArrayList<Intent>()
+        val closedPictureInPicture = CopyOnWriteArrayList<String>()
 
         override fun pressHome() {
             homeCount.incrementAndGet()
+        }
+
+        override fun closePictureInPicture(packageNames: Set<String>) {
+            closedPictureInPicture += packageNames
         }
 
         override fun startActivity(intent: Intent) {
