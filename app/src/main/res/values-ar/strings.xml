@@ -489,7 +489,7 @@
     <string name="service_protection_autostart_manual">يُرجى فتح إعدادات هاتفك والسماح لـ Curbox بالتشغيل التلقائي.</string>
     <string name="service_protection_advanced_header">متقدم</string>
     <string name="service_protection_device_owner">جعل Curbox مالك الجهاز</string>
-    <string name="service_protection_device_owner_warning">هذا هو الخيار الأقوى. يبقى مفعّلًا حتى بعد الإيقاف القسري، ويمنع إلغاء التثبيت بالكامل. يعمل فقط على هاتف بلا حسابات مضافة، ومن الصعب التراجع عنه لاحقًا. لا تفعّله إلا إذا كنت متأكدًا.</string>
+    <string name="service_protection_device_owner_warning">إعداد مالك الجهاز في Android هو إعداد متقدم للجهاز، وليس ضمانًا من Curbox. لا يزال بإمكان Android أو صاحب الجهاز إيقاف حماية إمكانية الوصول والتراكب ومسؤول الجهاز العادي أو إزالتها. تابع فقط إذا كنت تفهم الحدود وكيفية التراجع عن ذلك.</string>
     <string name="service_protection_cancel">إلغاء</string>
     <string name="service_protection_continue">متابعة</string>
     <string name="service_protection_help_popup">غالبًا ما توقف الهواتف التطبيقات العاملة في الخلفية لتوفير البطارية. تفعّل هذه الشاشة حرية البطارية، والتشغيل التلقائي، ومراقبًا يتحقق من خدمتي، وإن أعددت Shizuku، القدرة على إعادة تشغيل خدمتي بنفسي. لا شيء يمكن أن يجعل تطبيقًا مستحيل الإيقاف فعليًا، لكن هذه العناصر معًا تجعل ذلك صعبًا جدًا.</string>

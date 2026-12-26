@@ -489,7 +489,7 @@
     <string name="service_protection_autostart_manual">スマートフォンの設定を開いて、Curboxの自動起動を許可してください。</string>
     <string name="service_protection_advanced_header">詳細設定</string>
     <string name="service_protection_device_owner">Curboxをデバイスオーナーにする</string>
-    <string name="service_protection_device_owner_warning">これは最も強力なオプションです。強制終了された後も有効なままで、アンインストールを完全にブロックします。アカウントが追加されていないスマートフォンでのみ動作し、後で元に戻すのは困難です。確信がある場合のみ行ってください。</string>
+    <string name="service_protection_device_owner_warning">Androidのデバイスオーナー設定は端末の高度な設定であり、Curboxが保証する機能ではありません。ユーザー補助、オーバーレイ、通常のデバイス管理者による保護は、Androidや端末の所有者が停止または解除できます。制限と元に戻す方法を理解している場合のみ続けてください。</string>
     <string name="service_protection_cancel">キャンセル</string>
     <string name="service_protection_continue">続ける</string>
     <string name="service_protection_help_popup">スマートフォンは、バッテリーを節約するためによくバックグラウンドアプリを終了させます。この画面では、バッテリーの自由、自動起動、私のサービスを見守るウォッチドッグ、そしてShizukuを設定すれば自分でサービスを再びオンにする力をオンにできます。アプリを本当に停止不可能にすることは何もできませんが、これらを組み合わせると非常に難しくなります。</string>
