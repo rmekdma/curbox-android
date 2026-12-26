@@ -13,7 +13,7 @@
 \* because each main step (Observe/CollPost, RunTask, GateDecide, Timeout task, ...) is one posted owner task and
 \* the IO steps (GateRead, the Timeout delay) only read or wait and then post. checkOwner is debug only.
 \* This is the only SettingsOwner.tla in git. An older, untracked draft of the same name in the
-\* author's scratch notes (cited by ADR 4) is a different model.
+\* author's scratch notes is a different model.
 \*
 \* Messages to the owner (main looper, one task = one atomic step, FIFO):
 \*   coll v  : settings value from the collector (ARB:558-595). Owner applies it, revision+1
