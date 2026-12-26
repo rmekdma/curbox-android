@@ -63,6 +63,7 @@ abstract class AppDatabase : RoomDatabase() {
                 ).addMigrations(MIGRATION_8_9, MIGRATION_9_10)
                     .enableMultiInstanceInvalidation()
                     .fallbackToDestructiveMigration()
+                    .addCallback(OldDayKeyConversion)
                     .build()
                     .also { INSTANCE = it }
             }

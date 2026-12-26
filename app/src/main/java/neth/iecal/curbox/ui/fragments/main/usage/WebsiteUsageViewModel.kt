@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.ui.views.WeeklyBarGraphView
+import neth.iecal.curbox.utils.TimeTools
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
@@ -137,7 +138,7 @@ class WebsiteUsageViewModel(application: Application, private val packageName: S
                 val date = weekStart.plusDays(i.toLong())
                 val isFuture = date.isAfter(today)
 
-                val dateString = date.format(DateTimeFormatter.ofPattern("dd MMMM yyyy", Locale.getDefault()))
+                val dateString = TimeTools.dayKey(date)
                 val totalTimeMs = if (isFuture) 0L else websitesForDate(date, dateString).sumOf { it.totalTime }
 
                 val hours = totalTimeMs / (1000f * 60f * 60f)
@@ -166,7 +167,7 @@ class WebsiteUsageViewModel(application: Application, private val packageName: S
         val isToday = date == today
         val sublabel = if (isToday) "TOTAL TODAY" else "TOTAL · ${date.format(dayLabelFormatter)}"
 
-        val dateString = date.format(DateTimeFormatter.ofPattern("dd MMMM yyyy", Locale.getDefault()))
+        val dateString = TimeTools.dayKey(date)
         val websiteStats = websitesForDate(date, dateString)
         val total = websiteStats.sumOf { it.totalTime }
 

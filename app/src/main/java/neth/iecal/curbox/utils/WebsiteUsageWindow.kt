@@ -2,7 +2,6 @@ package neth.iecal.curbox.utils
 
 import neth.iecal.curbox.data.db.WebsiteHourlyUsageCodec
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
-import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.roundToLong
 
@@ -17,9 +16,7 @@ object WebsiteUsageWindow {
         val zone = ZoneId.systemDefault()
         var total = 0.0
         rows.forEach { row ->
-            val date = runCatching {
-                LocalDate.parse(row.date, TimeTools.dayKeyFormatter())
-            }.getOrNull() ?: return@forEach
+            val date = TimeTools.parseDayKey(row.date) ?: return@forEach
             val buckets = WebsiteHourlyUsageCodec.decode(row.hourlyUsage)
             if (row.hourlyUsage.isEmpty()) {
                 // Pre-migration rows have no buckets. Attribute them only when their last visit

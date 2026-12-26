@@ -19,6 +19,7 @@ import neth.iecal.curbox.data.models.ReelCounterOverlayConfig
 import neth.iecal.curbox.trackers.ReelsCountTracker
 import neth.iecal.curbox.ui.views.WeeklyBarGraphView
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.TimeTools
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
@@ -138,7 +139,7 @@ class ReelCounterViewModel(application: Application) : AndroidViewModel(applicat
 
             val isFuture = date.isAfter(today)
             val count = if (isFuture) 0 else {
-                val dbDateStr = date.format(DateTimeFormatter.ofPattern("dd MMMM yyyy"))
+                val dbDateStr = TimeTools.dayKey(date)
                 dbRecords[dbDateStr]?.count ?: 0
             }
 
@@ -162,7 +163,7 @@ class ReelCounterViewModel(application: Application) : AndroidViewModel(applicat
         val isFuture = date.isAfter(today)
         val isToday = date == today
 
-        val dbDateStr = date.format(DateTimeFormatter.ofPattern("dd MMMM yyyy"))
+        val dbDateStr = TimeTools.dayKey(date)
         val count = if (isFuture) 0 else reelStatsDao.getCount(dbDateStr) ?: 0
 
         val sublabel = if (isToday) "TOTAL TODAY" else "TOTAL · ${date.format(dayLabelFormatter)}"

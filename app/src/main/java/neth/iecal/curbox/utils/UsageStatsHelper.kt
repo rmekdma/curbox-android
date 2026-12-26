@@ -151,9 +151,7 @@ class UsageStatsHelper(context: Context) {
         dao.getForDates(dates).asSequence()
             .filter { it.packageName in packageNames }
             .forEach { row ->
-                val date = runCatching {
-                    LocalDate.parse(row.date, TimeTools.dayKeyFormatter())
-                }.getOrNull() ?: return@forEach
+                val date = TimeTools.parseDayKey(row.date) ?: return@forEach
                 val hourly = parseHourly(row.hourlyUsage)
                 for (hour in 0 until 24) {
                     val bucketStart = date.atTime(hour, 0).atZone(zone).toInstant().toEpochMilli()
