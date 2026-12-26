@@ -2,6 +2,7 @@ package neth.iecal.curbox.blockers
 
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.blockers.uihider.UiHiderRuntime
 import neth.iecal.curbox.blockers.uihider.script.Budget
@@ -9,6 +10,7 @@ import neth.iecal.curbox.blockers.uihider.script.Interpreter
 import neth.iecal.curbox.blockers.uihider.script.Parser
 import neth.iecal.curbox.blockers.uihider.script.ScriptError
 import neth.iecal.curbox.blockers.uihider.script.Stmt
+import neth.iecal.curbox.data.models.ReelAppData
 import neth.iecal.curbox.hardcoded.ReelAppConfig.Companion.reelData
 import neth.iecal.curbox.services.BaseBlockingService
 
@@ -45,7 +47,28 @@ class ReelScriptRunner {
         val packageName = event.packageName?.toString() ?: return null
         val data = reelData[packageName] ?: return null
         val program = programs[packageName] ?: return null
-        val root = service.rootInActiveWindow ?: return null
+        val frontRoot = service.rootInActiveWindow
+        if (frontRoot?.packageName?.toString() != packageName) {
+            // Beside the focused app, so the active window is the wrong one to judge.
+            @Suppress("DEPRECATION")
+            frontRoot?.recycle()
+            return service.readWindowOf(packageName) { run(program, it, event, data) }
+        }
+        return try {
+            run(program, frontRoot, event, data)
+        } finally {
+            @Suppress("DEPRECATION")
+            frontRoot.recycle()
+        }
+    }
+
+    private fun run(
+        program: List<Stmt>,
+        root: AccessibilityNodeInfo,
+        event: AccessibilityEvent,
+        data: ReelAppData
+    ): String? {
+        val packageName = event.packageName.toString()
         val budget = Budget()
         val runtime = UiHiderRuntime(
             service = service,
@@ -77,8 +100,6 @@ class ReelScriptRunner {
             null
         } finally {
             runtime.finish()
-            @Suppress("DEPRECATION")
-            root.recycle()
         }
     }
 

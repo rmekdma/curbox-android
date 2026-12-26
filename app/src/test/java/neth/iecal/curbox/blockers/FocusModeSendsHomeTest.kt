@@ -6,7 +6,9 @@ import android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
 import android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
 import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.data.models.ManualFocusGroup
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -33,6 +35,37 @@ class FocusModeSendsHomeTest {
         assertFalse(sendsHome(allowsOnlyBook, LAUNCHER, TYPE_WINDOW_STATE_CHANGED))
     }
 
+    @Test
+    fun aBlockedAppBesideTheAppInUseIsFound() {
+        assertEquals(GAME, onScreen(blocksGameAndLauncher, BOOK, GAME))
+        assertEquals(GAME, onScreen(allowsOnlyBook, BOOK, GAME))
+        assertNull(onScreen(blocksGameAndLauncher, BOOK))
+    }
+
+    @Test
+    fun curboxHomeAppsAndTheKeyboardAreNotSentAway() {
+        assertNull(onScreen(allowsOnlyBook, CURBOX, LAUNCHER, KEYBOARD))
+    }
+
+    @Test
+    fun theScreenIsCheckedWhenASessionStartsOrBlocksOtherApps() {
+        assertTrue(focusModeBlocksOtherApps(null, blocksGameAndLauncher))
+        assertTrue(focusModeBlocksOtherApps(blocksGameAndLauncher, group(FocusBlockMode.BLOCK_SELECTED, GAME)))
+        assertTrue(focusModeBlocksOtherApps(blocksGameAndLauncher, group(FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED, GAME, LAUNCHER)))
+        assertTrue(focusModeBlocksOtherApps(blocksGameAndLauncher, blocksGameAndLauncher.copy(groupId = "other")))
+    }
+
+    /** Settings are written all the time. A write that changes no blocked app must not press Home. */
+    @Test
+    fun anUnchangedSessionIsNotCheckedAgain() {
+        val sameAgain = group(FocusBlockMode.BLOCK_SELECTED, LAUNCHER, GAME)
+
+        assertFalse(focusModeBlocksOtherApps(blocksGameAndLauncher, sameAgain.copy(autoTurnOnDnd = true)))
+    }
+
+    private fun onScreen(group: ManualFocusGroup, vararg packages: String) =
+        focusModeBlockedApp(group, setOf(LAUNCHER), setOf(CURBOX, KEYBOARD), packages.toList())
+
     private fun sendsHome(group: ManualFocusGroup, packageName: String, eventType: Int) =
         focusModeSendsHome(group, setOf(LAUNCHER), packageName, eventType)
 
@@ -43,5 +76,7 @@ class FocusModeSendsHomeTest {
         const val GAME = "test.game"
         const val BOOK = "test.book"
         const val LAUNCHER = "test.launcher"
+        const val CURBOX = "test.curbox"
+        const val KEYBOARD = "test.keyboard"
     }
 }

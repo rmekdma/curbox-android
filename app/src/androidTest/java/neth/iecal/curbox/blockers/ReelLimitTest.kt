@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.first
@@ -29,6 +30,7 @@ import org.junit.runner.RunWith
 import java.time.LocalTime
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import neth.iecal.curbox.data.models.ReelBlocker as ReelBlockerSettings
 
 /**
@@ -69,6 +71,20 @@ class ReelLimitTest {
         } finally {
             Locale.setDefault(before)
         }
+    }
+
+    /** Back goes to the focused app, so it must not be pressed for a video beside that app. */
+    @Test
+    fun aVideoBesideTheFocusedAppIsClosedWithHomeAndNoBack() = withLimit(leftMs = 0L) { service, openVideo ->
+        service.frontPackage = "neth.iecal.curbox.reellimit.calculator"
+
+        // The blocker waits 3 seconds after the service starts.
+        service.lastBackPressTimeStamp = 0L
+
+        openVideo()
+
+        assertEquals("Home presses", 1, service.homes.get())
+        assertEquals("Back would reach the other app", 0, service.backs.get())
     }
 
     private fun withLimit(leftMs: Long, act: (RecordingService, openVideo: () -> Unit) -> Unit) {
@@ -127,6 +143,20 @@ class ReelLimitTest {
     /** A service that is not connected, with the video app in front. It records the block screens and opens none. */
     private class RecordingService : BaseBlockingService() {
         val warnings = CopyOnWriteArrayList<Intent>()
+        val homes = AtomicInteger()
+        val backs = AtomicInteger()
+
+        @Volatile var frontPackage = REEL_APP
+
+        override fun pressHome() {
+            homes.incrementAndGet()
+            super.pressHome()
+        }
+
+        override fun pressBack() {
+            backs.incrementAndGet()
+            super.pressBack()
+        }
 
         fun attach(context: Context) = attachBaseContext(context)
 
@@ -134,9 +164,12 @@ class ReelLimitTest {
             if (intent.component?.className == WarningActivity::class.java.name) warnings += intent
         }
 
+        // No window list, so the active window decides what is on screen.
+        override fun getWindows() = mutableListOf<AccessibilityWindowInfo>()
+
         @Suppress("DEPRECATION")
         override fun getRootInActiveWindow(): AccessibilityNodeInfo? =
-            AccessibilityNodeInfo.obtain().apply { packageName = REEL_APP }
+            AccessibilityNodeInfo.obtain().apply { packageName = frontPackage }
     }
 
     private companion object {

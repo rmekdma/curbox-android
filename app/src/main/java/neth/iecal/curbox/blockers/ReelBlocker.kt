@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import androidx.core.content.ContextCompat
@@ -36,6 +38,8 @@ class ReelBlocker : BaseBlocker() {
         const val INTENT_ACTION_REFRESH_REEL_BLOCKER = "neth.iecal.curbox.refresh.reelblocker"
         const val INTENT_ACTION_REFRESH_REEL_BLOCKER_COOLDOWN =
             "neth.iecal.curbox.refresh.reelblocker.cooldown"
+        // As long as the keyword blocker waits after Home.
+        private const val HOME_SETTLE_MS = 1_300L
 
 
         private const val TARGET_EVENTS_MASK = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
@@ -80,7 +84,10 @@ class ReelBlocker : BaseBlocker() {
 
     private fun showWarningScreen(viewId: String) {
         if (!service.isDelayOver(3000)) return
-        service.pressBack()
+        // Back goes to the focused app, so beside another app only Home closes the video.
+        val frontPackage = service.rootInActiveWindow?.packageName?.toString()
+        val isBeside = frontPackage != null && frontPackage != viewId
+        if (isBeside) service.pressHome() else service.pressBack()
 
         if (reelBlockerConfig.warningScreenConfig.isWarningDialogHidden) return
         val dialogIntent = Intent(service, WarningActivity::class.java)
@@ -92,7 +99,15 @@ class ReelBlocker : BaseBlocker() {
             "warning_config",
             Gson().toJson(reelBlockerConfig.warningScreenConfig)
         )
-        service.startActivity(dialogIntent)
+        if (isBeside) {
+            // Home must finish first, or it covers the block screen.
+            Handler(Looper.getMainLooper()).postDelayed(
+                { containFeatureStep { service.startActivity(dialogIntent) } },
+                HOME_SETTLE_MS
+            )
+        } else {
+            service.startActivity(dialogIntent)
+        }
     }
 
 

@@ -11,13 +11,16 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.R
+import neth.iecal.curbox.domain.apprules.ApplicationWindowsFact
 import neth.iecal.curbox.domain.apprules.LiveRuleNotificationModel
+import neth.iecal.curbox.domain.apprules.readApplicationWindows
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.ServiceProtectionManager
@@ -182,14 +185,45 @@ open class BaseBlockingService : AccessibilityService() {
 
 
     /**
-     * Whether the user is no longer in [packageName]: the screen is off or another app is in front.
-     * An unknown front app, as during a window change, counts as still there. Reads the active window,
-     * so ask only while something is being timed.
+     * Whether [packageName] is no longer on screen: the screen is off or the app has no window there.
+     * An app beside the focused one in a split screen is still on screen, one in picture in picture
+     * is not. An unreadable window counts as still there. Reads the windows, so ask only while
+     * something is being timed, and not on the main thread.
      */
-    fun hasLeft(packageName: String): Boolean {
-        if (!getSystemService(PowerManager::class.java).isInteractive) return true
-        val frontPackage = rootInActiveWindow?.packageName?.toString() ?: return false
-        return frontPackage != packageName
+    fun hasLeft(packageName: String): Boolean = hasLeftApp(
+        packageName,
+        getSystemService(PowerManager::class.java).isInteractive,
+        { readAppsOnScreen() },
+        { frontPackage() }
+    )
+
+    private fun frontPackage(): String? = rootInActiveWindow?.packageName?.toString()
+
+    /** Whether [packageName] has the focus, so that Back reaches it. */
+    fun isInFront(packageName: String): Boolean = frontPackage() == packageName
+
+    /** Whether [packageName] is known to be on screen, focused or not. */
+    fun isOnScreen(packageName: String): Boolean =
+        isInFront(packageName) || packageName in readAppsOnScreen().packages
+
+    /**
+     * The apps with a window on screen, without picture in picture, which Home does not close.
+     * [visit] and the wait are those of [readApplicationWindows].
+     */
+    internal fun readAppsOnScreen(
+        visit: (packageName: String, root: AccessibilityNodeInfo) -> Unit = { _, _ -> }
+    ): ApplicationWindowsFact = readApplicationWindows(
+        service = this,
+        onNonFatalError = { FeatureFailures.report(it as? Exception ?: Exception(it)) },
+        includePictureInPicture = false,
+        visit = visit
+    )
+
+    /** What [read] makes of the root of the window of [packageName] on screen, null without one. */
+    internal fun <T> readWindowOf(packageName: String, read: (AccessibilityNodeInfo) -> T?): T? {
+        var result: T? = null
+        readAppsOnScreen { found, root -> if (found == packageName && result == null) result = read(root) }
+        return result
     }
 
     fun isDelayOver( delay: Int): Boolean {
@@ -207,4 +241,19 @@ open class BaseBlockingService : AccessibilityService() {
             lastBackPressTimeStamp = SystemClock.uptimeMillis()
 
     }
+}
+
+/** The decision of [BaseBlockingService.hasLeft]. [frontPackage] decides only without any app window. */
+internal fun hasLeftApp(
+    packageName: String,
+    screenOn: Boolean,
+    appsOnScreen: () -> ApplicationWindowsFact,
+    frontPackage: () -> String?
+): Boolean {
+    if (!screenOn) return true
+    val onScreen = appsOnScreen()
+    if (packageName in onScreen.packages || onScreen.unknownSlotCount > 0) return false
+    // No app window at all, as on the lock screen.
+    if (onScreen.packages.isEmpty()) return frontPackage().let { it != null && it != packageName }
+    return true
 }

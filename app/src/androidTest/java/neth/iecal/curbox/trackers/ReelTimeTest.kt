@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -103,6 +104,9 @@ class ReelTimeTest {
     /** A service that is not connected and reports [frontPackage] as the app in front. */
     private class FrontAppService(@Volatile var frontPackage: String?) : BaseBlockingService() {
         fun attach(context: Context) = attachBaseContext(context)
+
+        // No window list, so the active window decides what is on screen.
+        override fun getWindows() = mutableListOf<AccessibilityWindowInfo>()
 
         @Suppress("DEPRECATION")
         override fun getRootInActiveWindow(): AccessibilityNodeInfo? =
