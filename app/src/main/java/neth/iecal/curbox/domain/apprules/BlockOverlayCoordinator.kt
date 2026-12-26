@@ -156,8 +156,7 @@ interface BlockOverlayWindows {
  *   The memory lives only as long as this instance, so destroying the service forgets it.
  *
  * A denied verdict also sends the app Home and, after a fixed [OPEN_DELAY_MS], opens the
- * guardian screen through the injected callbacks. The reasons for this order and delay are in
- * docs/architecture/app-rule-enforcement.md section 4.
+ * guardian screen through the injected callbacks. ADR 0008 has the reasons for this order.
  * - One start per denial: the app is remembered until its cover lifts, so later verdicts do
  *   not send Home again. A reopen after the cover lifted starts the flow again.
  * - One start is pending at a time. [clear], screen off, keyguard, and an allowed verdict for

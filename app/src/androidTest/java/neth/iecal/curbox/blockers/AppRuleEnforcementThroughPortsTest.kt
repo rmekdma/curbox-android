@@ -302,9 +302,8 @@ class AppRuleEnforcementThroughPortsTest {
      * USER_PRESENT and a locked keyguard, a second screen off, and any timer but that look and
      * the wait for the guardian screen.
      *
-     * The old denial can reach a dark screen. It is applied there, as the late denial rule in
-     * section 5 of docs/architecture/app-rule-enforcement.md says: a denial is dropped only when
-     * the app is proven gone from an unlocked screen. So Home is not counted for the old denial.
+     * The old denial can reach a dark screen. It is applied there, because a denial is
+     * dropped only when the app is proven gone from an unlocked screen (ADR 0009). So Home is not counted for the old denial.
      * What must hold in every order:
      * - screen off lifts the cover at once, and no cover is left after its result;
      * - a guardian screen still waiting to open never opens;

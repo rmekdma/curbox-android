@@ -32,7 +32,7 @@ model이 새 코드를 그대로 그리는지 확인한 뒤에만 sync commit을
 
 | property | 쉬운 문장 | 깨지면 생기는 피해 | 깨뜨려 본 row |
 | --- | --- | --- | --- |
-| `NoFalseManualLogin` | Todo가 자동 로그인이나 다시 시도한 조회를 거부했거나 session이 바뀐 때만 수동 로그인을 요구한다([사양](../../../docs/spec/todo-plugin.md)). | 로그인은 멀쩡한데 감시, 지급, 정산이 수동 로그인까지 멈춘다. | `before-fix` |
+| `NoFalseManualLogin` | Todo가 자동 로그인이나 다시 시도한 조회를 거부했거나 session이 바뀐 때만 수동 로그인을 요구한다. | 로그인은 멀쩡한데 감시, 지급, 정산이 수동 로그인까지 멈춘다. | `before-fix` |
 | `OneLoginAtATime` | 유효한 claim이 있는 동안 자동 로그인은 하나만 돈다. | 여러 조회가 Todo에 로그인을 겹쳐 보낸다. | `break-wait` |
 | `NewestLoginStays` | 늦게 온 로그인 결과가 새 로그인을 덮지 않는다. | 죽은 token이 남아 다음 조회가 거부된다. | `break-write` |
 

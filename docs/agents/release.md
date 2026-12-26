@@ -87,4 +87,4 @@ Build, sign, and verify a Full APK from a clean Windows checkout. Create the Git
    if ($LASTEXITCODE -ne 0) { throw 'Tag push failed; inspect the remote tag before retrying.' }
    ```
 
-   Create the GitHub release from that tag and upload only `$signed`, named `curbox-$version-full.apk`, with the matching changelog as release notes. Do not upload Play Store or F-Droid APKs.
+   Create the GitHub release from that tag and upload only `$signed`, named `curbox-$version-full.apk`, with the matching changelog as release notes.
