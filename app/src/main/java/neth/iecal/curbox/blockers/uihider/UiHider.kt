@@ -13,6 +13,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.collectLatestFeatureSettings
 import neth.iecal.curbox.services.featureScope
@@ -28,8 +29,8 @@ import neth.iecal.curbox.services.BaseBlockingService
 
 /**
  * Advanced, scriptable view hider. Each user script is bound to a package and runs — inside the
- * AppBlockerService background worker — only while that app is foreground. Scripts read the
- * accessibility tree, compute geometry, and draw overlays / press back / press home.
+ * AppBlockerService background worker — only while that app is on screen. Scripts read the
+ * accessibility tree of its window, compute geometry, and draw overlays / press back / press home.
  *
  * Robustness: every run is sandboxed with a [Budget] and wrapped in try/catch so a faulty or
  * runaway script can never crash or hang the accessibility service.
@@ -39,6 +40,7 @@ class UiHider : BaseBlocker() {
     companion object {
         const val INTENT_ACTION_REFRESH_UI_HIDER = "neth.iecal.curbox.refresh.uihider"
         private const val MIN_RUN_INTERVAL_MS = 80L
+        private const val LOOK_DELAY_MS = 300L
     }
 
     private lateinit var service: BaseBlockingService
@@ -55,7 +57,9 @@ class UiHider : BaseBlocker() {
 
     @Volatile private var scriptsByPackage: Map<String, List<CompiledScript>> = emptyMap()
 
-    private var lastPackage = ""
+    /** The app the overlays on screen belong to. */
+    private var drawnPackage: String? = null
+    @Volatile private var isLookPending = false
     private var lastRunAt = 0L
 
     // Last overlay set handed to the manager; lets us skip re-posting an identical frame.
@@ -94,7 +98,8 @@ class UiHider : BaseBlocker() {
     fun removeReceivers() {
         try { service.unregisterReceiver(refreshReceiver) } catch (_: Exception) {}
         settingsJob?.cancel()
-        clearOverlays()
+        scriptsByPackage = emptyMap()
+        clearOverlaysSoon()
         store?.close()
         store = null
     }
@@ -114,34 +119,60 @@ class UiHider : BaseBlocker() {
             }
         }
         scriptsByPackage = newMap
-        if (!config.isActive) clearOverlays()
+        if (newMap.isEmpty()) clearOverlays() else lookSoon()
     }
 
     fun doUiHiderCheck(event: AccessibilityEvent?) {
-        if (event == null || !config.isActive) return
+        if (event == null || scriptsByPackage.isEmpty()) return
+        // Any signal can mean that a still app came back or was left, also one of another app or of no app.
+        lookSoon()
         val pkg = event.packageName?.toString() ?: return
-        if (pkg == service.packageName) return
-
-        val scripts = scriptsByPackage[pkg]
-        if (scripts.isNullOrEmpty()) {
-            if (lastPackage != pkg) {
-                clearOverlays()
-                lastPackage = pkg
-            }
-            return
-        }
-        lastPackage = pkg
+        if (!scriptsByPackage.containsKey(pkg)) return
 
         val now = SystemClock.uptimeMillis()
         val isWindowChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         if (!isWindowChange && now - lastRunAt < MIN_RUN_INTERVAL_MS) return
         lastRunAt = now
 
-        runScripts(pkg, scripts, event)
+        look(event)
     }
 
-    private fun runScripts(pkg: String, scripts: List<CompiledScript>, event: AccessibilityEvent) {
-        val root = service.rootInActiveWindow ?: return
+    /** Looks once more when the screen settled: the window of a closing app can still be there now. */
+    private fun lookSoon() {
+        if (isLookPending) return
+        isLookPending = true
+        scope.launch {
+            delay(LOOK_DELAY_MS)
+            isLookPending = false
+            containFeatureStep { look(event = null) }
+        }
+    }
+
+    /**
+     * Runs the scripts of the focused app, or else of an app beside it, on that app's own window.
+     * Removes the overlays once their app left. Reads the windows, so not on the main thread.
+     */
+    @Synchronized
+    private fun look(event: AccessibilityEvent?) {
+        val root = service.rootInActiveWindow
+        val focusedPackage = root?.packageName?.toString()
+        if (root != null && focusedPackage != null && scriptsByPackage.containsKey(focusedPackage)) {
+            runScripts(focusedPackage, root, event)
+            return
+        }
+        var hasRun = false
+        service.readAppsOnScreen { packageName, windowRoot ->
+            if (!hasRun && scriptsByPackage.containsKey(packageName)) {
+                hasRun = true
+                runScripts(packageName, windowRoot, event)
+            }
+        }
+        val drawn = drawnPackage ?: return
+        if (!hasRun && (!scriptsByPackage.containsKey(drawn) || service.hasLeft(drawn))) clearOverlays()
+    }
+
+    private fun runScripts(pkg: String, root: AccessibilityNodeInfo, event: AccessibilityEvent?) {
+        val scripts = scriptsByPackage[pkg] ?: return
         try {
             val commands = ArrayList<DrawCommand>()
             val globals = buildGlobals(pkg, event)
@@ -166,31 +197,37 @@ class UiHider : BaseBlocker() {
                 overlay.apply(commands)
                 lastCommands = commands
             }
+            drawnPackage = pkg
         } catch (t: Throwable) {
             Log.e("UiHider", "Error running scripts for $pkg", t)
-        } finally {
-            @Suppress("DEPRECATION") root.recycle()
         }
     }
 
+    /** For the main thread, which must not wait for a script that reads an app that hangs. */
+    private fun clearOverlaysSoon() {
+        scope.launch { containFeatureStep { clearOverlays() } }
+    }
+
     /** Remove all overlays and invalidate the dedupe cache so the next run re-applies cleanly. */
+    @Synchronized
     private fun clearOverlays() {
         overlay.clearAll()
         lastCommands = emptyList()
+        drawnPackage = null
     }
 
-    private fun buildGlobals(pkg: String, event: AccessibilityEvent): Map<String, Any?> = mapOf(
+    private fun buildGlobals(pkg: String, event: AccessibilityEvent?): Map<String, Any?> = mapOf(
         "app" to pkg,
         "screen" to screenMap,
         "event" to mapOf(
-            "type" to eventTypeName(event.eventType),
+            "type" to eventTypeName(event?.eventType),
             "package" to pkg,
-            "text" to event.text.joinToString(" ").takeIf { it.isNotEmpty() },
-            "class" to event.className?.toString()
+            "text" to event?.text?.joinToString(" ")?.takeIf { it.isNotEmpty() },
+            "class" to event?.className?.toString()
         )
     )
 
-    private fun eventTypeName(type: Int): String = when (type) {
+    private fun eventTypeName(type: Int?): String = when (type) {
         AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> "window_state"
         AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> "content"
         AccessibilityEvent.TYPE_VIEW_SCROLLED -> "scrolled"
@@ -203,7 +240,8 @@ class UiHider : BaseBlocker() {
         override fun onReceive(context: Context?, intent: Intent?) {
             containFeatureStep {
                 if (intent?.action == INTENT_ACTION_REFRESH_UI_HIDER) {
-                    clearOverlays()
+                    clearOverlaysSoon()
+                    lookSoon()
                 }
             }
         }
