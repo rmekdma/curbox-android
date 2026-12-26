@@ -20,11 +20,11 @@ var isActive: Boolean = true
  */
 
 /**
- * Whether the hours of this group gray its apps at this moment. A day with no hours is gray all day.
+ * Whether the hours of this group gray its apps at this moment. A group with no hours at all is
+ * gray all day. When some days have hours, a day without them is not gray.
  * [GrayscaleGroup.isActive] and [GrayscaleGroup.packages] are the caller's to check.
  */
 fun GrayscaleGroup.graysAt(dayOfWeek: Int, minuteOfDay: Int): Boolean {
-    val intervals =
-        if (timeConfig.isEveryday) timeConfig.everydayIntervals else timeConfig.dailyIntervals[dayOfWeek]
-    return intervals.isNullOrEmpty() || intervals.any { it.contains(minuteOfDay) }
+    val byDay = if (timeConfig.isEveryday) mapOf(dayOfWeek to timeConfig.everydayIntervals) else timeConfig.dailyIntervals
+    return byDay.values.all { it.isEmpty() } || byDay[dayOfWeek].orEmpty().any { it.contains(minuteOfDay) }
 }
