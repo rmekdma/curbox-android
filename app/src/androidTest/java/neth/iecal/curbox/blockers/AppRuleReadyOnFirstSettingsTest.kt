@@ -1,5 +1,6 @@
 package neth.iecal.curbox.blockers
 
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -128,6 +129,37 @@ class AppRuleReadyOnFirstSettingsTest {
             fixture.awaitHome()
             awaitQuiescent(fixture.blocker)
             assertEquals("Home presses", 1, fixture.effects.homeCount.get())
+        }
+    }
+
+    @Test
+    fun aDeniedAppThatOnlyItsEventNamesIsCovered() = deniedAppNamedOnlyByItsEventIsCovered(sleptMs = 0L)
+
+    @Test
+    fun aDeniedAppThatOnlyItsEventNamesIsCoveredAfterTheDeviceSlept() =
+        deniedAppNamedOnlyByItsEventIsCovered(sleptMs = 60_000L)
+
+    /**
+     * The active root cannot be read and the window list holds only another app, so the event is
+     * all that says [DENIED] is in front. [sleptMs] is how far the elapsed clock is ahead of the
+     * uptime clock that stamps events.
+     */
+    private fun deniedAppNamedOnlyByItsEventIsCovered(sleptMs: Long) {
+        val input = GatedInput(deniedSettings())
+        Fixture(listOf(input), sleptMs = sleptMs).use { fixture ->
+            fixture.front = ALLOWED
+            fixture.setup()
+            input.release()
+            awaitReady(fixture.blocker)
+            awaitQuiescent(fixture.blocker)
+
+            fixture.listed = setOf(ALLOWED)
+            fixture.front = null
+            fixture.sendWindowEvent(DENIED, eventTimeMs = SystemClock.uptimeMillis())
+
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+            assertEquals(listOf(DENIED), fixture.windows.shown.toList())
         }
     }
 
@@ -979,7 +1011,9 @@ class AppRuleReadyOnFirstSettingsTest {
         private val ownerPost: OwnerPost = MainHandlerOwnerPost(),
         private val essentialReader: () -> Set<String> = { essential.get() },
         /** Replaces [inputs] for a test whose store is not a [GatedInput]. */
-        private val otherInput: AppRuleSettingsInput? = null
+        private val otherInput: AppRuleSettingsInput? = null,
+        /** When set, the blocker's elapsed clock is the uptime clock plus this much sleep. */
+        sleptMs: Long? = null
     ) : AutoCloseable {
         private val instrumentation = InstrumentationRegistry.getInstrumentation()
         private val service = RecordingService().also {
@@ -1027,6 +1061,9 @@ class AppRuleReadyOnFirstSettingsTest {
                 notificationPublicationObserver = { publications += it }
                 screenInteractiveProvider = { display != DisplayState.SCREEN_OFF }
                 keyguardLockedProvider = { display == DisplayState.KEYGUARD }
+                if (sleptMs != null) {
+                    elapsedRealtimeMsProvider = { SystemClock.uptimeMillis() + sleptMs }
+                }
             }
         }
 
@@ -1077,13 +1114,15 @@ class AppRuleReadyOnFirstSettingsTest {
 
         fun destroy() = instrumentation.runOnMainSync { blocker.onDestroy() }
 
-        fun sendWindowEvent(packageName: String) {
+        /** [eventTimeMs] is on the uptime clock, as the framework stamps it. 0 leaves it unset. */
+        fun sendWindowEvent(packageName: String, eventTimeMs: Long = 0L) {
             instrumentation.runOnMainSync {
                 val event = AccessibilityFrameworkTestObjects.createEvent(
                     AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 )
                 try {
                     event.packageName = packageName
+                    event.eventTime = eventTimeMs
                     blocker.doAppRuleCheck(event)
                 } finally {
                     AccessibilityFrameworkTestObjects.releaseEvent(event)
@@ -1164,6 +1203,7 @@ class AppRuleReadyOnFirstSettingsTest {
             val elapsedMs = trigger.requestedAtElapsedMs
             val eventPackage = trigger.eventPackage.takeIf { trigger.kind == ObservationKind.REAL_EVENT }
             val readState = if (front == null) ForegroundReadState.EMPTY else ForegroundReadState.AVAILABLE
+            val listedPackages = listed ?: setOfNotNull(front)
             return ForegroundFacts(
                 capturedAtWallMs = wallMs,
                 capturedAtElapsedMs = elapsedMs,
@@ -1171,12 +1211,14 @@ class AppRuleReadyOnFirstSettingsTest {
                     kind = trigger.kind,
                     eventPackage = eventPackage,
                     eventWallMs = eventPackage?.let { wallMs },
-                    eventElapsedMs = eventPackage?.let { elapsedMs }
+                    // As the production source does: the event's own time when it has one.
+                    eventElapsedMs = eventPackage?.let { trigger.eventElapsedMs ?: elapsedMs }
                 ),
                 activeRoot = ActiveRootFact(packageName = front, readState = readState),
                 applicationWindows = ApplicationWindowsFact(
-                    packages = listed ?: setOfNotNull(front),
-                    readState = readState
+                    packages = listedPackages,
+                    readState = if (listedPackages.isEmpty()) ForegroundReadState.EMPTY
+                    else ForegroundReadState.AVAILABLE
                 ),
                 displayState = display
             )

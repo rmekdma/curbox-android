@@ -3529,6 +3529,7 @@ class AppRuleBlocker(
         kind: ObservationKind
     ): CapturedForegroundObservation? {
         val source = foregroundObservationSource ?: return null
+        val nowElapsedMs = observationElapsedRealtimeMs()
         val trigger = ObservationTrigger(
             sourceOrderIdentity = sourceOrderSequencer.nextSourceOrderIdentity(),
             kind = kind,
@@ -3537,8 +3538,12 @@ class AppRuleBlocker(
                 ?.trim()
                 ?.takeIf(String::isNotEmpty),
             requestedAtWallMs = observationWallClockMs(),
-            requestedAtElapsedMs = observationElapsedRealtimeMs(),
-            eventElapsedMs = event?.eventTime?.takeIf { it > 0L }
+            requestedAtElapsedMs = nowElapsedMs,
+            // Events are stamped on the uptime clock, which stops in deep sleep. Only the age carries over.
+            eventElapsedMs = event?.eventTime?.takeIf { it > 0L }?.let { eventUptimeMs ->
+                val ageMs = (SystemClock.uptimeMillis() - eventUptimeMs).coerceAtLeast(0L)
+                (nowElapsedMs - ageMs).coerceAtLeast(0L)
+            }
         )
         val facts = source.capture(trigger).heldUntilUserPresent()
         return CapturedForegroundObservation(trigger.sourceOrderIdentity, facts)
