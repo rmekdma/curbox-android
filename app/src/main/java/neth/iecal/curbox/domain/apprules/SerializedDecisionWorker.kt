@@ -915,7 +915,7 @@ class SerializedDecisionWorker internal constructor(
     }
 
     /**
-     * Preserves the approved R5 fallback when the evaluator cannot produce a normal result.
+     * Preserves the fail-closed fallback of ADR 0009 when the evaluator cannot produce a normal result.
      * Eligibility is derived without session evidence, so this path cannot renew evidence or
      * make an unavailable evaluator look like an allow.
      */
