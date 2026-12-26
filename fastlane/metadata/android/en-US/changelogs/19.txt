@@ -1,0 +1,6 @@
+A rule that blocks all apps now blocks the Settings app too. To keep it open, add it to an excluded group.
+Blocking an app also closes its small floating video.
+Limits for sites and short videos now start on time, also in split screen.
+An app you already left is no longer blocked again.
+Deleted rules no longer come back.
+Todo watching no longer asks you to sign in again without need.
