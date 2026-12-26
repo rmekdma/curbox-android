@@ -368,7 +368,11 @@ class AppRuleGroupsFragment : Fragment() {
             .setTitle(R.string.usage_reset_group)
             .setMessage(getString(R.string.usage_reset_group_message, group.name, group.selectedPackages.size))
             .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.usage_reset_confirm) { _, _ -> resetGroupUsage(group.id) }
+            .setPositiveButton(R.string.usage_reset_confirm) { _, _ ->
+                GuardianOwnedDialog.launchCommit(requireContext(), viewLifecycleOwner.lifecycleScope) {
+                    resetGroupUsage(group.id)
+                }
+            }
             .create()
         showOwnedDialog(dialog)
     }
