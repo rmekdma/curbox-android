@@ -224,7 +224,7 @@ open class AppBlockerService : BaseBlockingService() {
                 add(Feature.FOCUS_MODE to {
                     focusModeBlocker.setupFocusMode(
                         this@AppBlockerService,
-                        websiteUsageTracker::rereadFrontWebsite
+                        websiteUsageTracker::rereadWebsiteOnScreen
                     )
                 })
                 add(Feature.AUTO_DND to { autoDnd.setup(this@AppBlockerService) })
@@ -257,10 +257,10 @@ open class AppBlockerService : BaseBlockingService() {
                 add(Feature.WEBSITE_USAGE to {
                     websiteUsageTracker.setup(
                         this@AppBlockerService,
-                        onWebsiteSeen = { urlIdentifier ->
+                        onWebsiteSeen = { packageName, urlIdentifier ->
                             // A focus mode failure must not stop the tracker or the other features.
                             containFeatureStep {
-                                if (isReady(Feature.FOCUS_MODE)) focusModeBlocker.onWebsiteSeen(urlIdentifier)
+                                if (isReady(Feature.FOCUS_MODE)) focusModeBlocker.onWebsiteSeen(packageName, urlIdentifier)
                             }
                         }
                     ) { observation ->

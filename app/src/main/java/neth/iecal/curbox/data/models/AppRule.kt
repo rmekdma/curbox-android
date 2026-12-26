@@ -48,8 +48,6 @@ data class AppRuleAppGroup(
             )
     }
 
-    fun copyWithNewId(): AppRuleAppGroup = copy(id = newId())
-
     /** Returns the membership that was effective at [atMs]. */
     fun packagesAt(atMs: Long): Set<String> {
         val versions = normalizedMembershipHistory()
@@ -236,8 +234,6 @@ data class AppRule(
             guardianExtraTimeAllowed = guardianExtraTimeAllowed
         )
     }
-
-    fun copyWithNewId(): AppRule = copy(id = newId())
 
     fun effectiveScope(): AppRuleScope {
         return when {

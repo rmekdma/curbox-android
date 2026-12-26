@@ -151,7 +151,11 @@ class AppUsageBreakdown(
             .setTitle(R.string.usage_reset_app)
             .setMessage(R.string.usage_reset_app_message)
             .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.usage_reset_confirm) { _, _ -> resetUsage() }
+            .setPositiveButton(R.string.usage_reset_confirm) { _, _ ->
+                GuardianOwnedDialog.launchCommit(requireContext(), viewLifecycleOwner.lifecycleScope) {
+                    resetUsage()
+                }
+            }
             .create()
         GuardianOwnedDialog.show(dialog)
     }

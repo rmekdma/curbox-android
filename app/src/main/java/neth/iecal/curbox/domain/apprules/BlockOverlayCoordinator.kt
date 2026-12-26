@@ -149,13 +149,14 @@ interface BlockOverlayWindows {
  * - Any other sign that the app left (its window is missing from a reliable read) lifts only
  *   after [liftGraceMs] without the app coming back. Cold starts show short lived windows of
  *   other packages, for example Play services, before the app's own window settles.
+ * - While an app stays covered, the screen is read again every [REREAD_MS]. An app can leave without
+ *   another signal, and the cover would then stay over whatever is in front.
  * - Keyguard and screen off remove every cover. After unlock, a removed app whose window is
  *   still listed is re-covered at once, before any verdict. Later changes follow the rules above.
  *   The memory lives only as long as this instance, so destroying the service forgets it.
  *
  * A denied verdict also sends the app Home and, after a fixed [OPEN_DELAY_MS], opens the
- * guardian screen through the injected callbacks. The reasons for this order and delay are in
- * docs/architecture/app-rule-enforcement.md section 4.
+ * guardian screen through the injected callbacks. ADR 0008 has the reasons for this order.
  * - One start per denial: the app is remembered until its cover lifts, so later verdicts do
  *   not send Home again. A reopen after the cover lifted starts the flow again.
  * - One start is pending at a time. [clear], screen off, keyguard, and an allowed verdict for
@@ -167,7 +168,10 @@ interface BlockOverlayWindows {
  */
 class BlockOverlayCoordinator(
     private val windows: BlockOverlayWindows,
+    /** Arms one [onCheck] call after the delay. A new call replaces the previous one. */
     private val scheduleCheck: (delayMs: Long) -> Unit,
+    /** Asks for a fresh read of the screen, which comes back through [onScreenRead] or [onObservation]. */
+    private val readScreen: () -> Unit,
     private val onError: (Throwable) -> Unit,
     private val sendHome: () -> Unit,
     /** Arms one [onOpenDelayElapsed] call after the delay. A new call replaces the previous one. */
@@ -263,7 +267,10 @@ class BlockOverlayCoordinator(
         }
     }
 
-    /** Lifts covers whose app has been missing for the whole grace period, and checks the rest again. */
+    /**
+     * Lifts covers whose app has been missing for the whole grace period, and checks again as long as
+     * a cover is left.
+     */
     fun onCheck(nowMs: Long) {
         missingSinceMs.entries.toList()
             .filter { nowMs - it.value >= liftGraceMs }
@@ -271,9 +278,19 @@ class BlockOverlayCoordinator(
                 missingSinceMs.remove(packageName)
                 uncover(packageName)
             }
-        // The timer and [nowMs] use different clocks, so a check can come 1ms early. On a quiet
-        // screen nothing else would check again, and the cover would stay over Home.
-        missingSinceMs.values.minOrNull()?.let { scheduleCheck(it + liftGraceMs - nowMs) }
+        if (covered.isEmpty()) return
+        if (missingSinceMs.isEmpty()) {
+            scheduleCheck(REREAD_MS)
+            try {
+                // Last, because a read that misses the app arms the earlier check for the lift.
+                readScreen()
+            } catch (error: Throwable) {
+                onError(error)
+            }
+        } else {
+            // The timer and [nowMs] use different clocks, so a check can come 1ms early.
+            scheduleCheck(missingSinceMs.values.min() + liftGraceMs - nowMs)
+        }
     }
 
     /** Removes every cover. Covers removed this way are remembered for the next unlock. */
@@ -306,6 +323,8 @@ class BlockOverlayCoordinator(
     private fun cover(packageName: String) {
         try {
             windows.show(packageName)
+            // A cover that is already up has its check armed.
+            if (covered.isEmpty()) scheduleCheck(REREAD_MS)
             covered += packageName
         } catch (error: Throwable) {
             // The next denied verdict retries. The overlay must never take the service down.
@@ -325,6 +344,9 @@ class BlockOverlayCoordinator(
 
     companion object {
         const val LIFT_GRACE_MS = 500L
+
+        /** Longer than a normal lift, so a screen that does send signals is not read again. */
+        const val REREAD_MS = 1_000L
 
         /**
          * Wait between Home and starting the guardian screen. Starting together with Home loses

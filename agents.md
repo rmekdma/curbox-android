@@ -120,17 +120,15 @@ Consult these targeted guides when working in corresponding areas:
 
 | Situation | Guide |
 | --- | --- |
-| Adding a blocker/tracker, adding app or browser mod support, or updating the database | [`docs/recipes.md`](docs/recipes.md) |
-| Navigating feature subsystems, service protection, or warning/approval screens | [`docs/architecture/features.md`](docs/architecture/features.md) |
-| Changing Todo sign-in, goals, monitoring, notifications, or extra time | [Todo plugin spec](docs/spec/todo-plugin.md) |
-| Changing Todo storage, host wiring, test fixtures, or build composition | [Todo plugin guide](todo-plugin/docs/learning.md) |
-| App rule evaluation, enforcement pipelines, or domain specifications | [`docs/architecture/app-rule-enforcement.md`](docs/architecture/app-rule-enforcement.md) and [`docs/spec/`](docs/spec/) |
-| Understanding system design choices, trade-offs, or historical rationale | [`docs/adr/`](docs/adr/) |
-| Working on multi-device sync, encryption, Supabase REST, Firebase/FCM, or cleanup | [`docs/sync.md`](docs/sync.md) |
-| Building release APKs, verifying signatures, or publishing artifacts to GitHub | [`docs/release.md`](docs/release.md) |
+| Changing a decision that looks odd, or proposing a different design | [`docs/adr/`](docs/adr/) has the reasons and the approaches already dropped |
+| Adding a blocker, tracker, browser or reel app mod, or changing service protection | [`docs/agents/service-features.md`](docs/agents/service-features.md) |
+| Testing or verifying the Todo plugin | [`docs/agents/todo-plugin.md`](docs/agents/todo-plugin.md) |
+| Changing sync tables, cleanup, or push setup | [`docs/agents/sync.md`](docs/agents/sync.md) |
+| Building, signing or publishing a release APK | [`docs/agents/release.md`](docs/agents/release.md) |
 | Changing app rule setup, the settings collector, refresh triggers, or the guardian gate | [`formal-app-rule-ready` skill](.claude/skills/formal-app-rule-ready/SKILL.md) (TLA+ checks) |
 | Changing Todo automatic login (`RecoveringTodoApi`, the auth fields in `StoredLearning`) | [`formal-todo-login` skill](.claude/skills/formal-todo-login/SKILL.md) (TLA+ checks) |
 | Continuing earlier work, when the untracked `.scratch/` exists in the main checkout | `.scratch/AGENTS.md` |
 | Running or authoring ADB-based device automation and Pester tests | [`device-tests/AGENTS.md`](device-tests/AGENTS.md) |
-| Integrating with or modifying the exported AIDL service | [`docs/CURBOX_API.md`](docs/CURBOX_API.md) |
-| Contributor workflows, translations, and repository conventions | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| Changing the exported AIDL API | [`apitester/README.md`](apitester/README.md) is the guide for client apps |
+
+When a decision changes, write a new ADR with the old approach under Considered Options, and delete the old one. An ADR holds the reason, not what the code does.

@@ -19,12 +19,17 @@ class BlockOverlayRandomOrderTest {
         val covered = mutableSetOf<String>()
         var now = 0L
         var checkAt: Long? = null
-        val coordinator = BlockOverlayCoordinator(
+        var onScreen = setOf(APP)
+        lateinit var coordinator: BlockOverlayCoordinator
+        coordinator = BlockOverlayCoordinator(
             windows = object : BlockOverlayWindows {
                 override fun show(packageName: String) { covered += packageName }
                 override fun hide(packageName: String) { covered -= packageName }
             },
             scheduleCheck = { checkAt = now + it },
+            readScreen = {
+                coordinator.onScreenRead(ForegroundWindowView(DisplayState.UNLOCKED, onScreen, windowsReliable = true), now)
+            },
             onError = { throw it },
             sendHome = {},
             scheduleOpen = {},
@@ -51,6 +56,7 @@ class BlockOverlayRandomOrderTest {
 
         fun observe(step: String, verdicts: Map<String, Boolean>, packages: Set<String>, reliable: Boolean = true) {
             passTime(step)
+            onScreen = packages
             coordinator.onObservation(
                 verdicts,
                 ForegroundWindowView(DisplayState.UNLOCKED, packages, reliable),
@@ -72,6 +78,7 @@ class BlockOverlayRandomOrderTest {
         // The rules changed while the Home result was on its way, so only the reread reports Home.
         fun homeSeenByReread() {
             passTime("home, reread only")
+            onScreen = setOf(LAUNCHER)
             coordinator.onScreenRead(ForegroundWindowView(DisplayState.UNLOCKED, setOf(LAUNCHER), windowsReliable = true), now)
         }
 
@@ -85,7 +92,14 @@ class BlockOverlayRandomOrderTest {
                 else -> home()
             }
         }
-        if (random.nextBoolean()) home() else homeSeenByReread()
+        when (random.nextInt(3)) {
+            0 -> home()
+            1 -> homeSeenByReread()
+            else -> {
+                passTime("home, no signal")
+                onScreen = setOf(LAUNCHER)
+            }
+        }
         if (random.nextBoolean()) ruleChange()
         repeat(MAX_QUIET_CHECKS) { checkAt?.let(::runCheck) }
 

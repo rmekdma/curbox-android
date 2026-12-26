@@ -140,6 +140,9 @@ data class AppRuleDeps(
 class ServiceAppRuleEffects(private val service: BaseBlockingService) : AppRuleEffects {
     override fun pressHome() = service.pressHome()
 
+    override fun closePictureInPicture(packageNames: Set<String>) =
+        service.closePictureInPicture { it in packageNames }
+
     override fun startActivity(intent: Intent) = service.startActivity(intent)
 
     override fun setRulesOffNotice(shown: Boolean) {

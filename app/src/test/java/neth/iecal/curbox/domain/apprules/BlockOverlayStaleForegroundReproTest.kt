@@ -23,6 +23,7 @@ class BlockOverlayStaleForegroundReproTest {
         val coordinator = BlockOverlayCoordinator(
             windows = windows,
             scheduleCheck = {},
+            readScreen = {},
             onError = { throw it },
             sendHome = { homeCount++ },
             scheduleOpen = { scheduledOpen += it },

@@ -66,6 +66,21 @@ class AppRuleEnforcementThroughPortsTest {
         }
     }
 
+    /** Home leaves a video playing in picture in picture, where its cover would keep the keyboard focus. */
+    @Test
+    fun onlyTheDeniedAppLosesItsPictureInPicture() {
+        Fixture().use { fixture ->
+            fixture.bringToFront(ALLOWED)
+            awaitQuiescent(fixture.blocker)
+            assertEquals(emptySet<String>(), fixture.effects.closedPictureInPicture.toSet())
+
+            fixture.bringToFront(DENIED)
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+            assertEquals(setOf(DENIED), fixture.effects.closedPictureInPicture.toSet())
+        }
+    }
+
     @Test
     fun allowedAppComingToTheFrontIsNeitherCoveredNorSentHome() {
         Fixture().use { fixture ->
@@ -287,9 +302,8 @@ class AppRuleEnforcementThroughPortsTest {
      * USER_PRESENT and a locked keyguard, a second screen off, and any timer but that look and
      * the wait for the guardian screen.
      *
-     * The old denial can reach a dark screen. It is applied there, as the late denial rule in
-     * section 5 of docs/architecture/app-rule-enforcement.md says: a denial is dropped only when
-     * the app is proven gone from an unlocked screen. So Home is not counted for the old denial.
+     * The old denial can reach a dark screen. It is applied there, because a denial is
+     * dropped only when the app is proven gone from an unlocked screen (ADR 0009). So Home is not counted for the old denial.
      * What must hold in every order:
      * - screen off lifts the cover at once, and no cover is left after its result;
      * - a guardian screen still waiting to open never opens;
@@ -464,6 +478,33 @@ class AppRuleEnforcementThroughPortsTest {
         }
     }
 
+    /** Seen on a tablet: the last read still listed the app, and the cover stayed over Home for 13 s. */
+    @Test
+    fun theCoverLiftsWhenTheDeniedAppLeavesWithoutAnotherSignal() {
+        val clock = VirtualTimeOwnerPost()
+        Fixture(clock = clock).use { fixture ->
+            // The first look asks for one more look, which must not be the read that finds the app gone.
+            clock.advance(0L)
+            awaitQuiescent(fixture.blocker)
+            clock.awaitPending(250L)
+            clock.advance(250L)
+            awaitQuiescent(fixture.blocker)
+
+            fixture.bringToFront(DENIED)
+            fixture.awaitHome()
+            awaitQuiescent(fixture.blocker)
+            assertTrue("the app was never covered", fixture.windows.isCovered(DENIED))
+
+            fixture.leaveSilentlyTo(ALLOWED)
+            repeat(4) {
+                clock.advance(500L)
+                awaitQuiescent(fixture.blocker)
+            }
+
+            assertFalse("the cover stayed over the app now in front", fixture.windows.isCovered(DENIED))
+        }
+    }
+
     @Test
     fun screenOffLiftsTheCoverAtOnce() {
         assertScreenOffLiftsTheCoverWithNoTimePassing(sessionWritesFail = false)
@@ -605,9 +646,14 @@ class AppRuleEnforcementThroughPortsTest {
     private class RecordingEffects : AppRuleEffects {
         val homeCount = AtomicInteger()
         val started = CopyOnWriteArrayList<Intent>()
+        val closedPictureInPicture = CopyOnWriteArrayList<String>()
 
         override fun pressHome() {
             homeCount.incrementAndGet()
+        }
+
+        override fun closePictureInPicture(packageNames: Set<String>) {
+            closedPictureInPicture += packageNames
         }
 
         override fun startActivity(intent: Intent) {
@@ -755,6 +801,11 @@ class AppRuleEnforcementThroughPortsTest {
                     AccessibilityFrameworkTestObjects.releaseEvent(event)
                 }
             }
+        }
+
+        /** The screen changes, but the service is told nothing. */
+        fun leaveSilentlyTo(packageName: String) {
+            front = packageName
         }
 
         private val screenReceiver by lazy {

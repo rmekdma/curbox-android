@@ -275,13 +275,13 @@ class LearningFragment : Fragment() {
                         contentDescription = this@LearningFragment.text(LearningText.COMPLETE)
                     })
                 }
-                if (todayValue != null) {
-                    row.addView(TextView(requireContext()).apply {
-                        text = "  " + this@LearningFragment.text(LearningText.PROGRESS_COUNT, todayValue.count, goal)
-                        setSingleLine()
-                    })
-                } else if (goal != 0) {
-                    row.addView(TextView(requireContext()).apply { text = "  " + this@LearningFragment.text(LearningText.UNKNOWN_PROGRESS, goal); setSingleLine() })
+                if (goal != 0) {
+                    val progress = if (todayValue != null) {
+                        text(LearningText.PROGRESS_COUNT, todayValue.count, goal)
+                    } else {
+                        text(LearningText.UNKNOWN_PROGRESS, goal)
+                    }
+                    row.addView(TextView(requireContext()).apply { text = "  $progress"; setSingleLine() })
                 }
                 if (report?.failed == true) content.addView(TextView(requireContext()).apply { text = this@LearningFragment.text(LearningText.MANUAL_ERROR, failureText(report.failure)) })
                 if (monitored?.failed == true) content.addView(TextView(requireContext()).apply { text = this@LearningFragment.text(LearningText.AUTOMATIC_ERROR, failureText(monitored.failure)) })

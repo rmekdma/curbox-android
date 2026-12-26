@@ -32,7 +32,7 @@ model이 새 코드를 그대로 그리는지 확인한 뒤에만 sync commit을
 
 | property | 쉬운 문장 | 깨지면 생기는 피해 | 깨뜨려 본 row |
 | --- | --- | --- | --- |
-| `NoFalseManualLogin` | Todo가 자동 로그인이나 다시 시도한 조회를 거부했거나 session이 바뀐 때만 수동 로그인을 요구한다([사양](../../../docs/spec/todo-plugin.md)). | 로그인은 멀쩡한데 감시, 지급, 정산이 수동 로그인까지 멈춘다. | `before-fix` |
+| `NoFalseManualLogin` | Todo가 자동 로그인이나 다시 시도한 조회를 거부했거나 session이 바뀐 때만 수동 로그인을 요구한다. | 로그인은 멀쩡한데 감시, 지급, 정산이 수동 로그인까지 멈춘다. | `before-fix` |
 | `OneLoginAtATime` | 유효한 claim이 있는 동안 자동 로그인은 하나만 돈다. | 여러 조회가 Todo에 로그인을 겹쳐 보낸다. | `break-wait` |
 | `NewestLoginStays` | 늦게 온 로그인 결과가 새 로그인을 덮지 않는다. | 죽은 token이 남아 다음 조회가 거부된다. | `break-write` |
 
@@ -48,7 +48,7 @@ model이 새 코드를 그대로 그리는지 확인한 뒤에만 sync commit을
 3. 화면은 수동 로그인을 요구하고 저장소에 거부를 적는다.
 4. 감시의 로그인이 성공하고 거부 기록을 지운다.
 
-새 token이 몇 초 안에 다시 거부되어야 하고, 다시 시도한 조회의 거부는 사양대로 수동 로그인을 요구하므로 고치지 않았다. 이 row가 성립하게 바뀌면 기대를 `holds`로 바꾼다.
+새 token이 몇 초 안에 다시 거부되어야 하고, 다시 시도한 조회의 거부는 위 property대로 수동 로그인을 요구하므로 고치지 않았다. 이 row가 성립하게 바뀌면 기대를 `holds`로 바꾼다.
 
 ## 범위와 가정
 
@@ -65,5 +65,5 @@ model이 새 코드를 그대로 그리는지 확인한 뒤에만 sync commit을
 ## 결과 읽기
 
 - `fixed`가 violated면 반례의 action 이름과 같은 주석이 가리키는 코드로 단계마다 확인한다. 코드에서 모두 일어날 수 있으면 bug다. 일어날 수 없는 단계가 있으면 model을 고친다.
-- property를 약하게 바꿔 통과시키지 않는다. 약속이 바뀌었으면 사양의 근거를 적는다.
+- property를 약하게 바꿔 통과시키지 않는다. 약속이 바뀌었으면 그 근거를 적는다.
 - transaction을 바꾸면 그 action을 먼저 바꾸고, 새 guard를 빼는 row가 violated인지 본다.

@@ -12,6 +12,7 @@ class BlockOverlayCoordinatorTest {
     private val coordinator = BlockOverlayCoordinator(
         windows = windows,
         scheduleCheck = { scheduledChecks += it },
+        readScreen = {},
         onError = { errors += it },
         sendHome = { events += "home" },
         scheduleOpen = { scheduledOpens += it },
@@ -47,13 +48,46 @@ class BlockOverlayCoordinatorTest {
 
         coordinator.onObservation(emptyMap(), view(LAUNCHER), nowMs = 1_000L)
         assertEquals("not lifted at the first sign of leaving", setOf(APP), windows.covered)
-        assertEquals(listOf(500L), scheduledChecks)
+        assertEquals(500L, scheduledChecks.last())
 
         coordinator.onCheck(nowMs = 1_499L)
         assertEquals(setOf(APP), windows.covered)
 
         coordinator.onCheck(nowMs = 1_500L)
         assertEquals(emptySet<String>(), windows.covered)
+    }
+
+    @Test
+    fun coverLiftsWhenTheAppLeftWithoutAnySignal() {
+        val screen = QuietScreen(listed = APP)
+        screen.coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+
+        screen.listed = LAUNCHER
+        screen.passTime(untilMs = 1_600L)
+
+        assertEquals(emptySet<String>(), windows.covered)
+    }
+
+    @Test
+    fun coverStaysAndHomeIsSentOnceWhileTheDeniedAppStaysOnAQuietScreen() {
+        val screen = QuietScreen(listed = APP)
+        screen.coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+
+        screen.passTime(untilMs = 60_000L)
+
+        assertEquals(setOf(APP), windows.covered)
+        assertEquals(1, events.count { it == "home" })
+    }
+
+    @Test
+    fun aQuietScreenIsNotReadOnceNothingIsCovered() {
+        val screen = QuietScreen(listed = APP)
+        screen.coordinator.onObservation(denied(APP), view(APP), nowMs = 0L)
+        screen.coordinator.onObservation(mapOf(APP to true), view(APP), nowMs = 10L)
+
+        screen.passTime(untilMs = 60_000L)
+
+        assertEquals(0, screen.reads)
     }
 
     @Test
@@ -461,6 +495,7 @@ class BlockOverlayCoordinatorTest {
         val failing = BlockOverlayCoordinator(
             windows = windows,
             scheduleCheck = {},
+            readScreen = {},
             onError = { errors += it },
             sendHome = { throw IllegalStateException("no home") },
             scheduleOpen = {},
@@ -506,6 +541,7 @@ class BlockOverlayCoordinatorTest {
         val failing = BlockOverlayCoordinator(
             windows = windows,
             scheduleCheck = {},
+            readScreen = {},
             onError = { errors += it },
             sendHome = {},
             scheduleOpen = {},
@@ -518,6 +554,40 @@ class BlockOverlayCoordinatorTest {
 
         assertEquals(1, errors.size)
         assertEquals(setOf(APP), windows.covered)
+    }
+
+    /** A screen that sends no signal. Only a read that the coordinator asks for shows what is on it. */
+    private inner class QuietScreen(var listed: String) {
+        var reads = 0
+        private var nowMs = 0L
+        private var checkAtMs: Long? = null
+        val coordinator: BlockOverlayCoordinator = BlockOverlayCoordinator(
+            windows = windows,
+            scheduleCheck = { checkAtMs = nowMs + it },
+            readScreen = ::read,
+            onError = { errors += it },
+            sendHome = { events += "home" },
+            scheduleOpen = {},
+            openGuardianScreen = {},
+            canOpenNow = { true },
+            liftGraceMs = 500L
+        )
+
+        /** The app that is listed is still denied, as when the worker evaluates the read. */
+        private fun read() {
+            reads++
+            coordinator.onScreenRead(view(listed), nowMs)
+            if (listed == APP) coordinator.onObservation(denied(APP), view(APP), nowMs)
+        }
+
+        fun passTime(untilMs: Long) {
+            while (true) {
+                nowMs = checkAtMs?.takeIf { it <= untilMs } ?: break
+                checkAtMs = null
+                coordinator.onCheck(nowMs)
+            }
+            nowMs = untilMs
+        }
     }
 
     private fun denied(packageName: String) = mapOf(packageName to false)

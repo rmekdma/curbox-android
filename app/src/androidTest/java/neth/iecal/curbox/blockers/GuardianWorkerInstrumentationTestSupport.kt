@@ -438,6 +438,7 @@ internal fun installRecordingBlockOverlay(
         BlockOverlayCoordinator(
             windows = windows,
             scheduleCheck = {},
+            readScreen = {},
             onError = { throw it },
             sendHome = {},
             scheduleOpen = {},

@@ -53,7 +53,7 @@ class UiHiderRuntime(
             "findAll" -> NodeFinder.findAll(root, named) { budget.countNode() }.map { wrap(it) }
             "draw" -> { addDraw(args, named); null }
             "hide" -> { hideNode(args, named); null }
-            "back" -> { service.pressBack(); null }
+            "back" -> { pressBack(); null }
             "home" -> { service.pressHome(); null }
             "log" -> { output.append(args.joinToString(" ") { Values.stringify(it) }).append('\n'); null }
             "appString" -> resolveAppString(args.getOrNull(0))
@@ -125,6 +125,12 @@ class UiHiderRuntime(
         val v = args.getOrNull(index) ?: named[name]
             ?: throw ScriptError("draw() missing coordinate '$name'")
         return Values.asInt(v, 0)
+    }
+
+    /** Beside another app Back would go to that app, so only Home leaves the script's app there. */
+    private fun pressBack() {
+        val packageName = globals["app"] as? String
+        if (packageName == null || service.isInFront(packageName)) service.pressBack() else service.pressHome()
     }
 
     /**

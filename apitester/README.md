@@ -4,8 +4,8 @@ Curbox exposes an API that lets other apps control it, much like Shizuku does: y
 service, the user approves your app once, and after that you can run commands and read state. Access
 is per app and revocable, so the user stays in control.
 
-This document is the integration guide. A complete working client lives in the `:apitester` module
-of this repo; read its `MainActivity.kt` alongside this doc.
+This document is the integration guide. This module is a complete working client; read its
+`MainActivity.kt` alongside this doc.
 
 ---
 
@@ -21,7 +21,7 @@ of this repo; read its `MainActivity.kt` alongside this doc.
 
 ## 1. Add the contract to your project
 
-Copy [`ICurboxApi.aidl`](app/src/main/aidl/neth/iecal/curbox/api/ICurboxApi.aidl) into your project,
+Copy [`ICurboxApi.aidl`](../app/src/main/aidl/neth/iecal/curbox/api/ICurboxApi.aidl) into your project,
 keeping the exact path and package:
 
 ```
@@ -147,14 +147,14 @@ Returns one of `OK`, `DENIED`, `UNKNOWN_COMMAND`, or `FAILED`.
 | --- | --- | --- |
 | `START_FOCUS` | `target` (focus group id), `minutes` (int, default 25) | Starts a focus session for that group |
 | `STOP_FOCUS` | none | Ends all running focus sessions |
-| `SET_APP_BLOCKER_GROUP` | `target` (group id), `enable` (bool) | Turns an app blocker group on or off |
+| `SET_APP_BLOCKER_GROUP` | `target` (group id), `enable` (bool) | Turns every app rule that targets the app group on or off |
 | `SET_KEYWORD_BLOCKER` | `enable` (bool) | Turns the keyword blocker on or off |
 | `SET_KEYWORD_GROUP` | `target` (group id), `enable` (bool) | Turns a keyword group on or off |
 | `SET_REEL_BLOCKER` | `enable` (bool) | Turns the reel blocker on or off |
 | `SET_UI_HIDER` | `enable` (bool) | Turns the UI hider on or off |
 | `SET_GRAYSCALE_GROUP` | `target` (group id), `enable` (bool) | Turns a grayscale group on or off |
 | `SET_REEL_COUNTER` | `enable` (bool) | Turns the reel counter on or off |
-| `SET_DND` | `enable` (bool) | Turns Do Not Disturb on or off |
+| `SET_DND` | `enable` (bool) | Turns Do Not Disturb on or off at once, without a Curbox setting |
 
 Argument keys: `target`, `enable`, `minutes`.
 
@@ -165,6 +165,12 @@ val args = Bundle().apply {
 }
 val status = api?.execute("START_FOCUS", args) // "OK"
 ```
+
+`OK` means Curbox accepted the command. It does not mean that something changed:
+
+- An unknown `target` changes nothing and still returns `OK`. Read the ids with `list` first.
+- When the user has set a settings change delay, a command that weakens a restriction waits for that
+  delay. It returns `OK` before the change is applied.
 
 A focus session that the user set to not be ended early stays until its time is over. While it
 runs, `START_FOCUS` and `STOP_FOCUS` change nothing and return `FAILED`.
@@ -228,8 +234,8 @@ api?.query("FOCUS_ACTIVE")                         // confirm: {"active":"true",
 
 ## Notes
 
-- **Effects vs writes.** Commands always write Curbox's settings, but a visible effect (focus mode
-  actually blocking, DND flipping) only happens while Curbox's accessibility services are enabled.
+- **Effects vs writes.** Commands write Curbox's settings, but blocking only happens while Curbox's
+  accessibility service is enabled.
 - **Permission is per package.** If your app uses a shared UID, any package in that UID that the
   user allowed grants the whole UID.
 - **Be ready for `DENIED`/`null`.** The user can remove your app or switch the API off at any moment.
@@ -238,7 +244,7 @@ api?.query("FOCUS_ACTIVE")                         // confirm: {"active":"true",
 
 ## Try it with the bundled tester
 
-The `:apitester` module is a runnable app that drives every call in this doc, including a
+This module is a runnable app that drives every call in this doc, including a
 "Dump everything" button that lists all groups and status at once.
 
 ```bash

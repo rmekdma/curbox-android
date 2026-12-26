@@ -1193,8 +1193,8 @@ class GuardianApprovalActivityLifecycleTest {
         }
 
     /**
-     * docs/spec/guardian-extra-time.md: when the wait limit passes, the screen stays and lets the
-     * guardian check again without a second write.
+     * When the wait limit passes, the screen stays and lets the guardian check again without a
+     * second write.
      *
      * With [serviceRegistersTheScreen] the service takes the check request and then never answers
      * it. Without it the service is off or never ready, so the request is not even sent.

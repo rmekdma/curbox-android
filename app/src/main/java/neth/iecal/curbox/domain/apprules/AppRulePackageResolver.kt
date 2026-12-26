@@ -2,9 +2,9 @@ package neth.iecal.curbox.domain.apprules
 
 import android.content.Context
 import android.content.pm.LauncherApps
-import android.content.pm.PackageManager
 import android.provider.Settings
 import neth.iecal.curbox.Constants
+import neth.iecal.curbox.utils.getHomePackageNames
 
 /** Public seam for independently refreshing launchable and always safe package sets. */
 class AppRulePackageScopeReader(
@@ -62,13 +62,7 @@ data class AppRuleEssentialPackages(
         ): AppRuleEssentialPackages {
             val appContext = context.applicationContext
             val launcherPackages = runCatching {
-                val homeIntent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
-                    addCategory(android.content.Intent.CATEGORY_HOME)
-                }
-                appContext.packageManager.queryIntentActivities(
-                    homeIntent,
-                    PackageManager.MATCH_DEFAULT_ONLY
-                ).mapNotNull { it.activityInfo?.packageName }.toSet()
+                getHomePackageNames(appContext.packageManager)
             }.getOrElse { if (failOnLauncherQueryError) throw it else emptySet() }
             val inputMethod = runCatching {
                 Settings.Secure.getString(

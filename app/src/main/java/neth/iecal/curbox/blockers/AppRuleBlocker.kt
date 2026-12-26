@@ -523,6 +523,7 @@ class AppRuleBlocker(
                     ownerPost.remove(blockOverlayCheck)
                     ownerPost.postDelayed(blockOverlayCheck, delayMs)
                 },
+                readScreen = { postVisibleApplicationCheck(observationKind = ObservationKind.REFRESH) },
                 onError = ::logNonFatal,
                 sendHome = { effects.pressHome() },
                 scheduleOpen = { delayMs ->
@@ -1045,6 +1046,8 @@ class AppRuleBlocker(
                         outcome.windowView,
                         observationElapsedRealtimeMs()
                     )
+                    val denied = applied.filterValues { isAllowed -> !isAllowed }.keys
+                    if (denied.isNotEmpty()) effects.closePictureInPicture(denied)
                 } catch (error: Throwable) {
                     logNonFatal(error)
                 }
@@ -1351,7 +1354,7 @@ class AppRuleBlocker(
             if (kind == ObservationKind.REAL_EVENT) {
                 // The serialized worker remains the decision authority. Keep the host-side
                 // scheduler classifier's raw signal history aligned with the same captured
-                // facts so a later synthetic recheck can reach the approved R5 candidate after
+                // facts so a later synthetic recheck can reach the fail-closed candidate of ADR 0009 after
                 // the existing evidence age expires.
                 foregroundEvidenceModule.classify(
                     facts = captured.facts,
@@ -3524,7 +3527,7 @@ class AppRuleBlocker(
     /**
      * Null when setup has not given this blocker an observation source. Every caller is gated by
      * [isReadyForChecks], which needs setup, so production never sees null. Nothing is captured
-     * then, because facts built without the source would be classified as fail-closed (R5).
+     * then, because facts built without the source would be classified as fail-closed (ADR 0009).
      */
     private fun captureForegroundObservation(
         event: AccessibilityEvent?,
