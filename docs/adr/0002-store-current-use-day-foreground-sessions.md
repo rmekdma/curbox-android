@@ -9,4 +9,3 @@
 ## Consequences
 
 - Room의 표가 바뀌면 기기의 사용 기록이 지워진다(`fallbackToDestructiveMigration`). 그래서 schema 변경은 매번 사용자에게 먼저 묻는다.
-- 통계 추적을 꺼도 규칙 판정에 필요한 session은 기록한다. 과거 통계와 동기화에는 넣지 않는다.

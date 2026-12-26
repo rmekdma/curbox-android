@@ -12,7 +12,8 @@ interface AppRuleEffects {
 
     /**
      * Closes the picture in picture windows of [packageNames], which Home leaves playing. Returns
-     * at once. An app or device that refuses keeps its window.
+     * at once. An app or device that refuses keeps its window, and the cover over that window then
+     * keeps the keyboard focus from the guardian screen.
      */
     fun closePictureInPicture(packageNames: Set<String>) {}
 

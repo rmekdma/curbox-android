@@ -10,4 +10,4 @@
 ## Consequences
 
 - AlarmManager, broadcast, 알림 같은 Binder 호출이 main에서 돈다. 규칙 평가와 session 쓰기는 worker에 남겨 main을 가볍게 둔다.
-- 남은 짧은 lock은 `AppRuleOwnershipRatchetTest`가 이유와 함께 세고, 새 lock은 실패시킨다. main 밖 접근은 debug에서만 예외를 던진다. release에서 서비스를 죽이면 안 되기 때문이다. 예외는 위에서 삼키므로 기기 실행은 `AppRuleOwner` 경고 로그가 0건인지로 판정한다.
+- 짧은 lock 몇 개는 예외로 남았다. 안에서 다른 lock을 기다리지 않아 교착을 만들지 않는다. 목록과 이유는 `AppRuleOwnershipRatchetTest`에 있다.
