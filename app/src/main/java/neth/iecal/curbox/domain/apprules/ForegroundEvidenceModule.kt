@@ -139,47 +139,14 @@ class ForegroundEvidenceModule {
             )
         }
 
-        if (isRecentEvent &&
-            normalizedFacts.applicationWindows.unknownSlotCount == 0 &&
-            eventPackage in freshApplicationPackages
-        ) {
-            return ForegroundEvidenceResult(
-                outcomes = freshApplicationPackages.map { packageName ->
-                    applicationWindowVisible(packageName, normalizedFacts.capturedAtElapsedMs)
-                }
-            )
-        }
-
-        if (isRecentEvent && normalizedFacts.applicationWindows.unknownSlotCount > 0 &&
-            freshApplicationPackages.isNotEmpty()
-        ) {
-            val recentPackage = requireNotNull(eventPackage)
+        // Without a readable root the event and the window list each name apps. Neither hides the other.
+        val recentEventPackage = eventPackage?.takeIf { isRecentEvent }
+        if (recentEventPackage != null || freshApplicationPackages.isNotEmpty()) {
             return ForegroundEvidenceResult(
                 outcomes = buildList {
-                    add(recentEventVisible(recentPackage))
-                    freshApplicationPackages
-                        .filter { it != recentPackage }
-                        .forEach { packageName ->
-                            add(
-                                applicationWindowVisible(
-                                    packageName,
-                                    normalizedFacts.capturedAtElapsedMs
-                                )
-                            )
-                        }
-                    repeat(normalizedFacts.applicationWindows.unknownSlotCount) {
-                        add(unknownApplicationSlot())
-                    }
-                }
-            )
-        }
-
-        if (!isRecentEvent &&
-            normalizedFacts.applicationWindows.freshness == ApplicationWindowsFreshness.FRESH &&
-            freshApplicationPackages.isNotEmpty()
-        ) {
-            return ForegroundEvidenceResult(
-                outcomes = buildList {
+                    recentEventPackage
+                        ?.takeIf { it !in freshApplicationPackages }
+                        ?.let { add(recentEventVisible(it)) }
                     freshApplicationPackages.forEach { packageName ->
                         add(applicationWindowVisible(packageName, normalizedFacts.capturedAtElapsedMs))
                     }
@@ -187,15 +154,6 @@ class ForegroundEvidenceModule {
                         add(unknownApplicationSlot())
                     }
                 }
-            )
-        }
-
-        if (isRecentEvent) {
-            val recentPackage = requireNotNull(eventPackage)
-            return ForegroundEvidenceResult(
-                outcomes = listOf(
-                    recentEventVisible(recentPackage)
-                )
             )
         }
 
