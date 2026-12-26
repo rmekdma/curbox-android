@@ -21,7 +21,11 @@ import neth.iecal.curbox.domain.apprules.GuardianExtraTimeSubmission
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeValidationError
 import neth.iecal.curbox.domain.apprules.AdditionalTimeOfferFormState
 import neth.iecal.curbox.utils.GuardianOwnedDialog
+import neth.iecal.curbox.plugins.PluginTimeAnswer
+import neth.iecal.curbox.plugins.PluginTimeNotExhausted
 import neth.iecal.curbox.plugins.PluginTimeOffer
+import neth.iecal.curbox.plugins.PluginTimeUnavailable
+import neth.iecal.plugin.AdditionalTimeUnavailableReason
 
 /** Shared form used by the lock screen and the authenticated app rule screen. */
 internal class GuardianExtraTimeGrantFormDialog(
@@ -32,7 +36,10 @@ internal class GuardianExtraTimeGrantFormDialog(
     private val readCurrentCandidates: suspend () -> List<GuardianExtraTimeGrantCandidate>,
     private val onSubmit: (GuardianExtraTimeGrantBasis, Long) -> Unit,
     private val onDismiss: (AlertDialog) -> Unit = {},
-    private val readOffer: suspend (GuardianExtraTimeGrantBasis) -> PluginTimeOffer? = { null },
+    /** Calls `onChecking` with the plugin's name before a lookup that the parent may have to wait for. */
+    private val readOffer: suspend (
+        GuardianExtraTimeGrantBasis, onChecking: (String) -> Unit
+    ) -> PluginTimeAnswer? = { _, _ -> null },
     private val onOfferSubmit: (GuardianExtraTimeGrantBasis, PluginTimeOffer, Long, Long) -> Unit = { _, _, _, _ -> }
 ) {
     fun show(
@@ -60,25 +67,36 @@ internal class GuardianExtraTimeGrantFormDialog(
             updatingDerivedValue = false
         }
 
+        fun showOfferStatus(sentence: String?) {
+            binding.offerStatus.text = sentence.orEmpty()
+            binding.offerStatus.visibility =
+                if (sentence == null) android.view.View.GONE else android.view.View.VISIBLE
+        }
+
         fun startOfferLookup() {
             val basis = state.basis ?: return
             val request = ++offerRequest
             currentOffer = null
             binding.offerMinutesLayout.visibility = android.view.View.GONE
-            binding.offerStatus.visibility = android.view.View.GONE
+            showOfferStatus(null)
             binding.additionalMinutesLayout.hint = context.getString(R.string.guardian_extra_minutes)
             binding.totalMinutesInput.isFocusable = true
             binding.totalMinutesInput.isFocusableInTouchMode = true
+            fun isLatest() = request == offerRequest && dialog?.isShowing == true && state.basis == basis
+
             scope.launch {
-                val offer = try {
-                    readOffer(basis)
+                val answer = try {
+                    readOffer(basis) { name ->
+                        if (isLatest()) showOfferStatus(context.getString(R.string.guardian_offer_checking, name))
+                    }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
                     null
                 }
-                if (request != offerRequest || dialog?.isShowing != true || state.basis != basis || offer == null) return@launch
-                if (offer.maxMinutes < 0 || offer.proposedMinutes !in 0..offer.maxMinutes) return@launch
+                if (!isLatest()) return@launch
+                showOfferStatus(answer?.let(::offerSentence))
+                val offer = answer as? PluginTimeOffer ?: return@launch
                 if (normalInputEdited && state.input.activeSource == GuardianExtraTimeInputSource.TOTAL_MINUTES &&
                     state.input.submit() is GuardianExtraTimeSubmission.Invalid
                 ) return@launch
@@ -141,6 +159,7 @@ internal class GuardianExtraTimeGrantFormDialog(
                 offerRequest++
                 currentOffer = null
                 binding.offerMinutesLayout.visibility = android.view.View.GONE
+                showOfferStatus(null)
                 binding.totalMinutesInput.isFocusable = true
                 binding.totalMinutesInput.isFocusableInTouchMode = true
             }
@@ -208,7 +227,11 @@ internal class GuardianExtraTimeGrantFormDialog(
 
         binding.rulePicker.setOnItemClickListener { _, _, position, _ ->
             val option = currentOptions.getOrNull(position) ?: return@setOnItemClickListener
-            if (option.rule.id == state.selectedRuleId) return@setOnItemClickListener
+            if (option.rule.id == state.selectedRuleId) {
+                // Picking the shown rule again is how a parent retries a lookup that gave no time.
+                if (currentOffer == null) startOfferLookup()
+                return@setOnItemClickListener
+            }
 
             state = state.selectRule(option.rule.id)
             val revision = state.selectionRevision
@@ -304,6 +327,20 @@ internal class GuardianExtraTimeGrantFormDialog(
         }
         GuardianOwnedDialog.show(grantDialog, onDismiss = { onDismiss(grantDialog) })
         return grantDialog
+    }
+
+    /** An offer speaks for itself through its own input, so it has no sentence. */
+    private fun offerSentence(answer: PluginTimeAnswer): String? = when (answer) {
+        is PluginTimeOffer -> null
+        is PluginTimeNotExhausted -> context.getString(R.string.guardian_offer_not_exhausted, answer.displayName)
+        is PluginTimeUnavailable -> context.getString(
+            when (answer.reason) {
+                AdditionalTimeUnavailableReason.NONE_LEFT -> R.string.guardian_offer_none_left
+                AdditionalTimeUnavailableReason.SIGN_IN_NEEDED -> R.string.guardian_offer_sign_in
+                AdditionalTimeUnavailableReason.LOOKUP_FAILED -> R.string.guardian_offer_lookup_failed
+            },
+            answer.displayName
+        )
     }
 
     private suspend fun readBasis(ruleId: String): GuardianExtraTimeGrantBasis? = try {

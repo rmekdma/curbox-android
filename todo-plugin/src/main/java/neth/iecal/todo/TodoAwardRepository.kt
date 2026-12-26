@@ -7,6 +7,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import neth.iecal.curbox.learning.TodoRegistrationScope
 import neth.iecal.plugin.AdditionalTimeOffer
+import neth.iecal.plugin.AdditionalTimeOfferResult
+import neth.iecal.plugin.AdditionalTimeUnavailableReason
+import neth.iecal.plugin.AdditionalTimeUnavailableReason.LOOKUP_FAILED
+import neth.iecal.plugin.AdditionalTimeUnavailableReason.NONE_LEFT
+import neth.iecal.plugin.AdditionalTimeUnavailableReason.SIGN_IN_NEEDED
 import neth.iecal.plugin.AdditionalTimeProvider
 import neth.iecal.plugin.PluginTimeHost
 import neth.iecal.plugin.PreparedTimeContribution
@@ -18,7 +23,7 @@ class TodoAwardRepository(
     private val host: PluginTimeHost,
     private val storage: LearningStore,
     api: TodoApi,
-    private val displayName: String,
+    override val displayName: String,
     private val onFailure: (Throwable) -> Unit = {},
     settlementApi: TodoApi = api
 ) : AdditionalTimeProvider {
@@ -38,24 +43,54 @@ class TodoAwardRepository(
         return if (updated == data) null else gson.toJson(updated)
     }
 
-    override suspend fun offer(ruleId: String): AdditionalTimeOffer? = withContext(Dispatchers.IO) {
+    override suspend fun offer(ruleId: String): AdditionalTimeOfferResult? = withContext(Dispatchers.IO) {
         val before = host.read()
         val state = decode(before.data)
         val link = state.connection ?: return@withContext null
         if (before.linkedRuleId != ruleId || link.ruleId != ruleId ||
             before.rules.singleOrNull { it.id == ruleId }?.eligibleForContributions != true) return@withContext null
-        val scope = TodoRegistrationScope.capture(storage.read(), link.childName) ?: return@withContext null
-        if (scope.accountId != link.accountId) return@withContext null
+        val document = storage.read()
+        if (needsSignIn(document, link)) return@withContext unavailable(SIGN_IN_NEEDED)
+        val scope = TodoRegistrationScope.capture(document, link.childName)
+            ?: return@withContext unavailable(LOOKUP_FAILED)
         val date = LocalDate.parse(before.useDayId).format(DateTimeFormatter.BASIC_ISO_DATE)
-        val reported = TodoAwardLookup(recoveringApi).minutes(storage.readSession(scope.sessionRef), link.childName, date, scope.subjects)
-        if (!scope.isCurrent(storage.read()) || host.read() != before) return@withContext null
-        val basis = TodoAwardBasis.capture(state, ruleId, before.useDayId, reported) ?: return@withContext null
-        AdditionalTimeOffer(displayName, basis.availableMinutes, basis.availableMinutes, before,
+        val reported = try {
+            TodoAwardLookup(recoveringApi).minutes(storage.readSession(scope.sessionRef), link.childName, date, scope.subjects)
+        } catch (e: LearningSessionUnavailableException) {
+            onFailure(e)
+            return@withContext unavailable(SIGN_IN_NEEDED)
+        } catch (e: TodoApiException) {
+            onFailure(e)
+            val latest = storage.read()
+            // A replaced session also reads as refused, but the parent is signed in again by then.
+            val refused = e.authenticationRequired && latest.sessionRef == scope.sessionRef
+            return@withContext unavailable(if (refused || needsSignIn(latest, link)) SIGN_IN_NEEDED else LOOKUP_FAILED)
+        }
+        val latest = storage.read()
+        if (!scope.isCurrent(latest) || host.read() != before) {
+            return@withContext unavailable(if (needsSignIn(latest, link)) SIGN_IN_NEEDED else LOOKUP_FAILED)
+        }
+        val basis = TodoAwardBasis.capture(state, ruleId, before.useDayId, reported)
+            ?: return@withContext unavailable(
+                // A settled day has given all it will give, so asking again would not help.
+                if (state.ledger.any { it.accountId == link.accountId && it.childName == link.childName &&
+                        it.useDayId == before.useDayId && it.settled }) NONE_LEFT else LOOKUP_FAILED
+            )
+        if (basis.availableMinutes == 0L) return@withContext unavailable(NONE_LEFT)
+        AdditionalTimeOfferResult.Offered(AdditionalTimeOffer(displayName, basis.availableMinutes, basis.availableMinutes, before,
             PreparedTimeContribution { minutes, commit ->
                 val updated = TodoAwardGrantWrite.apply(state, basis, minutes) ?: return@PreparedTimeContribution false
                 storage.withRegistration(scope) { commit(gson.toJson(updated)) } == true
-            }, isCurrent = { withContext(Dispatchers.IO) { scope.isCurrent(storage.read()) } })
+            }, isCurrent = { withContext(Dispatchers.IO) { scope.isCurrent(storage.read()) } }))
     }
+
+    private fun unavailable(reason: AdditionalTimeUnavailableReason) =
+        AdditionalTimeOfferResult.Unavailable(displayName, reason)
+
+    private fun needsSignIn(document: StoredLearning, link: TodoAwardConnection) =
+        document.state.accountId != link.accountId || document.sessionRef == null ||
+            document.authFailure == LearningFailure.AUTHENTICATION ||
+            (document.monitor.accountId == link.accountId && document.monitor.authenticationRequired(document.sessionRef))
 
     override suspend fun settleEnded(): Boolean = withContext(Dispatchers.IO) {
         var snapshot = host.read()

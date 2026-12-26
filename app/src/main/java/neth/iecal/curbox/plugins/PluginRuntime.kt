@@ -15,6 +15,9 @@ import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.GuardianExtraTimeGrantWrite
 import neth.iecal.plugin.AdditionalTimeOffer
+import neth.iecal.plugin.AdditionalTimeOfferResult
+import neth.iecal.plugin.AdditionalTimeProvider
+import neth.iecal.plugin.AdditionalTimeUnavailableReason
 import neth.iecal.plugin.CurboxHost
 import neth.iecal.plugin.HostPlugin
 import neth.iecal.plugin.PluginFactory
@@ -80,10 +83,57 @@ internal object PluginCatalog {
         get(key)?.takeIf { it.isJsonObject }?.asJsonObject
 }
 
-internal class PluginTimeOffer(internal val id: String, internal val value: AdditionalTimeOffer) {
+/** What the extra time form can say about the plugin linked to a rule. */
+internal sealed interface PluginTimeAnswer
+
+internal data class PluginTimeUnavailable(
+    val displayName: String, val reason: AdditionalTimeUnavailableReason
+) : PluginTimeAnswer
+
+/** The rule is linked but still has time, so the plugin is not asked. */
+internal data class PluginTimeNotExhausted(val displayName: String) : PluginTimeAnswer
+
+internal class PluginTimeOffer(
+    internal val id: String, internal val value: AdditionalTimeOffer
+) : PluginTimeAnswer {
     val displayName get() = value.displayName
     val proposedMinutes get() = value.proposedMinutes
     val maxMinutes get() = value.maxMinutes
+}
+
+/**
+ * Asks one plugin about [basis]. Null means there is nothing to say. A plugin linked to the rule
+ * that throws, or offers something that does not fit [basis], reads as a failed lookup.
+ */
+internal suspend fun askPluginForTime(
+    id: String,
+    provider: AdditionalTimeProvider,
+    basis: GuardianExtraTimeGrantBasis,
+    isLinked: suspend () -> Boolean,
+    logFailure: (Throwable) -> Unit
+): PluginTimeAnswer? {
+    suspend fun failed() =
+        if (isLinked()) PluginTimeUnavailable(provider.displayName, AdditionalTimeUnavailableReason.LOOKUP_FAILED)
+        else null
+    return try {
+        when (val result = provider.offer(basis.ruleId)) {
+            null -> null
+            is AdditionalTimeOfferResult.Unavailable ->
+                if (isLinked()) PluginTimeUnavailable(result.displayName, result.reason) else null
+            is AdditionalTimeOfferResult.Offered -> {
+                val offer = result.offer
+                if (offer.displayName.isBlank() || offer.maxMinutes <= 0 ||
+                    offer.proposedMinutes !in 0L..offer.maxMinutes ||
+                    offer.expected.linkedRuleId != basis.ruleId || offer.expected.useDayId != basis.useDayId
+                ) failed() else PluginTimeOffer(id, offer)
+            }
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        logFailure(error)
+        failed()
+    }
 }
 
 internal class PluginRuntime(context: Context) {
@@ -107,18 +157,33 @@ internal class PluginRuntime(context: Context) {
         }
     }
 
-    suspend fun offer(basis: GuardianExtraTimeGrantBasis): PluginTimeOffer? {
+    /** Returns the display name of the plugin linked to [ruleId], without asking it for time. */
+    suspend fun linkedName(ruleId: String): String? {
         for ((id, plugin) in plugins) {
-            val candidate = try { plugin.timeProvider?.offer(basis.ruleId) }
-            catch (error: CancellationException) { throw error }
-            catch (error: Exception) { log(app, error); null }
-            if (candidate == null || candidate.displayName.isBlank() || candidate.maxMinutes <= 0 ||
-                candidate.proposedMinutes !in 0L..candidate.maxMinutes ||
-                candidate.expected.linkedRuleId != basis.ruleId || candidate.expected.useDayId != basis.useDayId
-            ) continue
-            return PluginTimeOffer(id, candidate)
+            val provider = plugin.timeProvider ?: continue
+            if (isLinked(id, ruleId)) return provider.displayName
         }
         return null
+    }
+
+    suspend fun offer(basis: GuardianExtraTimeGrantBasis): PluginTimeAnswer? {
+        var unavailable: PluginTimeAnswer? = null
+        for ((id, plugin) in plugins) {
+            val provider = plugin.timeProvider ?: continue
+            val answer = askPluginForTime(id, provider, basis, { isLinked(id, basis.ruleId) }, { log(app, it) })
+            if (answer is PluginTimeOffer) return answer
+            if (answer != null) unavailable = answer
+        }
+        return unavailable
+    }
+
+    private suspend fun isLinked(id: String, ruleId: String): Boolean = try {
+        settings.readPluginTime(id).linkedRuleId == ruleId
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        log(app, error)
+        false
     }
 
     suspend fun isCurrent(offer: PluginTimeOffer, basis: GuardianExtraTimeGrantBasis): Boolean {

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$TargetPackage = "neth.iecal.curbox.apitester",
     [string]$DeviceId = "",
     [Parameter(Mandatory = $true)][string]$LearningApkPath,
@@ -99,10 +99,10 @@ function Stop-DebugCurboxProcesses {
     throw 'Debug processes did not stop.'
 }
 
-function Open-GrantForm {
+function Open-GrantForm([string]$Until = 'offer_minutes_input') {
     $ui = Wait-For-UI 'approval_add_time' 15
     if (-not (Tap-Node $ui 'resource-id="neth.iecal.curbox.debug:id/approval_add_time"' 'Change extra time')) { throw 'Cannot open extra time.' }
-    return (Wait-For-UI 'offer_minutes_input' 15)
+    return (Wait-For-UI $Until 15)
 }
 function Get-InputText([string]$Ui, [string]$Id) {
     [xml]$doc = $Ui
@@ -118,6 +118,20 @@ function Assert-Offer([string]$Ui, [string]$Expected) {
         $Ui = Dump-UI
     }
     throw "Expected manual 0 and Todo $Expected. UI: $Ui"
+}
+# A new lock screen, because the open one keeps the offer it already has.
+function Open-GrantFormOnNewLockScreen([string]$FixtureJson, [string]$Sentence) {
+    Set-LearningFixture $FixtureJson
+    Invoke-TestDeviceShell -Command 'input keyevent 3'
+    Start-Sleep -Seconds 2
+    Start-TestApp -PackageName $TargetPackage
+    $focus = Wait-ForWindowFocus -ExpectedActivity 'GuardianApprovalActivity' -TimeoutSeconds 15
+    if (-not $focus.Success) { throw 'The blocker did not open guardian approval again.' }
+    $ui = Open-GrantForm $Sentence
+    if ($ui -notmatch $Sentence) { throw "Expected '$Sentence'. UI: $ui" }
+    if ($ui -match 'offer_minutes_input') { throw 'A Todo input is shown although no time is offered.' }
+    Write-Success "Shown: $($Matches[0])"
+    return $ui
 }
 function Submit-TestPin {
     $ui = Wait-For-UI 'password="true"' 10
@@ -349,7 +363,10 @@ $useDay = if ($minute -lt $reset) { $calendarDay.AddDays(-1) } else { $calendarD
 $dayId = $useDay.ToString('yyyy-MM-dd')
 $reportDay = $useDay.ToString('yyyyMMdd')
 if (@((Get-TodoAwardState $original).ledger | Where-Object { $_.childName -eq 'Child1' -and $_.useDayId -eq $dayId }).Count -ne 0) { throw 'The synthetic child already has an award on this use day.' }
-$fixture = "{`"revision`":`"daily`",`"children`": [{`"name`":`"Child1`",`"users`":{`"MATH`":`"user1`"}}],`"reports`": [{`"user`":`"user1`",`"subject`":`"MATH`",`"date`":`"$reportDay`",`"count`":2,`"learningSecondsByCategory`":{`"study`":150,`"etc`":120}}]}"
+function New-DailyFixture([string]$Revision, [string]$Report) {
+    '{"revision":"' + $Revision + '","children": [{"name":"Child1","users":{"MATH":"user1"}}],"reports": [{"user":"user1","subject":"MATH","date":"' + $reportDay + '",' + $Report + '}]}'
+}
+$fixture = New-DailyFixture 'daily' '"count":2,"learningSecondsByCategory":{"study":150,"etc":120}'
 $backup = Join-Path $env:TEMP ('curbox_todo_extra_' + [guid]::NewGuid().ToString('N') + '.json')
 $seed = "$backup.seed"
 $accessibility = Backup-DeviceAccessibilitySettings
@@ -433,6 +450,9 @@ try {
     if (-not $blocked -or $timer.Elapsed.TotalSeconds -lt 50) { throw 'Allowance was not consumed before the next lock.' }
     $ui = Open-GrantForm
     Assert-Offer $ui '2'
+    Open-GrantFormOnNewLockScreen (New-DailyFixture 'dailynone' '"count":1,"learningSecondsByCategory":{"study":60}') 'No (Todo|토도) time is left|더 줄 수 있는 (Todo|토도) 시간이 없어요' | Out-Null
+    Open-GrantFormOnNewLockScreen (New-DailyFixture 'dailyfail' '"failure":"NETWORK"') 'Could not check (Todo|토도) time|(Todo|토도) 시간을 확인하지 못했어요' | Out-Null
+    Open-GrantFormOnNewLockScreen (New-DailyFixture 'dailyslow' '"failure":"NETWORK","delayMillis":15000') 'Checking (Todo|토도) time|(Todo|토도) 시간을 확인하고 있어요' | Out-Null
     Write-Success 'Daily Todo approval, source, allowance, and remaining offer verified.'
 } finally {
     $cleanupErrors = @()

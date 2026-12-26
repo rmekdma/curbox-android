@@ -50,7 +50,9 @@ The default composition is fake, including both app processes. Use it for all
 tests and device verification; do not call the real Todo API or use real
 credentials in tests. Fake debug has a shell guarded synthetic fixture provider
 in `todo-plugin/src/learningFakeDebug/`. A fixture demonstrates Android integration with
-synthetic responses, not real server compatibility.
+synthetic responses, not real server compatibility. A fixture report entry can
+refuse the session with `"failure":"AUTHENTICATION"` and answer late with
+`"delayMillis"` (up to 60000).
 
 On Windows with the repository's configured JDK, the usual checks are:
 

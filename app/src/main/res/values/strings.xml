@@ -1426,6 +1426,11 @@
     <string name="guardian_exceeds_accumulated_minutes">Cannot exceed available accumulated minutes.</string>
     <string name="guardian_extra_minutes">Extra time</string>
     <string name="guardian_total_extra_minutes">Total extra time</string>
+    <string name="guardian_offer_checking">Checking %1$s time.</string>
+    <string name="guardian_offer_none_left">No %1$s time is left to give today.</string>
+    <string name="guardian_offer_lookup_failed">Could not check %1$s time. Close this and try again.</string>
+    <string name="guardian_offer_sign_in">Sign in to %1$s again to use its time.</string>
+    <string name="guardian_offer_not_exhausted">%1$s time can be used only when time has run out.</string>
     <string name="guardian_extra_time_rule">App rule</string>
     <string name="guardian_no_extra_time_rules">No apps allow extra time right now.</string>
     <string name="guardian_grant_basis_changed">The total changed. Review it and try again.</string>
