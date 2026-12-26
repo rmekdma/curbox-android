@@ -47,7 +47,7 @@ class WebsiteUsageTracker {
     private var currentUrlIdentifier: String? = null
     private var domainStartTimeMs: Long = 0L
     private var onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
-    private var onWebsiteSeen: (urlIdentifier: String) -> Unit = {}
+    private var onWebsiteSeen: (packageName: String, urlIdentifier: String) -> Unit = { _, _ -> }
 
     @Volatile private var trackingEnabled = true
 
@@ -60,13 +60,14 @@ class WebsiteUsageTracker {
     }
 
     /**
-     * [onWebsiteSeen] gets every read of the front browser's address, on the reading thread, also
-     * when the address did not change or usage tracking is off, but not while the user types it.
+     * [onWebsiteSeen] gets every read of the address in a browser on screen, on the reading thread,
+     * also when the address did not change or usage tracking is off, but not while the user types it.
+     * The browser can be beside the focused app.
      * [onWebsiteObserved] gets changes only.
      */
     fun setup(
         service: BaseBlockingService,
-        onWebsiteSeen: (urlIdentifier: String) -> Unit = {},
+        onWebsiteSeen: (packageName: String, urlIdentifier: String) -> Unit = { _, _ -> },
         onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
     ) {
         this.service = service
@@ -164,8 +165,8 @@ class WebsiteUsageTracker {
             frontPackage != null && URL_BAR_ID_LIST.containsKey(frontPackage) -> null
             else -> service.readWindowOf(packageName) { readSite(packageName, it, event) }
         } ?: return
-        // The listener goes Back, which would hit the other app when this browser is not in front.
-        if (frontPackage == packageName) reportSeen(siteInfo)
+        // While the app in front is unknown, as when an app opens, the listener could not tell Back from Home.
+        if (frontPackage != null) reportSeen(packageName, siteInfo)
         mainHandler.post { observeWebsite(packageName, siteInfo) }
     }
 
@@ -181,6 +182,13 @@ class WebsiteUsageTracker {
 
     /** Coming back to a page that stays still sends no browser event that would start its time again. */
     private fun startSiteOnScreen() {
+        val (packageName, siteInfo) = readSiteOnScreen() ?: return
+        if (service.hasLeft(packageName)) return
+        mainHandler.post { observeWebsite(packageName, siteInfo) }
+    }
+
+    /** The site in the focused browser, or else in a browser beside the focused app. */
+    private fun readSiteOnScreen(): Pair<String, SiteInfo>? {
         val frontNode = service.rootInActiveWindow
         val frontPackage = frontNode?.packageName?.toString()
         var site: Pair<String, SiteInfo>? = null
@@ -195,28 +203,24 @@ class WebsiteUsageTracker {
                 }
             }
         }
-        val (packageName, siteInfo) = site ?: return
-        if (service.hasLeft(packageName)) return
-        mainHandler.post { observeWebsite(packageName, siteInfo) }
+        return site
     }
 
     /**
-     * Reads the address bar of the browser in front again and reports it to onWebsiteSeen only.
-     * Does nothing before [setup] or when no supported browser is in front. Returns at once.
+     * Reads the address bar of the browser on screen again and reports it to onWebsiteSeen only.
+     * Does nothing before [setup] or when no supported browser is on screen. Returns at once.
      */
-    fun rereadFrontWebsite() {
+    fun rereadWebsiteOnScreen() {
         if (!::service.isInitialized) return
         scope.launch {
-            val rootNode = service.rootInActiveWindow ?: return@launch
-            val packageName = rootNode.packageName?.toString() ?: return@launch
-            val siteInfo = readSite(packageName, rootNode, event = null) ?: return@launch
-            reportSeen(siteInfo)
+            val (packageName, siteInfo) = readSiteOnScreen() ?: return@launch
+            reportSeen(packageName, siteInfo)
         }
     }
 
-    private fun reportSeen(siteInfo: SiteInfo) {
-        // Half of an allowed address looks like another site, so going Back would stop the typing.
-        if (!siteInfo.isBeingTyped) onWebsiteSeen(siteInfo.urlIdentifier)
+    private fun reportSeen(packageName: String, siteInfo: SiteInfo) {
+        // Half of an allowed address looks like another site, so leaving it would stop the typing.
+        if (!siteInfo.isBeingTyped) onWebsiteSeen(packageName, siteInfo.urlIdentifier)
     }
 
     private fun readSite(

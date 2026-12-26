@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import androidx.annotation.WorkerThread
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -191,16 +192,20 @@ class FocusModeBlocker : BaseBlocker() {
     }
 
     /**
-     * A browser shows [urlIdentifier] now. Goes Back when the focus session blocks that site.
-     * Safe to call from any thread.
+     * The browser [packageName] shows [urlIdentifier] now. Leaves the page when the focus session
+     * blocks that site: with Back, or with Home when another app beside the browser has the focus.
+     * Reads the window in front, so not on the main thread.
      */
-    fun onWebsiteSeen(urlIdentifier: String) {
+    @WorkerThread
+    fun onWebsiteSeen(packageName: String, urlIdentifier: String) {
         val focus = focusModeData ?: return
         if (!focusModeBlocksWebsite(focus.websitePatterns, focus.focusGroupData.blockMode, urlIdentifier)) return
-        mainHandler.post { containFeatureStep { leaveBlockedWebsite(focus) } }
+        // Back goes to the focused app, so beside another app only Home closes the page.
+        val hasFocus = service.isInFront(packageName)
+        mainHandler.post { containFeatureStep { leaveBlockedWebsite(focus, hasFocus) } }
     }
 
-    private fun leaveBlockedWebsite(judgedBy: ManualFocusModeData) {
+    private fun leaveBlockedWebsite(judgedBy: ManualFocusModeData, hasFocus: Boolean) {
         val focus = focusModeData ?: return
         // Any settings write replaces the data, also within one session. Dropping the verdict
         // there could leave a page that sends no more events open, so read it again.
@@ -217,8 +222,8 @@ class FocusModeBlocker : BaseBlocker() {
             mainHandler.postDelayed(websiteReread, readyAt - now + 100L)
             return
         }
-        service.pressBack()
-        AppLog.d("focus mode", "back pressed")
+        if (hasFocus) service.pressBack() else service.pressHome()
+        AppLog.d("focus mode", if (hasFocus) "back pressed" else "home pressed, site beside")
         lastBlockTime = now
     }
 
@@ -290,7 +295,7 @@ class FocusModeBlocker : BaseBlocker() {
         service.unregisterReceiver(refreshReceiver)
     }
 
-    /** [requestWebsiteReread] asks for the address in the front browser to reach [onWebsiteSeen]. */
+    /** [requestWebsiteReread] asks for the address in the browser on screen to reach [onWebsiteSeen]. */
     fun setupFocusMode(service: BaseBlockingService, requestWebsiteReread: () -> Unit = {}) {
         if (service !is AppBlockerService) return
         this.service = service
@@ -350,6 +355,8 @@ class FocusModeBlocker : BaseBlocker() {
                 )
                 // Before the next suspension point: newer settings cancel this and see the group as known.
                 if (focusModeBlocksOtherApps(previousGroup, effectiveGroup)) checkAppsOnScreen()
+                // An open page that stays still sends nothing that would report its address.
+                if (focusModeData?.websitePatterns != null) requestWebsiteReread()
                 withContext(Dispatchers.Main) {
                     val endTime = focusModeData!!.endTimeInMillis
                     notificationManager.startTimer(
