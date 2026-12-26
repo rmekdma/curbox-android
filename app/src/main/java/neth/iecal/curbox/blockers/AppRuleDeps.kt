@@ -141,7 +141,7 @@ class ServiceAppRuleEffects(private val service: BaseBlockingService) : AppRuleE
     override fun pressHome() = service.pressHome()
 
     override fun closePictureInPicture(packageNames: Set<String>) =
-        service.closePictureInPictureSoon(packageNames)
+        service.closePictureInPicture { it in packageNames }
 
     override fun startActivity(intent: Intent) = service.startActivity(intent)
 

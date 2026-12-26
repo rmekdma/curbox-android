@@ -26,6 +26,9 @@ import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.ServiceProtectionManager
 import kotlin.lazy
 
+/** A closed picture in picture window was gone within 0.2 s on an Android 13 tablet. */
+private const val CLOSING_MS = 1_000L
+
 @SuppressLint("AccessibilityPolicy")
 open class BaseBlockingService : AccessibilityService() {
 
@@ -35,8 +38,13 @@ open class BaseBlockingService : AccessibilityService() {
 
     private val protectionScope = featureScope(Dispatchers.IO)
 
-    /** One at a time: an app that hangs in picture in picture then holds one thread, not one per call. */
+    /**
+     * One at a time: the two fields below need it, and an app that hangs in picture in picture then
+     * holds one thread, not one per call.
+     */
     private val pictureInPictureLane = Dispatchers.IO.limitedParallelism(1)
+    private var closedWindowId = -1
+    private var closedWindowAtMs = 0L
     private var lastHeartbeatMs = 0L
 
     var lastBackPressTimeStamp: Long =
@@ -224,21 +232,26 @@ open class BaseBlockingService : AccessibilityService() {
 
     /**
      * Closes the picture in picture window of each app that [isBlocked] names, which Home leaves
-     * playing. An app or device that refuses keeps its window. Not on the main thread.
+     * playing. Returns at once and ends with the service. An app or device that refuses keeps its window.
      */
     fun closePictureInPicture(isBlocked: (packageName: String) -> Boolean) {
-        for (window in windows) {
-            if (!window.isInPictureInPictureMode) continue
-            val root = window.root ?: continue
-            val packageName = root.packageName?.toString() ?: continue
-            if (isBlocked(packageName)) root.performAction(AccessibilityNodeInfo.ACTION_DISMISS)
+        protectionScope.launch(pictureInPictureLane) {
+            containFeatureStep { closePictureInPictureNow(isBlocked) }
         }
     }
 
-    /** [closePictureInPicture] for a caller on the main thread. Ends with the service. */
-    fun closePictureInPictureSoon(packageNames: Set<String>) {
-        protectionScope.launch(pictureInPictureLane) {
-            containFeatureStep { closePictureInPicture { it in packageNames } }
+    private fun closePictureInPictureNow(isBlocked: (packageName: String) -> Boolean) {
+        for (window in windows) {
+            if (!window.isInPictureInPictureMode) continue
+            // Android brings the activity of a window forward before it sends an action there. For a
+            // window that is already closing, that opens the app again in full screen.
+            if (window.id == closedWindowId && SystemClock.uptimeMillis() - closedWindowAtMs < CLOSING_MS) continue
+            val root = window.root ?: continue
+            val packageName = root.packageName?.toString() ?: continue
+            if (isBlocked(packageName) && root.performAction(AccessibilityNodeInfo.ACTION_DISMISS)) {
+                closedWindowId = window.id
+                closedWindowAtMs = SystemClock.uptimeMillis()
+            }
         }
     }
 
