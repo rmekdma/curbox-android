@@ -42,10 +42,26 @@ class WebsiteUsageWindowTest {
     }
 
     @Test
-    fun theHourInWhichTheWindowStartsCountsItsShare() {
+    fun useInTheHourInWhichTheWindowStartsCountsInFull() {
         val rows = listOf(row(9 to 60_000, 10 to 40_000))
 
-        assertEquals(70_000L, WebsiteUsageWindow.sum(rows, at(9, 30), at(11)))
+        assertEquals(100_000L, WebsiteUsageWindow.sum(rows, at(9, 30), at(11)))
+    }
+
+    /** The cost of keeping no finer time than the hour: use before the window can count too. */
+    @Test
+    fun useBeforeTheWindowNeverCountsForMoreThanTheTimeSinceItOpened() {
+        val rows = listOf(row(9 to 25 * MINUTE))
+
+        assertEquals(10L * MINUTE, WebsiteUsageWindow.sum(rows, at(9, 30), at(9, 40)))
+        assertEquals(25L * MINUTE, WebsiteUsageWindow.sum(rows, at(9, 30), at(11)))
+    }
+
+    @Test
+    fun theTimeSinceTheWindowOpenedLimitsAllSitesTogether() {
+        val rows = listOf(row(9 to 15 * MINUTE), row(9 to 15 * MINUTE))
+
+        assertEquals(10L * MINUTE, WebsiteUsageWindow.sum(rows, at(9, 30), at(9, 40)))
     }
 
     @Test
@@ -56,10 +72,10 @@ class WebsiteUsageWindowTest {
     }
 
     @Test
-    fun aWindowThatStartedInTheRunningHourCountsItsShareOfTheTimeSoFar() {
+    fun aWindowThatStartedInTheRunningHourCountsTheTimeSoFar() {
         val rows = listOf(row(10 to 60_000))
 
-        assertEquals(40_000L, WebsiteUsageWindow.sum(rows, at(10, 10), at(10, 30)))
+        assertEquals(60_000L, WebsiteUsageWindow.sum(rows, at(10, 10), at(10, 30)))
     }
 
     @Test
@@ -88,5 +104,9 @@ class WebsiteUsageWindowTest {
         val rows = listOf(row(9 to 1_000, date = "not a date"), row(9 to 2_000))
 
         assertEquals(2_000L, WebsiteUsageWindow.sum(rows, at(9), at(10)))
+    }
+
+    private companion object {
+        const val MINUTE = 60_000
     }
 }
