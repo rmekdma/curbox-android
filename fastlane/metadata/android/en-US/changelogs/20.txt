@@ -1,0 +1,5 @@
+Focus mode now closes blocked sites in a full screen video or a small floating video too.
+Time limits for sites now count a floating video, and close it when the time is up.
+Past days now start at the same hour as today, 4 AM unless you changed it.
+Saved extra time can no longer be used after its rule stops allowing it.
+Outdated translations are corrected in seven languages.
