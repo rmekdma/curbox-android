@@ -82,8 +82,8 @@ internal class BootAnchoredClock(
     private var reported = false
 
     fun nowMs(): Long {
-        loadAnchor()
-        return deviceWallMs()
+        val known = anchor ?: loadAnchor() ?: return deviceWallMs()
+        return known.bootAtWallMs + elapsedRealtimeMs()
     }
 
     @Synchronized
