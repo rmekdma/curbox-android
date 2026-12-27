@@ -423,10 +423,8 @@ object RestrictionComparator {
         if (o.copy(message = "", typingSentence = "") == n.copy(message = "", typingSentence = "")) return true
 
         val onEachOpenOk = !o.isOnOpenConfig || n.isOnOpenConfig
-        val cooldownOk = n.isOnOpenConfig || n.timeInterval <= o.timeInterval
-        val dynamicIntervalOk = n.isOnOpenConfig ||
-            !n.isDynamicIntervalSettingAllowed ||
-            o.isDynamicIntervalSettingAllowed
+        // What a proceed grants comes from the key or the picker, not only from timeInterval.
+        val unlockTimeOk = n.isOnOpenConfig || maxUnlockMinutes(n) <= maxUnlockMinutes(o)
         val proceedDisabledOk = !o.isProceedDisabled || n.isProceedDisabled
         val dialogHiddenOk = !o.isWarningDialogHidden || n.isWarningDialogHidden
         val proceedDelayOk = n.proceedDelayInSecs >= o.proceedDelayInSecs
@@ -468,7 +466,7 @@ object RestrictionComparator {
             else -> n.minIntentLength.coerceAtLeast(1) >= o.minIntentLength.coerceAtLeast(1)
         }
 
-        return onEachOpenOk && cooldownOk && dynamicIntervalOk &&
+        return onEachOpenOk && unlockTimeOk &&
             proceedDisabledOk && dialogHiddenOk &&
             proceedDelayOk && vibrateOk && proceedLimitOk && qrOk && nfcOk && typingOk && intentOk &&
             adaptiveMathOk && adaptiveMathQuestionCountOk && adaptiveMathStartingLevelOk &&
