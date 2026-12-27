@@ -36,7 +36,7 @@ class UsageStatsHelper(context: Context) {
      */
     suspend fun getForegroundStatsForUseDay(useDay: LocalDate): List<AllAppsUsageFragment.Stat> {
         val calculator = useDayCalculator()
-        if (useDay.toString() == calculator.idAt(System.currentTimeMillis())) {
+        if (useDay.toString() == calculator.idAt(EnforcementClock.nowMs())) {
             return getForegroundStatsForCurrentUseDay()
         }
         val onDate = dao.getForDate(TimeTools.dayKey(useDay)).associateBy { it.packageName }
@@ -97,7 +97,7 @@ class UsageStatsHelper(context: Context) {
 
     /** Current use-day rows are authoritative; past use days come from the calendar rows. */
     suspend fun getForegroundStatsForCurrentUseDay(
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = EnforcementClock.nowMs()
     ): List<AllAppsUsageFragment.Stat> {
         val current = currentUseDayData(nowMs)
         return CurrentUseDayUsageAggregator.aggregate(

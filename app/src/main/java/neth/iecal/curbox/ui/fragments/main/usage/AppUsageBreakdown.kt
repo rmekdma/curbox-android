@@ -33,6 +33,7 @@ import neth.iecal.curbox.domain.apprules.UsageResetUiPolicy
 import neth.iecal.curbox.ui.activity.FragmentActivity
 import neth.iecal.curbox.ui.fragments.main.reducers.blockertools.appRules.CreateAppRuleGroupFragment
 import neth.iecal.curbox.ui.fragments.main.reducers.anti_stimulants.grayscale.CreateGrayscaleGroupFragment
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.GuardianOwnedDialog
 import neth.iecal.curbox.utils.UsageResetManager
@@ -166,7 +167,7 @@ class AppUsageBreakdown(
     private fun isResetCurrentlyEligible(): Boolean =
         UsageResetUiPolicy.isCurrentResetEligible(
             shownUseDayWindow = resettableUseDayWindow,
-            nowMs = System.currentTimeMillis()
+            nowMs = EnforcementClock.nowMs()
         )
 
     private fun updateResetButtonVisibility() {

@@ -42,7 +42,7 @@ class UsageResetManager(
 
     suspend fun resetApp(
         packageName: String,
-        resetAtMs: Long = System.currentTimeMillis()
+        resetAtMs: Long = EnforcementClock.nowMs()
     ): UsageResetOutcome = resetPackages(
         packageNames = setOf(packageName.trim()).filter(String::isNotEmpty).toSet(),
         resetAtMs = resetAtMs
@@ -50,7 +50,7 @@ class UsageResetManager(
 
     suspend fun resetGroup(
         groupId: String,
-        resetAtMs: Long = System.currentTimeMillis()
+        resetAtMs: Long = EnforcementClock.nowMs()
     ): UsageResetOutcome {
         val settings = try {
             dataStore.settings.first()

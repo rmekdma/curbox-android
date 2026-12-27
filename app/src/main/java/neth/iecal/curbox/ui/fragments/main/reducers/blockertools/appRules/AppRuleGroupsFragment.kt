@@ -49,6 +49,7 @@ import neth.iecal.curbox.ui.activity.FragmentActivity
 import neth.iecal.curbox.ui.activity.GuardianExtraTimeGrantFormDialog
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.GuardianExtraTimeGrantQueryFactory
 import neth.iecal.curbox.utils.GuardianExtraTimeGrantWrite
 import neth.iecal.curbox.utils.GuardianOwnedDialog
@@ -212,7 +213,7 @@ class AppRuleGroupsFragment : Fragment() {
 
     private suspend fun readAppRuleEvaluations(
         settings: Settings,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = EnforcementClock.nowMs()
     ): Map<String, AppRuleEvaluation> = withContext(Dispatchers.IO) {
         val now = nowMs
         val zone = ZoneId.systemDefault()

@@ -12,6 +12,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.R
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.SettingsChangeDelayUtils
 
 /**
@@ -39,7 +40,7 @@ class PendingChangeReviewActivity : AppCompatActivity() {
         override fun run() {
             // A tamper gated change has no real countdown to wait out; it stays parked until
             // the user turns tamper protection off, so the dialog shouldn't auto dismiss on it
-            if (!tamperGated && appliesAtMs - System.currentTimeMillis() <= 0) {
+            if (!tamperGated && appliesAtMs - EnforcementClock.nowMs() <= 0) {
                 finish()
                 return
             }
@@ -69,7 +70,7 @@ class PendingChangeReviewActivity : AppCompatActivity() {
 
     private fun buildMessage(): String {
         val label = SettingsChangeDelayUtils.fieldLabel(this, fieldName)
-        val remaining = appliesAtMs - System.currentTimeMillis()
+        val remaining = appliesAtMs - EnforcementClock.nowMs()
         var message = if (remaining > 0) {
             getString(
                 R.string.change_delay_review_message,

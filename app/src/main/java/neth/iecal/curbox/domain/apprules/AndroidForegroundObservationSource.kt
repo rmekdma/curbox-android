@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.CancellationException
 import neth.iecal.curbox.CrashLogger
+import neth.iecal.curbox.utils.EnforcementClock
 
 /**
  * Production adapter from Accessibility framework state to the Android-free observation seam.
@@ -21,7 +22,7 @@ class AndroidForegroundObservationSource internal constructor(
 ) : ForegroundObservationSource {
     constructor(
         service: AccessibilityService,
-        wallClockMs: () -> Long = { System.currentTimeMillis() },
+        wallClockMs: () -> Long = { EnforcementClock.nowMs() },
         elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
         displayStateProvider: (() -> DisplayState)? = null,
         onNonFatalError: (Throwable) -> Unit = { error ->

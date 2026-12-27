@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.PendingSettingsChange
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.SettingsChangeDelayUtils
 import neth.iecal.curbox.utils.ViewUtils
 
@@ -209,7 +210,7 @@ class SettingsChangeDelayFragment : Fragment() {
 
     private fun tick() {
         if (!isAdded) return
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         val tamperBlocked = requireTamperProtectionOff && antiUninstallEnabled
         var anyDue = false
         pendingChanges.forEach { change ->

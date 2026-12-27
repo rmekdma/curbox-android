@@ -8,8 +8,11 @@ import kotlinx.coroutines.withContext
 import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.EnforcementClock
 import java.time.Clock
+import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 data class GuardianExtraTimeGrantCandidate(
     val rule: AppRule,
@@ -30,12 +33,20 @@ interface GuardianExtraTimeGrantQuery {
     suspend fun currentBasis(ruleId: String): GuardianExtraTimeGrantBasis?
 }
 
+/** [EnforcementClock] as a [Clock]. */
+private class EnforcementJavaClock(private val zone: ZoneId) : Clock() {
+    override fun getZone(): ZoneId = zone
+    override fun withZone(zone: ZoneId): Clock = EnforcementJavaClock(zone)
+    override fun millis(): Long = EnforcementClock.nowMs()
+    override fun instant(): Instant = Instant.ofEpochMilli(millis())
+}
+
 /** Shared query implementation used by both guardian extra-time screens. */
 class AppRuleGuardianExtraTimeGrantQuery(
     private val effectiveSettings: Flow<Settings>,
     private val sessionRepository: CurrentUseDaySessionRepository,
     private val packageScopeReader: AppRulePackageScopeReader,
-    private val clock: Clock = Clock.systemUTC(),
+    private val clock: Clock = EnforcementJavaClock(ZoneOffset.UTC),
     private val currentZone: () -> ZoneId = { ZoneId.systemDefault() },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : GuardianExtraTimeGrantQuery {

@@ -8,6 +8,7 @@ import neth.iecal.curbox.data.models.RuleRolloverPool
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 
 /** The use day and use day generation that a settlement was calculated for. */
 data class SettlementUseDay(
@@ -26,7 +27,7 @@ data class RolloverCoordinatorResult(
 class AppRuleRolloverCoordinator(
     private val dataStoreManager: DataStoreManager? = null,
     private val sessionRepository: CurrentUseDaySessionRepository,
-    private val wallClockMs: () -> Long = { System.currentTimeMillis() },
+    private val wallClockMs: () -> Long = { EnforcementClock.nowMs() },
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
     private val onNonFatalError: (Throwable) -> Unit = {},
     internal val readSettings: (suspend () -> Settings)? = null,

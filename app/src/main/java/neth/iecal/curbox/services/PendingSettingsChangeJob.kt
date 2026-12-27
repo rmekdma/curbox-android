@@ -13,6 +13,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.data.models.PendingSettingsChange
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 
 /**
  * Durable deadline runner for deferred settings. UI countdowns only display state; this job
@@ -49,7 +50,7 @@ class PendingSettingsChangeJob : JobService() {
             val scheduler =
                 appContext.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
             scheduler.cancel(JOB_ID)
-            val now = System.currentTimeMillis()
+            val now = EnforcementClock.nowMs()
             val nextDeadline = changes.map { it.appliesAtMs }.filter { it > now }.minOrNull()
                 ?: return
             val delayMs = nextDeadline - now

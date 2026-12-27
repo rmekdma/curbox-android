@@ -7,6 +7,7 @@ import com.google.android.material.color.DynamicColors
 import neth.iecal.curbox.data.sync.SyncGateway
 import neth.iecal.curbox.plugins.PluginRuntime
 import neth.iecal.curbox.services.FeatureFailures
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.GuardianSessionRegistry
 
 class Curbox: Application() {
@@ -19,6 +20,8 @@ class Curbox: Application() {
     DynamicColors.applyToActivitiesIfAvailable(this)
     Thread.setDefaultUncaughtExceptionHandler(CrashLogger(this))
     super.onCreate()
+    // Every process, before anything reads the settings or the rules.
+    EnforcementClock.init(this)
     if (isMainProcess()) {
       GuardianSessionRegistry.initLifecycleCallbacks(this)
       // Before sync starts, so a failure it contains reaches the crash log and not only logcat.

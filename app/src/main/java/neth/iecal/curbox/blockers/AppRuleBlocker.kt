@@ -110,6 +110,7 @@ import neth.iecal.curbox.services.runAppRuleCheckAtSynchronousServiceBoundary
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import neth.iecal.curbox.ui.activity.GuardianApprovalTextFormatter
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.UseDayResetTime
 import neth.iecal.curbox.utils.UsageResetManager
 import java.util.concurrent.atomic.AtomicBoolean
@@ -409,7 +410,7 @@ class AppRuleBlocker(
         val readFailed: Boolean = false
     )
 
-    internal var wallClockMsProvider: () -> Long = { System.currentTimeMillis() }
+    internal var wallClockMsProvider: () -> Long = { EnforcementClock.nowMs() }
     internal var elapsedRealtimeMsProvider: () -> Long = { SystemClock.elapsedRealtime() }
     /** Temporary seam for deterministic wake-reconciliation contract tests. */
     internal var visibleApplicationCheckPostDelayed: ((Runnable, Long) -> Boolean)? = null
@@ -3594,7 +3595,7 @@ class AppRuleBlocker(
         throw error
     } catch (error: Throwable) {
         logNonFatal(error)
-        System.currentTimeMillis().coerceAtLeast(0L)
+        EnforcementClock.nowMs().coerceAtLeast(0L)
     }
 
     private fun observationElapsedRealtimeMs(): Long = try {
