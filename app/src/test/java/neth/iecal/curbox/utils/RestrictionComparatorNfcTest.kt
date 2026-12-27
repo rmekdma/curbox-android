@@ -22,10 +22,42 @@ class RestrictionComparatorNfcTest {
         assertTrue(RestrictionComparator.warningConfig(base, base))
     }
 
+    private fun withNfc(durationMs: Long) =
+        base.copy(isNfcUnlockRequirementEnabled = true, nfcKeys = mapOf("A" to durationMs))
+
+    private fun withQr(durationMs: Long) =
+        base.copy(isQrUnlockRequirementEnabled = true, qrKeys = mapOf("A" to durationMs))
+
     @Test
-    fun `enabling nfc unlock is stricter`() {
-        val next = base.copy(isNfcUnlockRequirementEnabled = true, nfcKeys = mapOf("A" to 600_000L))
-        assertTrue(RestrictionComparator.warningConfig(base, next))
+    fun `enabling nfc unlock with a tag no longer than the cooldown is stricter`() {
+        assertTrue(RestrictionComparator.warningConfig(base, withNfc(60_000L)))
+        assertTrue(RestrictionComparator.warningConfig(base, withNfc(base.timeInterval)))
+    }
+
+    @Test
+    fun `enabling nfc unlock with a longer tag is a weakening`() {
+        assertFalse(RestrictionComparator.warningConfig(base, withNfc(600_000L)))
+    }
+
+    @Test
+    fun `enabling nfc unlock with a dynamic tag is a weakening`() {
+        assertFalse(RestrictionComparator.warningConfig(base, withNfc(-1L)))
+    }
+
+    @Test
+    fun `enabling qr unlock with a code no longer than the cooldown is stricter`() {
+        assertTrue(RestrictionComparator.warningConfig(base, withQr(60_000L)))
+        assertTrue(RestrictionComparator.warningConfig(base, withQr(base.timeInterval)))
+    }
+
+    @Test
+    fun `enabling qr unlock with a longer code is a weakening`() {
+        assertFalse(RestrictionComparator.warningConfig(base, withQr(600_000L)))
+    }
+
+    @Test
+    fun `enabling qr unlock with a dynamic code is a weakening`() {
+        assertFalse(RestrictionComparator.warningConfig(base, withQr(-1L)))
     }
 
     @Test
