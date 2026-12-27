@@ -236,11 +236,23 @@ open class BaseBlockingService : AccessibilityService() {
      */
     fun closePictureInPicture(isBlocked: (packageName: String) -> Boolean) {
         protectionScope.launch(pictureInPictureLane) {
-            containFeatureStep { closePictureInPictureNow(isBlocked) }
+            containFeatureStep { closePictureInPictureNow { _, packageName -> isBlocked(packageName) } }
         }
     }
 
-    private fun closePictureInPictureNow(isBlocked: (packageName: String) -> Boolean) {
+    /** As [closePictureInPicture], for the windows [windowIds] only and not the other ones of the same app. */
+    open fun closePictureInPictureWindows(windowIds: Set<Int>) {
+        if (windowIds.isEmpty()) return
+        protectionScope.launch(pictureInPictureLane) {
+            containFeatureStep { closePictureInPictureNow { windowId, _ -> windowId in windowIds } }
+        }
+    }
+
+    /** An app keeps its window id when it goes into picture in picture. Not on the main thread. */
+    open fun pictureInPictureWindowIds(): Set<Int> =
+        windows.filter { it.isInPictureInPictureMode }.map { it.id }.toSet()
+
+    private fun closePictureInPictureNow(isBlocked: (windowId: Int, packageName: String) -> Boolean) {
         for (window in windows) {
             if (!window.isInPictureInPictureMode) continue
             // Android brings the activity of a window forward before it sends an action there. For a
@@ -248,7 +260,7 @@ open class BaseBlockingService : AccessibilityService() {
             if (window.id == closedWindowId && SystemClock.uptimeMillis() - closedWindowAtMs < CLOSING_MS) continue
             val root = window.root ?: continue
             val packageName = root.packageName?.toString() ?: continue
-            if (isBlocked(packageName) && root.performAction(AccessibilityNodeInfo.ACTION_DISMISS)) {
+            if (isBlocked(window.id, packageName) && root.performAction(AccessibilityNodeInfo.ACTION_DISMISS)) {
                 closedWindowId = window.id
                 closedWindowAtMs = SystemClock.uptimeMillis()
             }

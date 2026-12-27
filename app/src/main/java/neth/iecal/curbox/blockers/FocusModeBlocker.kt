@@ -93,6 +93,7 @@ class FocusModeBlocker : BaseBlocker() {
     @Volatile private var focusModeData: ManualFocusModeData? = null
     private var lastBlockTime = 0L
     private var requestWebsiteReread: () -> Unit = {}
+    private var sitesInPictureInPicture: () -> Map<Int, String> = { emptyMap() }
     private lateinit var service: AppBlockerService
     private lateinit var notificationManager: TimerNotification
 
@@ -212,7 +213,7 @@ class FocusModeBlocker : BaseBlocker() {
         // Any settings write replaces the data, also within one session. Dropping the verdict
         // there could leave a page that sends no more events open, so read it again.
         if (focus !== judgedBy) {
-            requestWebsiteReread()
+            checkWebsitesAgain()
             return
         }
         if (focus.endTimeInMillis < System.currentTimeMillis()) return
@@ -227,6 +228,22 @@ class FocusModeBlocker : BaseBlocker() {
         if (hasFocus) service.pressBack() else service.pressHome()
         AppLog.d("focus mode", if (hasFocus) "back pressed" else "home pressed, site beside")
         lastBlockTime = now
+        // Home can turn a video into picture in picture, as in checkPackage.
+        if (!hasFocus) checkScreenAfterGate()
+    }
+
+    /** Also the sites in picture in picture, which neither Back nor Home closes. Returns at once. */
+    private fun checkWebsitesAgain() {
+        requestWebsiteReread()
+        scope.launch {
+            containFeatureStep {
+                val focus = focusModeData ?: return@launch
+                val blocked = sitesInPictureInPicture().filterValues {
+                    focusModeBlocksWebsite(focus.websitePatterns, focus.focusGroupData.blockMode, it)
+                }
+                service.closePictureInPictureWindows(blocked.keys)
+            }
+        }
     }
 
     /**
@@ -270,12 +287,12 @@ class FocusModeBlocker : BaseBlocker() {
         containFeatureStep {
             checkAppsOnScreen()
             // A browser opened within the gate may send nothing more either.
-            if (focusModeData?.websitePatterns != null) requestWebsiteReread()
+            if (focusModeData?.websitePatterns != null) checkWebsitesAgain()
         }
     }
-    // Reads the address bar again instead of judging a remembered one: the user may have left.
+    // Reads the site again instead of judging a remembered one: the user may have left.
     private val websiteReread = Runnable {
-        containFeatureStep { if (focusModeData != null) requestWebsiteReread() }
+        containFeatureStep { if (focusModeData != null) checkWebsitesAgain() }
     }
 
     fun setupReceivers() {
@@ -302,11 +319,19 @@ class FocusModeBlocker : BaseBlocker() {
         service.unregisterReceiver(refreshReceiver)
     }
 
-    /** [requestWebsiteReread] asks for the address in the browser on screen to reach [onWebsiteSeen]. */
-    fun setupFocusMode(service: BaseBlockingService, requestWebsiteReread: () -> Unit = {}) {
+    /**
+     * [requestWebsiteReread] asks for the site in the browser on screen to reach [onWebsiteSeen].
+     * [sitesInPictureInPicture] gives the address of the site in each such window, by window id.
+     */
+    fun setupFocusMode(
+        service: BaseBlockingService,
+        requestWebsiteReread: () -> Unit = {},
+        sitesInPictureInPicture: () -> Map<Int, String> = { emptyMap() }
+    ) {
         if (service !is AppBlockerService) return
         this.service = service
         this.requestWebsiteReread = requestWebsiteReread
+        this.sitesInPictureInPicture = sitesInPictureInPicture
         if (!this::notificationManager.isInitialized) {
             notificationManager = TimerNotification(service)
         }
@@ -363,7 +388,7 @@ class FocusModeBlocker : BaseBlocker() {
                 // Before the next suspension point: newer settings cancel this and see the group as known.
                 if (focusModeBlocksOtherApps(previousGroup, effectiveGroup)) checkAppsOnScreen()
                 // An open page that stays still sends nothing that would report its address.
-                if (focusModeData?.websitePatterns != null) requestWebsiteReread()
+                if (focusModeData?.websitePatterns != null) checkWebsitesAgain()
                 withContext(Dispatchers.Main) {
                     val endTime = focusModeData!!.endTimeInMillis
                     notificationManager.startTimer(

@@ -1,10 +1,12 @@
 package neth.iecal.curbox.trackers
 
 import neth.iecal.curbox.utils.AppLog
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.util.LruCache
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +33,13 @@ class WebsiteUsageTracker {
         // browser (e.g. Firefox/GeckoView) does not fire a url change or leave
         // event that would otherwise trigger a commit.
         private const val HEARTBEAT_MS = 15_000L
+
+        private const val NO_WINDOW = -1
+        private const val REMEMBERED_WINDOWS = 8
+        private const val WEB_PAGE_CLASS = "android.webkit.WebView"
+
+        /** Chrome 159 has the page 2 levels below the root of its window. */
+        private const val WEB_PAGE_MAX_DEPTH = 4
     }
 
     private lateinit var service: BaseBlockingService
@@ -46,6 +55,13 @@ class WebsiteUsageTracker {
     private var currentDomain: String? = null
     private var currentUrlIdentifier: String? = null
     private var domainStartTimeMs: Long = 0L
+
+    /**
+     * The last site of each browser window, by window id. A video in full screen or in picture in
+     * picture hides the address bar but keeps the window. Kept after the site is left, because the
+     * video can come back, as after the screen was off.
+     */
+    private val siteOfWindow = LruCache<Int, OpenSite>(REMEMBERED_WINDOWS)
     private var onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
     private var onWebsiteSeen: (packageName: String, urlIdentifier: String) -> Unit = { _, _ -> }
 
@@ -187,6 +203,17 @@ class WebsiteUsageTracker {
         mainHandler.post { observeWebsite(packageName, siteInfo) }
     }
 
+    /**
+     * The address of the site in each picture in picture window, by window id. A window whose
+     * address was never read, as when the service started later, is missing. Not on the main thread.
+     */
+    fun sitesInPictureInPicture(): Map<Int, String> {
+        if (!::service.isInitialized) return emptyMap()
+        return service.pictureInPictureWindowIds()
+            .mapNotNull { id -> siteOfWindow[id]?.let { id to it.siteInfo.urlIdentifier } }
+            .toMap()
+    }
+
     /** The site in the focused browser, or else in a browser beside the focused app. */
     private fun readSiteOnScreen(): Pair<String, SiteInfo>? {
         val frontNode = service.rootInActiveWindow
@@ -207,7 +234,8 @@ class WebsiteUsageTracker {
     }
 
     /**
-     * Reads the address bar of the browser on screen again and reports it to onWebsiteSeen only.
+     * Reads the site of the browser on screen again and reports it to onWebsiteSeen only. Without an
+     * address bar, as in a full screen video, that is the last site of the same window.
      * Does nothing before [setup] or when no supported browser is on screen. Returns at once.
      */
     fun rereadWebsiteOnScreen() {
@@ -236,14 +264,14 @@ class WebsiteUsageTracker {
             ) ?: AccessibilityHelper.findElementById(
                 event?.source,
                 urlBarInfo.displayUrlBarId
-            ) ?: return null
+            ) ?: return siteOfFullScreenPage(packageName, rootNode)
             AppLog.d("found node",nodes.toString())
             val text = (nodes.text ?: nodes.contentDescription).toString()
             if (text.isEmpty()) return null
 
             val filteredUrl = filterOutUrlFromPlainText(text)
             return extractSiteInfo(filteredUrl?:text)
-                .copy(isBeingTyped = nodes.isFocused)
+                .copy(isBeingTyped = nodes.isFocused, windowId = rootNode.windowId)
                 .takeIf { it.domain.isNotEmpty() }
         } catch (e: Exception) {
             Log.e("WebsiteUsageTracker", "Failed to find node", e)
@@ -251,15 +279,41 @@ class WebsiteUsageTracker {
         }
     }
 
+    /**
+     * Only for a page that fills its window. The list of tabs and a new tab hide the address too, but
+     * show no page, and the last site is then not what the user sees.
+     */
+    private fun siteOfFullScreenPage(packageName: String, rootNode: AccessibilityNodeInfo): SiteInfo? {
+        val site = siteOfWindow[rootNode.windowId]?.takeIf { it.packageName == packageName } ?: return null
+        val page = findWebPage(rootNode, WEB_PAGE_MAX_DEPTH) ?: return null
+        val windowBounds = Rect().also(rootNode::getBoundsInScreen)
+        val pageBounds = Rect().also(page::getBoundsInScreen)
+        return site.siteInfo.takeIf { pageBounds == windowBounds }
+    }
+
+    private fun findWebPage(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+        if (node.className?.toString() == WEB_PAGE_CLASS) return node
+        if (depth == 0) return null
+        return (0 until node.childCount).firstNotNullOfOrNull { index ->
+            node.getChild(index)?.let { findWebPage(it, depth - 1) }
+        }
+    }
+
+    /** [windowId] is the browser window that showed the address. */
     internal data class SiteInfo(
         val domain: String,
         val urlIdentifier: String,
-        val isBeingTyped: Boolean = false
+        val isBeingTyped: Boolean = false,
+        val windowId: Int = NO_WINDOW
     )
+    private data class OpenSite(val packageName: String, val siteInfo: SiteInfo)
     private data class HourSlice(val date: String, val hour: Int, val durationMs: Long)
 
     /** A browser of [packageName] shows [siteInfo]. Main thread only. */
     internal fun observeWebsite(packageName: String, siteInfo: SiteInfo) {
+        if (siteInfo.windowId != NO_WINDOW && !siteInfo.isBeingTyped) {
+            siteOfWindow.put(siteInfo.windowId, OpenSite(packageName, siteInfo))
+        }
         if (siteInfo.urlIdentifier == currentUrlIdentifier && packageName == currentPackage) return
 
         AppLog.d("saving session", siteInfo.urlIdentifier)

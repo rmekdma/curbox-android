@@ -224,7 +224,8 @@ open class AppBlockerService : BaseBlockingService() {
                 add(Feature.FOCUS_MODE to {
                     focusModeBlocker.setupFocusMode(
                         this@AppBlockerService,
-                        websiteUsageTracker::rereadWebsiteOnScreen
+                        websiteUsageTracker::rereadWebsiteOnScreen,
+                        websiteUsageTracker::sitesInPictureInPicture
                     )
                 })
                 add(Feature.AUTO_DND to { autoDnd.setup(this@AppBlockerService) })
