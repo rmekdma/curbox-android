@@ -21,6 +21,7 @@ import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.hardcoded.URL_BAR_ID_LIST
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.AccessibilityHelper
+import neth.iecal.curbox.utils.KeywordMatcher
 import neth.iecal.curbox.utils.TimeTools
 import java.time.Instant
 import java.time.ZoneId
@@ -146,7 +147,7 @@ class WebsiteUsageTracker {
             val host = uri.host ?: continue
             if (!host.contains('.')) continue
 
-            val normalizedHost = host.removePrefix("www.")
+            val normalizedHost = KeywordMatcher.siteHost(host)
             val path = uri.rawPath.orEmpty().let { if (it == "/") "" else it }
             val query = uri.rawQuery?.let { "?$it" }.orEmpty()
             val fragment = uri.rawFragment?.let { "#$it" }.orEmpty()
@@ -396,7 +397,9 @@ class WebsiteUsageTracker {
                 url = "https://$url"
             }
             val uri = java.net.URI(url)
-            val domain = (uri.host ?: urlText).lowercase().removePrefix("www.")
+            // Text without a host is not an address, so its last dot stays.
+            val domain = uri.host?.let(KeywordMatcher::siteHost)
+                ?: urlText.lowercase().removePrefix("www.")
 
             // Keep the complete URL identifier because keyword rules can target
             // nested paths, query values, or fragments. Usage limits aggregate

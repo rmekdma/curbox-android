@@ -116,6 +116,12 @@ class KeywordMatcherTest {
     )
 
     @Test
+    fun aStoredSiteNameLosesTheDotAtTheEndButKeepsTheMobilePrefix() {
+        assertEquals("youtube.com", KeywordMatcher.siteHost("WWW.YouTube.com."))
+        assertEquals("m.youtube.com", KeywordMatcher.siteHost("m.youtube.com."))
+    }
+
+    @Test
     fun aBrokenOrBlankEntryCatchesNothingAndKeepsTheOtherEntriesWorking() {
         val patterns = KeywordMatcher.compileKeywords(listOf("r:(", "   ", "reddit.com"))
 
