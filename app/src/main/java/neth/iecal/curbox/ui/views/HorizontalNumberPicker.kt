@@ -2,6 +2,7 @@ package neth.iecal.curbox.ui.views
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.text.InputFilter
 import android.util.AttributeSet
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -17,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.R
+import neth.iecal.curbox.utils.MINS_PICKER_MAX_DIGITS
 
 class HorizontalNumberPicker @JvmOverloads constructor(
     context: Context,
@@ -47,6 +49,7 @@ class HorizontalNumberPicker @JvmOverloads constructor(
             LayoutInflater.from(context).inflate(R.layout.horizontal_number_picker, this, true)
 
         valueText = view.findViewById(R.id.valueTxt)
+        valueText.filters = arrayOf(InputFilter.LengthFilter(MINS_PICKER_MAX_DIGITS))
         unitText = view.findViewById(R.id.unit)
         incrementButton = view.findViewById(R.id.incrementButton)
         decrementButton = view.findViewById(R.id.decrementButton)

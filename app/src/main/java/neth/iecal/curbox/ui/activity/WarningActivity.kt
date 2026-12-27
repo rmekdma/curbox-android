@@ -35,6 +35,7 @@ import neth.iecal.curbox.databinding.DialogWarningOverlayBinding
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.FocusGoalProgress
 import neth.iecal.curbox.utils.GuardianSessionRegistry
+import neth.iecal.curbox.utils.grantedUnlockMinutes
 import java.util.Calendar
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
@@ -389,9 +390,7 @@ class WarningActivity : AppCompatActivity() {
             if (mode == Constants.WARNING_SCREEN_MODE_VIEW_BLOCKER) {
                 intent.getStringExtra("result_id")
                     ?.let { it1 ->
-                        val finalTime = if ((warningScreenConfig.isQrUnlockRequirementEnabled || warningScreenConfig.isNfcUnlockRequirementEnabled) && scannedValidDuration != -1L) {
-                            (scannedValidDuration / 60000).toInt()
-                        } else {
+                        val finalTime = grantedUnlockMinutes(warningScreenConfig, scannedValidDuration) {
                             binding.minsPicker.getValue()
                         }
                         sendRefreshRequest(
@@ -416,9 +415,7 @@ class WarningActivity : AppCompatActivity() {
             if (mode == Constants.WARNING_SCREEN_MODE_KEYWORD_BLOCKER) {
                 intent.getStringExtra("result_id")
                     ?.let { it1 ->
-                        val finalTime = if ((warningScreenConfig.isQrUnlockRequirementEnabled || warningScreenConfig.isNfcUnlockRequirementEnabled) && scannedValidDuration != -1L) {
-                            (scannedValidDuration / 60000).toInt()
-                        } else {
+                        val finalTime = grantedUnlockMinutes(warningScreenConfig, scannedValidDuration) {
                             binding.minsPicker.getValue()
                         }
                         sendRefreshRequest(

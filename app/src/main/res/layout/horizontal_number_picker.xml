@@ -30,7 +30,6 @@
             android:gravity="center"
             android:importantForAutofill="no"
             android:inputType="number"
-            android:maxLength="3"
             android:minEms="2"
             android:text="@string/value_zero"
             android:textSize="24sp"
