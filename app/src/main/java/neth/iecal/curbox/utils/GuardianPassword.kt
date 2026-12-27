@@ -81,7 +81,6 @@ enum class GuardianFocusSurface {
     CURBOX_DIALOG,
     EXTERNAL_APP,
     EXTERNAL_SYSTEM,
-    ONE_SHOT_SYSTEM_RESULT,
     UNKNOWN
 }
 
@@ -95,9 +94,6 @@ object GuardianReauthPolicy {
         if (previous == GuardianFocusSurface.CURBOX_DIALOG &&
             next == GuardianFocusSurface.CURBOX_CONTENT
         ) return false
-        if (previous == GuardianFocusSurface.ONE_SHOT_SYSTEM_RESULT &&
-            next == GuardianFocusSurface.CURBOX_CONTENT
-        ) return false
         return next == GuardianFocusSurface.EXTERNAL_APP ||
             next == GuardianFocusSurface.EXTERNAL_SYSTEM ||
             next == GuardianFocusSurface.UNKNOWN
@@ -108,7 +104,6 @@ object GuardianReauthPolicy {
 class GuardianAuthSession {
     private var authenticated = false
     private var currentSurface = GuardianFocusSurface.CURBOX_CONTENT
-    private var oneShotSystemResult = false
 
     fun isAuthenticated(hasPassword: Boolean): Boolean = !hasPassword || authenticated
 
@@ -121,25 +116,13 @@ class GuardianAuthSession {
     fun clear() {
         authenticated = false
         currentSurface = GuardianFocusSurface.CURBOX_CONTENT
-        oneShotSystemResult = false
-    }
-
-    fun markOneShotSystemResult() {
-        oneShotSystemResult = true
-        currentSurface = GuardianFocusSurface.ONE_SHOT_SYSTEM_RESULT
     }
 
     fun transition(next: GuardianFocusSurface, hasPassword: Boolean): Boolean {
-        val preserveOneShot = oneShotSystemResult &&
-            next == GuardianFocusSurface.CURBOX_CONTENT
-        val requires = if (preserveOneShot) {
-            false
-        } else {
+        val requires =
             GuardianReauthPolicy.requiresReauthentication(hasPassword, currentSurface, next)
-        }
         if (requires) authenticated = false
         currentSurface = next
-        if (next != GuardianFocusSurface.ONE_SHOT_SYSTEM_RESULT) oneShotSystemResult = false
         return requires
     }
 }

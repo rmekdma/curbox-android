@@ -54,11 +54,11 @@ import neth.iecal.curbox.databinding.FragmentAllAppUsageBinding
 import neth.iecal.curbox.ui.activity.FragmentActivity
 import neth.iecal.curbox.ui.activity.SelectAppsActivity
 import neth.iecal.curbox.ui.fragments.installation.onboarding.OnboardingFragment
+import neth.iecal.curbox.ui.activity.runInGuardianSession
 import neth.iecal.curbox.ui.widgets.ReelsWidgetProvider
 import neth.iecal.curbox.ui.widgets.ScreentimeWidgetProvider
 import neth.iecal.curbox.utils.ColorUtils
 import neth.iecal.curbox.utils.DataStoreManager
-import neth.iecal.curbox.utils.GuardianSessionRegistry
 import neth.iecal.curbox.utils.PermissionUtils
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.UsageStatsHelper
@@ -100,28 +100,29 @@ class AllAppsUsageFragment : Fragment() {
 
         private val createCsvLauncher =
             registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-                GuardianSessionRegistry.completeOneShotSystemResult()
                 uri?.let {
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        try {
-                            requireContext().contentResolver.openOutputStream(it)?.use { stream ->
-                                stream.write(csvDataToExport.toByteArray())
-                            }
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(
-                                    requireContext(),
-                                    getString(R.string.data_exported_successfully),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        } catch (e: Exception) {
-                            Log.e("ExportCSV", "Error writing file", e)
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(
-                                    requireContext(),
-                                    getString(R.string.failed_to_export_data),
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                    runInGuardianSession {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            try {
+                                requireContext().contentResolver.openOutputStream(it)?.use { stream ->
+                                    stream.write(csvDataToExport.toByteArray())
+                                }
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(
+                                        requireContext(),
+                                        getString(R.string.data_exported_successfully),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            } catch (e: Exception) {
+                                Log.e("ExportCSV", "Error writing file", e)
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(
+                                        requireContext(),
+                                        getString(R.string.failed_to_export_data),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
                         }
                     }
@@ -550,7 +551,6 @@ class AllAppsUsageFragment : Fragment() {
                     requireActivity().window.addFlags(
                         android.view.WindowManager.LayoutParams.FLAG_SECURE
                     )
-                    GuardianSessionRegistry.markOneShotSystemResult()
                     createCsvLauncher.launch(name)
                 }
             }

@@ -24,6 +24,23 @@ class GuardianGateAccess {
         authorized && (!hasPassword || sessionAuthenticated)
 }
 
+/** Holds at most one action until the guardian is let back in. */
+class GuardianPendingAction {
+    private var held: (() -> Unit)? = null
+
+    /** Runs [action] now if [sessionValid]. Otherwise holds it in place of any held action. */
+    fun submit(sessionValid: Boolean, action: () -> Unit) {
+        if (sessionValid) action() else held = action
+    }
+
+    /** Call only after protected content was shown again. A held action runs once. */
+    fun onContentRevealed() {
+        val action = held ?: return
+        held = null
+        action()
+    }
+}
+
 /** View and window adapter for [GuardianGateAccess]. */
 class GuardianActivityGate(
     window: Window,

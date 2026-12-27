@@ -22,7 +22,6 @@ object GuardianSessionRegistry {
     private var ownedDialogActive = false
     private var ownedDialogDepth = 0
     private var internalChildActive = false
-    private var oneShotSystemResultPending = false
     private var startedCurboxActivityCount = 0
 
     @Synchronized
@@ -67,7 +66,7 @@ object GuardianSessionRegistry {
         if (!isCurboxActivity) return
         startedCurboxActivityCount = (startedCurboxActivityCount - 1).coerceAtLeast(0)
         discardExpiredTokens()
-        if (startedCurboxActivityCount == 0 && !oneShotSystemResultPending) {
+        if (startedCurboxActivityCount == 0) {
             session.transition(GuardianFocusSurface.EXTERNAL_APP, hasPassword = true)
         }
     }
@@ -138,9 +137,7 @@ object GuardianSessionRegistry {
         isFinishing: Boolean = false
     ): Boolean {
         discardExpiredTokens()
-        if (oneShotSystemResultPending ||
-            pendingInternalToken?.second.orZero() >= System.currentTimeMillis()
-        ) return true
+        if (pendingInternalToken?.second.orZero() >= System.currentTimeMillis()) return true
         if (isInternalActivity && isFinishing &&
             pendingInternalReturnToken?.second.orZero() >= System.currentTimeMillis()
         ) return true
@@ -158,9 +155,7 @@ object GuardianSessionRegistry {
     @Synchronized
     fun markExternalSystemScreen() {
         discardExpiredTokens()
-        if (oneShotSystemResultPending ||
-            pendingInternalToken?.isStillValid() == true
-        ) return
+        if (pendingInternalToken?.isStillValid() == true) return
         pendingInternalReturnToken = null
         pendingOwnedTransitionToken = null
         ownedDialogActive = false
@@ -176,9 +171,7 @@ object GuardianSessionRegistry {
         isInternalActivity: Boolean = false
     ): Boolean {
         discardExpiredTokens()
-        if (oneShotSystemResultPending ||
-            pendingInternalToken?.isStillValid() == true
-        ) return false
+        if (pendingInternalToken?.isStillValid() == true) return false
         if (!isInternalActivity && internalChildActive) return false
         if (ownedDialogActive) return false
         if (startedCurboxActivityCount > 0) return false
@@ -231,22 +224,6 @@ object GuardianSessionRegistry {
     }
 
     @Synchronized
-    fun markOneShotSystemResult() {
-        oneShotSystemResultPending = true
-        session.markOneShotSystemResult()
-    }
-
-    @Synchronized
-    fun completeOneShotSystemResult() {
-        if (!oneShotSystemResultPending) return
-        oneShotSystemResultPending = false
-        session.transition(GuardianFocusSurface.CURBOX_CONTENT, hasPassword = true)
-    }
-
-    @Synchronized
-    fun isAwaitingOneShotSystemResult(): Boolean = oneShotSystemResultPending
-
-    @Synchronized
     fun markOwnedDialogShown() {
         ownedDialogDepth += 1
         ownedDialogActive = true
@@ -274,7 +251,6 @@ object GuardianSessionRegistry {
         ownedDialogActive = false
         ownedDialogDepth = 0
         internalChildActive = false
-        oneShotSystemResultPending = false
         startedCurboxActivityCount = 0
     }
 

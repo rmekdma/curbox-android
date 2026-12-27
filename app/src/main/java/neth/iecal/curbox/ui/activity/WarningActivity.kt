@@ -34,7 +34,6 @@ import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
 import neth.iecal.curbox.databinding.DialogWarningOverlayBinding
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.FocusGoalProgress
-import neth.iecal.curbox.utils.GuardianSessionRegistry
 import neth.iecal.curbox.utils.grantedUnlockMinutes
 import java.util.Calendar
 import kotlin.random.Random
@@ -57,6 +56,7 @@ class WarningActivity : AppCompatActivity() {
     private var vibrator: Vibrator? = null
 
     private var isQrScanned = false
+    private var isAwaitingScanResult = false
     private var isNfcScanned = false
     private var nfcReaderActive = false
     private var nfcTapDialog: AlertDialog? = null
@@ -71,7 +71,7 @@ class WarningActivity : AppCompatActivity() {
     private val barcodeLauncher = registerForActivityResult(
         ScanContract()
     ) { result ->
-        GuardianSessionRegistry.completeOneShotSystemResult()
+        isAwaitingScanResult = false
         if (result.contents == null) {
             Toast.makeText(this@WarningActivity, R.string.warning_cancelled, Toast.LENGTH_LONG).show()
         } else {
@@ -336,7 +336,7 @@ class WarningActivity : AppCompatActivity() {
                 options.setBarcodeImageEnabled(true)
                 options.setCaptureActivity(neth.iecal.curbox.ui.activity.PortraitCaptureActivity::class.java)
                 window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                GuardianSessionRegistry.markOneShotSystemResult()
+                isAwaitingScanResult = true
                 barcodeLauncher.launch(options)
                 return@setOnClickListener
             }
@@ -649,8 +649,7 @@ class WarningActivity : AppCompatActivity() {
         super.onStop()
         if (WarningActivityStopPolicy.shouldFinish(
                 isChangingConfigurations = isChangingConfigurations,
-                isAwaitingOneShotSystemResult =
-                    GuardianSessionRegistry.isAwaitingOneShotSystemResult()
+                isAwaitingScanResult = isAwaitingScanResult
             )
         ) {
             finish()

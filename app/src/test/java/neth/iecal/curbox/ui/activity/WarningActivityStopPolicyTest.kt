@@ -10,7 +10,7 @@ class WarningActivityStopPolicyTest {
         assertTrue(
             WarningActivityStopPolicy.shouldFinish(
                 isChangingConfigurations = false,
-                isAwaitingOneShotSystemResult = false
+                isAwaitingScanResult = false
             )
         )
     }
@@ -20,7 +20,7 @@ class WarningActivityStopPolicyTest {
         assertFalse(
             WarningActivityStopPolicy.shouldFinish(
                 isChangingConfigurations = false,
-                isAwaitingOneShotSystemResult = true
+                isAwaitingScanResult = true
             )
         )
     }
@@ -30,7 +30,7 @@ class WarningActivityStopPolicyTest {
         assertFalse(
             WarningActivityStopPolicy.shouldFinish(
                 isChangingConfigurations = true,
-                isAwaitingOneShotSystemResult = false
+                isAwaitingScanResult = false
             )
         )
     }

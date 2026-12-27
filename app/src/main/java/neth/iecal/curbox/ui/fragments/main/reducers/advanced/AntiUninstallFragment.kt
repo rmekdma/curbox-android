@@ -31,7 +31,7 @@ import neth.iecal.curbox.data.models.AntiUninstallMode
 import neth.iecal.curbox.utils.AntiUninstallManager
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.GuardianOwnedDialog
-import neth.iecal.curbox.utils.GuardianSessionRegistry
+import neth.iecal.curbox.ui.activity.runInGuardianSession
 import neth.iecal.curbox.utils.ViewUtils
 import java.util.concurrent.TimeUnit
 
@@ -86,11 +86,12 @@ class AntiUninstallFragment : Fragment() {
     private val adminLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        GuardianSessionRegistry.completeOneShotSystemResult()
-        if (AntiUninstallManager.isAdminActive(requireContext())) {
-            enableProtection()
-        } else {
-            Toast.makeText(requireContext(), R.string.anti_uninstall_admin_needed, Toast.LENGTH_LONG).show()
+        runInGuardianSession {
+            if (AntiUninstallManager.isAdminActive(requireContext())) {
+                enableProtection()
+            } else {
+                Toast.makeText(requireContext(), R.string.anti_uninstall_admin_needed, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -281,7 +282,6 @@ class AntiUninstallFragment : Fragment() {
         requireActivity().window.addFlags(
             android.view.WindowManager.LayoutParams.FLAG_SECURE
         )
-        GuardianSessionRegistry.markOneShotSystemResult()
         adminLauncher.launch(intent)
     }
 
