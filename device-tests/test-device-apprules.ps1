@@ -154,15 +154,12 @@ try {
     $uiDump = Dump-UI
 
     $hasConditionNotMet = $uiDump -match "사용 조건 미달" -or $uiDump -match "Usage condition not met"
-    $hasTimeExhausted = $uiDump -match "사용 가능 시간 소진" -or $uiDump -match "Available time exhausted"
     $hasProgressOrShortfall = $uiDump -match "• [0-9]+m/[0-9]+m" -or $uiDump -match "부족" -or $uiDump -match "needed"
 
     if ($hasConditionNotMet) {
         Write-Success "Lock Screen displays '사용 조건 미달 (Usage condition not met)'!"
-    } elseif ($hasTimeExhausted) {
-        Write-Success "Lock Screen displays '사용 가능 시간 소진 (Available time exhausted)'!"
     } else {
-        Write-Fail "Lock Screen does not display an expected denial reason."
+        Write-Fail "Lock Screen does not display '사용 조건 미달'."
     }
 
     if ($hasProgressOrShortfall) {
@@ -171,7 +168,7 @@ try {
         Write-Fail "Lock Screen does not display progress / shortfall details."
     }
 
-    if ($isGuardianTop -and ($hasConditionNotMet -or $hasTimeExhausted) -and $hasProgressOrShortfall) {
+    if ($isGuardianTop -and $hasConditionNotMet -and $hasProgressOrShortfall) {
         Write-Host "`n>>> [TOTAL TEST RESULT: PASS] Lock screen & App rule enforcement verified successfully! <<<`n" -ForegroundColor Green
     } else {
         Write-Host "`n>>> [TOTAL TEST RESULT: FAIL] Verification failed! <<<`n" -ForegroundColor Red
