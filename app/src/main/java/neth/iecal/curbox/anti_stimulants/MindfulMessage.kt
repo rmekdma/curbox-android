@@ -7,6 +7,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.collectLatestFeatureSettings
 import neth.iecal.curbox.services.featureScope
@@ -26,6 +27,7 @@ class MindfulMessage {
     private lateinit var service: BaseBlockingService
     private lateinit var overlayManager: MindfulMessageOverlayManager
     private val scope = featureScope(Dispatchers.IO)
+    private var settingsJob: Job? = null
     private var config = MindfulMessageConfig()
     private var currentPkg: String? = null
 
@@ -60,7 +62,8 @@ class MindfulMessage {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
-        scope.launch {
+        settingsJob?.cancel()
+        settingsJob = scope.launch {
             collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 config = settings.mindfulMessageConfig
             }
@@ -97,6 +100,7 @@ class MindfulMessage {
     }
 
     fun onDestroy() {
+        settingsJob?.cancel()
         try {
             service.unregisterReceiver(intentReceiver)
         } catch(e: Exception) {}

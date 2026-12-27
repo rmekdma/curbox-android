@@ -20,7 +20,6 @@ import neth.iecal.curbox.services.AppBlockerService
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.AntiUninstallManager
 import neth.iecal.curbox.utils.getDefaultLauncherPackageName
-import java.util.Locale
 
 private const val SETTINGS_PACKAGE = "com.android.settings"
 
@@ -72,7 +71,6 @@ class AntiUninstallBlocker(
     private var settingsJob: kotlinx.coroutines.Job? = null
     private val scope = featureScope(Dispatchers.IO)
 
-    private var foundCount = 0
     fun setupBlocker(service: BaseBlockingService) {
         if (service !is AppBlockerService) return
         this.service = service
@@ -178,24 +176,6 @@ class AntiUninstallBlocker(
             }
         } finally {
             NodeFinder.recycle(source)
-        }
-    }
-    private fun traverseNodesForKeywords(node: AccessibilityNodeInfo?) {
-        if (node == null) {
-            return
-        }
-
-        if (node.getClassName() != null && node.getClassName() == "android.widget.TextView") {
-            val nodeText = node.text.toString() + node.contentDescription.toString()
-            val textContent = nodeText.toString().lowercase(Locale.getDefault())
-            if(textContent.contains("curbox")){
-                foundCount++
-            }
-        }
-
-        for (i in 0..<node.getChildCount()) {
-            val childNode = node.getChild(i)
-            traverseNodesForKeywords(childNode)
         }
     }
 

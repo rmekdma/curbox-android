@@ -8,7 +8,7 @@
     <string name="minutes">minuti</string>
     <string name="app_icon">app_icon</string>
 
-    <string name="admin_permission_desc">Protezione anti-disinstallazione di Curbox</string>
+    <string name="admin_permission_desc">Protezione antimanomissione di Curbox</string>
     <string name="close">Chiudi</string>
     <string name="proceed">Continua</string>
     <string name="cancel">Annulla</string>
@@ -82,12 +82,10 @@
     </string>
     <string name="grayscale_filter">Filtro scala di grigi</string>
     <string name="reduce_visual_stimulation">Riduci la stimolazione visiva</string>
-    <string name="fuel_the_developer">Offri un caffè allo sviluppatore ☕</string>
-    <string name="hello_this_is_nethical_the_creator">
-        Ciao, sono Nethical, il creatore di Curbox. Ho 17 anni e frequento il liceo, con una grande passione per la tecnologia e i computer. Qualche anno fa non riuscivo a trovare una soluzione gratuita per bloccare le app che soddisfacesse davvero le mie esigenze, quindi ho deciso di crearne una io stesso. Se trovi Curbox utile, considera anche una piccola donazione per supportarne lo sviluppo continuo. Grazie!
-    </string>
+    <string name="fuel_the_developer">Informazioni sullo sviluppatore ☕</string>
+    <string name="hello_this_is_nethical_the_creator">Ciao, sono Nethical, la persona dietro Curbox. Ho 18 anni, ho appena finito il liceo e sono un po\' ossessionato dalla tecnologia, dall\'arte e dal creare cose belle da zero. Tempo fa cercavo un\'app gratuita per bloccare le app che facesse davvero quello che volevo. Niente ci andava vicino, così ne ho creata una io. Curbox è quell\'app, e ci lavoro quasi ogni giorno da più di due anni. Sono felice che tu sia qui. Spero che ti aiuti a riprenderti il tuo tempo.</string>
     <string name="support_the_project">Supporta il progetto ↗</string>
-    <string name="join_the_focus_pack">Unisciti al Focus Pack 🐾</string>
+    <string name="join_the_focus_pack">Unisciti al Focus Pack</string>
     <string name="dont_fix_your_screen_time_alone">
         Non affrontare da solo il problema del tempo sullo schermo. Unisciti al nostro Discord di persone con gli stessi obiettivi, che si aiutano a vicenda e condividono strategie per migliorare la concentrazione.
     </string>

@@ -15,10 +15,11 @@ import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.FocusStatsEntity
 import neth.iecal.curbox.data.models.LegacyAppRuleMigration
 import neth.iecal.curbox.hardcoded.allScripts
-import neth.iecal.curbox.trackers.ReelsCountTracker
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.DndHelper
 import neth.iecal.curbox.utils.TimeTools
+import neth.iecal.curbox.utils.UsageStatsHelper
+import neth.iecal.curbox.utils.getDefaultLauncherPackageName
 import kotlinx.coroutines.flow.first
 
 /**
@@ -172,7 +173,6 @@ object CurboxApiCommands {
 
     private suspend fun setReelCounter(context: Context, dataStore: DataStoreManager, enable: Boolean) {
         dataStore.updateReelCounterState(enable)
-        broadcast(context, ReelsCountTracker.INTENT_ACTION_REFRESH_REEL_COUNTER)
     }
 
     /** Reads a state for a query. Returns the values the client can read, or null if unknown. */
@@ -197,11 +197,10 @@ object CurboxApiCommands {
             }
 
             ApiState.SCREENTIME_TODAY -> {
-                val settings = dataStore.settings.first()
-                val ignored = settings.usageTrackerIgnoredApps.toSet()
-                val today = TimeTools.getCurrentDate()
-                val totalMs = AppDatabase.getInstance(app).appUsageDao().getForDate(today)
-                    .filter { it.packageName !in ignored }
+                val ignored = dataStore.settings.first().usageTrackerIgnoredApps +
+                    listOfNotNull(getDefaultLauncherPackageName(app.packageManager))
+                val totalMs = UsageStatsHelper(app).getForegroundStatsForCurrentUseDay()
+                    .filter { it.totalTime >= 1_000 && it.packageName !in ignored }
                     .sumOf { it.totalTime }
                 val minutes = (totalMs / 60_000L).toString()
                 mapOf(CurboxApiContract.VAR_SCREENTIME to minutes)

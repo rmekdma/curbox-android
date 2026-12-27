@@ -47,11 +47,28 @@ class FocusModeSiteTest {
         pressesAfterEach(focusedPackage = OTHER_APP, "allowed.invalid/page", "$BLOCKED_SITE/page")
     )
 
+    /** Neither Back nor Home closes picture in picture, so the window itself must be closed. */
+    @Test
+    fun startingFocusModeClosesABlockedSiteInPictureInPictureOnly() {
+        pressesAfterEach(
+            focusedPackage = OTHER_APP,
+            sitesInPictureInPicture = mapOf(7 to "$BLOCKED_SITE/page", 8 to "allowed.invalid/page")
+        ) { service ->
+            assertEquals("closed windows", setOf(7), service.closedWindows.flatten().toSet())
+            assertEquals("presses", emptyList<String>(), service.presses.toList())
+        }
+    }
+
     private fun pressesFor(focusedPackage: String, site: String): List<String> =
         pressesAfterEach(focusedPackage, site).map { it.substringAfter(": ") }
 
     /** For each of [sites], shown one after the other, the site and what focus mode pressed for it. */
-    private fun pressesAfterEach(focusedPackage: String, vararg sites: String): List<String> {
+    private fun pressesAfterEach(
+        focusedPackage: String,
+        vararg sites: String,
+        sitesInPictureInPicture: Map<Int, String> = emptyMap(),
+        afterStart: (RecordingService) -> Unit = {}
+    ): List<String> {
         val before = runBlocking { store.data.first() }
         val group = ManualFocusGroup(
             groupId = UUID.randomUUID().toString(),
@@ -73,11 +90,12 @@ class FocusModeSiteTest {
             instrumentation.runOnMainSync {
                 service = RecordingService(focusedPackage).apply { attach(context) }
                 blocker = FocusModeBlocker()
-                blocker.setupFocusMode(service)
+                blocker.setupFocusMode(service, sitesInPictureInPicture = { sitesInPictureInPicture })
                 blocker.setupReceivers()
             }
             try {
                 SystemClock.sleep(SETTINGS_READ_MS)
+                afterStart(service)
                 return sites.map { site ->
                     service.presses.clear()
                     blocker.onWebsiteSeen(BROWSER, site)
@@ -102,8 +120,13 @@ class FocusModeSiteTest {
     /** A service that is not connected, with [focusedPackage] in front. */
     private class RecordingService(private val focusedPackage: String) : AppBlockerService() {
         val presses = CopyOnWriteArrayList<String>()
+        val closedWindows = CopyOnWriteArrayList<Set<Int>>()
 
         fun attach(context: Context) = attachBaseContext(context)
+
+        override fun closePictureInPictureWindows(windowIds: Set<Int>) {
+            closedWindows += windowIds
+        }
 
         override fun pressBack() {
             presses += "back"

@@ -15,6 +15,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 class DataStoreGuardianWriteTest {
     @Test
@@ -298,5 +300,61 @@ class DataStoreGuardianWriteTest {
                 lastSettledUseDayId = "day"
             )
         )
+    }
+
+    // 2026-09-20 is a Sunday, day 0.
+    private val sunday = "2026-09-20"
+    private val sundayNoonMs = LocalDateTime.of(2026, 9, 20, 12, 0)
+        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+    private fun settingsWithPool(rule: AppRule) = Settings(
+        appRuleSnapshot = AppRuleSnapshot(appRules = listOf(rule)),
+        appRuleRolloverState = AppRuleRolloverState(
+            pools = mapOf("rule" to RuleRolloverPool(ruleId = "rule", accumulatedMinutes = 30L))
+        )
+    )
+
+    private fun spendTenMinutes(current: Settings) = GuardianAccumulatedTimeWrite.nextSettings(
+        current = current,
+        password = "",
+        ruleId = "rule",
+        useDayId = sunday,
+        approvedMinutes = 10L,
+        expectedUseDayGenerationStartedAtMs = current.useDayGenerationStartedAtMs,
+        grantedAtMs = sundayNoonMs,
+        transactionNowMs = sundayNoonMs
+    )
+
+    @Test
+    fun accumulatedTimeIsSpentOnAnUnlockDay() {
+        val current = settingsWithPool(
+            AppRule(id = "rule", rolloverEnabled = true, unlockDays = setOf(0))
+        )
+
+        val next = spendTenMinutes(current)
+
+        assertEquals(20L, next.appRuleRolloverState.poolFor("rule").accumulatedMinutes)
+        val grant = next.appRuleOverrideState.grants.single()
+        assertEquals(10 * 60_000L, grant.grantedMillis)
+        assertTrue(grant.isFromAccumulatedPool)
+    }
+
+    @Test
+    fun accumulatedTimeStaysWhenTheRuleStoppedOfferingItAfterTheScreenOpened() {
+        val notOffering = mapOf(
+            "the day became an accrual day" to
+                AppRule(id = "rule", rolloverEnabled = true, unlockDays = setOf(1)),
+            "rollover was turned off" to
+                AppRule(id = "rule", rolloverEnabled = false, unlockDays = setOf(0)),
+            "guardian extra time was turned off" to AppRule(
+                id = "rule", rolloverEnabled = true, unlockDays = setOf(0), guardianExtraTimeAllowed = false
+            ),
+            "the rule was turned off" to
+                AppRule(id = "rule", rolloverEnabled = true, unlockDays = setOf(0), isActive = false)
+        )
+        notOffering.forEach { (reason, rule) ->
+            val current = settingsWithPool(rule)
+            assertEquals(reason, current, spendTenMinutes(current))
+        }
     }
 }

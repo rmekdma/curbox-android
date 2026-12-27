@@ -8,10 +8,10 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.ui.views.WeeklyBarGraphView
 import neth.iecal.curbox.utils.TimeTools
+import neth.iecal.curbox.utils.UsageStatsHelper
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
@@ -21,7 +21,7 @@ import java.util.*
 
 class WebsiteUsageViewModel(application: Application, private val packageName: String) : AndroidViewModel(application) {
 
-    private val websiteStatsDao = AppDatabase.getInstance(application).websiteStatsDao()
+    private val usageStatsHelper = UsageStatsHelper(application)
     private val isSynced = packageName == neth.iecal.curbox.data.sync.SYNCED_WEB_PACKAGE
 
     private suspend fun websitesForDate(date: LocalDate, dateString: String): List<WebsiteStatsEntity> {
@@ -30,7 +30,7 @@ class WebsiteUsageViewModel(application: Application, private val packageName: S
                 .map { (domain, ms) -> WebsiteStatsEntity(dateString, packageName, domain, domain, ms, 0L) }
                 .sortedByDescending { it.totalTime }
         } else {
-            websiteStatsDao.getStatsForDate(dateString).filter { it.packageName == packageName && it.isWebsite() }
+            usageStatsHelper.getWebsiteStatsForUseDay(date).filter { it.packageName == packageName && it.isWebsite() }
         }
     }
 
@@ -104,7 +104,7 @@ class WebsiteUsageViewModel(application: Application, private val packageName: S
         _selectedDayIndex.value = index
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
-            val weekStart = getWeekStart(_weekOffset.value ?: 0)
+            val weekStart = getWeekStart(currentUseDay(), _weekOffset.value ?: 0)
             val selectedDate = weekStart.plusDays(index.toLong())
             loadDayStats(selectedDate)
             withContext(Dispatchers.Main) { _isLoading.value = false }
@@ -116,10 +116,10 @@ class WebsiteUsageViewModel(application: Application, private val packageName: S
             withContext(Dispatchers.Main) { _isLoading.value = true }
 
             val offset = withContext(Dispatchers.Main) { _weekOffset.value ?: 0 }
-            val weekStart = getWeekStart(offset)
+            val today = currentUseDay()
+            val weekStart = getWeekStart(today, offset)
             val weekEnd = weekStart.plusDays(6)
 
-            val today = LocalDate.now()
             val isCurrentWeek = offset == 0
 
             withContext(Dispatchers.Main) {
@@ -163,8 +163,7 @@ class WebsiteUsageViewModel(application: Application, private val packageName: S
     }
 
     private suspend fun loadDayStats(date: LocalDate) {
-        val today = LocalDate.now()
-        val isToday = date == today
+        val isToday = date == currentUseDay()
         val sublabel = if (isToday) "TOTAL TODAY" else "TOTAL · ${date.format(dayLabelFormatter)}"
 
         val dateString = TimeTools.dayKey(date)
@@ -178,8 +177,11 @@ class WebsiteUsageViewModel(application: Application, private val packageName: S
         }
     }
 
-    private fun getWeekStart(offset: Int): LocalDate {
-        return LocalDate.now()
+    private suspend fun currentUseDay(): LocalDate =
+        LocalDate.parse(usageStatsHelper.useDayCalculator().idAt(System.currentTimeMillis()))
+
+    private fun getWeekStart(today: LocalDate, offset: Int): LocalDate {
+        return today
             .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
             .plusWeeks(offset.toLong())
     }

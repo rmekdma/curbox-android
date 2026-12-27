@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import neth.iecal.curbox.ui.views.WeeklyBarGraphView
 import neth.iecal.curbox.utils.UsageStatsHelper
+import neth.iecal.curbox.utils.UseDayCalculator
 import neth.iecal.curbox.utils.getDefaultLauncherPackageName
 import java.util.concurrent.ConcurrentHashMap
 import java.time.DayOfWeek
@@ -34,7 +35,6 @@ class AllAppsUsageViewModel(application: Application) : AndroidViewModel(applica
 
     private val usageStatsHelper = UsageStatsHelper(application)
     private val packageManager = application.packageManager
-    private val websiteStatsDao = AppDatabase.getInstance(application).websiteStatsDao()
     private val reelUsageStatsDao = AppDatabase.getInstance(application).reelUsageStatsDao()
 
     // Search keywords typed in the URL bar get stored with the raw text as the domain.
@@ -109,6 +109,8 @@ class AllAppsUsageViewModel(application: Application) : AndroidViewModel(applica
     private var loadJob: Job? = null
     private var loadGeneration = 0L
     private val _loadedStatsDate = MutableLiveData<LocalDate?>(null)
+    @Volatile
+    private var useDayCalculator: UseDayCalculator? = null
 
     fun initialize() {
         if (hasLoadedOnce) return
@@ -157,7 +159,7 @@ class AllAppsUsageViewModel(application: Application) : AndroidViewModel(applica
                 if (!isCurrentLoad(generation)) return@withContext
                 _isLoading.value = true
             }
-            val weekStart = getWeekStart(_weekOffset.value ?: 0)
+            val weekStart = getWeekStart(currentUseDay(), _weekOffset.value ?: 0)
             val selectedDate = weekStart.plusDays(index.toLong())
             loadDayStats(selectedDate, generation)
             withContext(Dispatchers.Main) {
@@ -174,12 +176,14 @@ class AllAppsUsageViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    /** Current-use-day reset is destructive; only the present calendar-day screen may expose it. */
-    fun isCurrentCalendarDaySelected(): Boolean {
-        val index = _selectedDayIndex.value ?: return false
-        val weekStart = getWeekStart(_weekOffset.value ?: 0)
-        val selectedDate = weekStart.plusDays(index.toLong())
-        return selectedDate == LocalDate.now() && _loadedStatsDate.value == selectedDate
+    /**
+     * The window of the use day on screen while it is the current one, else null. A usage reset
+     * always clears the current use day, so only its own screen may offer the reset.
+     */
+    fun resettableUseDayWindow(): LongRange? {
+        val loaded = _loadedStatsDate.value ?: return null
+        val window = useDayCalculator?.windowFor(loaded.toString()) ?: return null
+        return window.takeIf { System.currentTimeMillis() in it }
     }
 
     // A user asked refresh: drop the cached day stats so the system's freshest
@@ -231,10 +235,10 @@ class AllAppsUsageViewModel(application: Application) : AndroidViewModel(applica
         }
 
         val offset = withContext(Dispatchers.Main) { _weekOffset.value ?: 0 }
-        val weekStart = getWeekStart(offset)
+        val today = currentUseDay()
+        val weekStart = getWeekStart(today, offset)
         val weekEnd = weekStart.plusDays(6)
 
-        val today = LocalDate.now()
         val isCurrentWeek = offset == 0
 
         withContext(Dispatchers.Main) {
@@ -299,8 +303,7 @@ class AllAppsUsageViewModel(application: Application) : AndroidViewModel(applica
         val appStats = if (remoteApps.isEmpty()) stats else mergeRemoteApps(stats, remoteApps)
 
         preloadAppMetadata(appStats.map { it.packageName })
-        val today = LocalDate.now()
-        val isToday = date == today
+        val isToday = date == currentUseDay()
 
         val sublabel = if (isToday) {
             "TOTAL TODAY"
@@ -309,7 +312,7 @@ class AllAppsUsageViewModel(application: Application) : AndroidViewModel(applica
         }
 
         val dateString = neth.iecal.curbox.utils.TimeTools.dayKey(date)
-        val websiteStats = websiteStatsDao.getStatsForDate(dateString).filter { it.isWebsite() }
+        val websiteStats = usageStatsHelper.getWebsiteStatsForUseDay(date).filter { it.isWebsite() }
         val reelUsageStats = reelUsageStatsDao.getForDate(dateString)
 
         // Fold in website usage synced from other devices (e.g. the browser
@@ -398,15 +401,21 @@ class AllAppsUsageViewModel(application: Application) : AndroidViewModel(applica
         return merged
     }
 
-    private fun getWeekStart(offset: Int): LocalDate {
-        return LocalDate.now()
+    private suspend fun currentUseDay(): LocalDate {
+        val calculator = usageStatsHelper.useDayCalculator()
+        useDayCalculator = calculator
+        return LocalDate.parse(calculator.idAt(System.currentTimeMillis()))
+    }
+
+    private fun getWeekStart(today: LocalDate, offset: Int): LocalDate {
+        return today
             .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
             .plusWeeks(offset.toLong())
     }
 
     private suspend fun getStatsForDay(date: LocalDate): List<AllAppsUsageFragment.Stat> {
         dayStatsCache[date]?.let { return it }
-        val stats = usageStatsHelper.getForegroundStatsByDay(date)
+        val stats = usageStatsHelper.getForegroundStatsForUseDay(date)
         dayStatsCache[date] = stats
         return stats
     }

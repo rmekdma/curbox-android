@@ -3,7 +3,6 @@ function Test-ApprovedLearningApk([string]$ExpectedHash, [string]$ArtifactHash, 
     return ($ExpectedHash -match '^[0-9a-fA-F]{64}$' -and $ArtifactHash -eq $ExpectedHash -and
         $InstalledHash -eq $ExpectedHash -and $Signer -eq $expectedSigner -and
         $Manifest.Contains('android:debuggable(0x0101000f)=(type 0x12)0xffffffff') -and
-        $Manifest.Contains('Ticket19DebugAppComponentFactory') -and
         $Manifest.Contains('SyntheticFixtureProvider') -and $Manifest.Contains('neth.iecal.curbox.debug.synthetic.fixture') -and
         $Manifest.Contains('android.permission.DUMP') -and $Dex.Contains('LearningComposition$createApi$1') -and
         $Dex.Contains('SyntheticFixtureProvider') -and $Dex.Contains('neth.iecal.curbox.apitester') -and

@@ -104,7 +104,7 @@ class MindfulMessageOverlayManager(private val context: Context) {
             while (isActive) {
                 // A failed round (a settings or Room read) keeps the old text for one second.
                 containFeatureStep {
-                    val todayStats = withContext(Dispatchers.IO) { usageHelper.getForegroundStatsByRelativeDay(0) }
+                    val todayStats = withContext(Dispatchers.IO) { usageHelper.getForegroundStatsForCurrentUseDay() }
                     val appStat = todayStats.find { it.packageName == pkgName }
 
                     val appUsageToday = TimeTools.formatTime(appStat?.totalTime ?: 0, false)

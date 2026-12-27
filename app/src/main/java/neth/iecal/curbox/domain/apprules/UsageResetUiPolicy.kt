@@ -2,10 +2,11 @@ package neth.iecal.curbox.domain.apprules
 
 /** Pure guards shared by usage reset screens and their completion broadcasts. */
 object UsageResetUiPolicy {
+    /** A screen left open past the reset time must not clear the use day that started since. */
     fun isCurrentResetEligible(
-        resetEligibleEpochDay: Long?,
-        currentEpochDay: Long
-    ): Boolean = resetEligibleEpochDay != null && resetEligibleEpochDay == currentEpochDay
+        shownUseDayWindow: LongRange?,
+        nowMs: Long
+    ): Boolean = shownUseDayWindow != null && nowMs in shownUseDayWindow
 
     fun completionMatchesPackage(
         packageName: String,

@@ -1,21 +1,16 @@
 package neth.iecal.curbox.trackers
 
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.LruCache
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
-import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.FeatureFailures
 import neth.iecal.curbox.services.collectLatestFeatureSettings
-import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.data.db.AppDatabase
@@ -28,17 +23,13 @@ import neth.iecal.curbox.ui.overlay.ReelsOverlayManager
 
 class ReelsCountTracker {
 
-    companion object {
-        const val INTENT_ACTION_REFRESH_REEL_COUNTER = "neth.iecal.curbox.refresh.reel_counter"
-    }
-
     private lateinit var service: BaseBlockingService
     private lateinit var overlayManager: ReelsOverlayManager
     private lateinit var crashLogger: CrashLogger
 
     private val scope = featureScope(Dispatchers.IO)
+    private var settingsJob: Job? = null
     private val mainHandler = Handler(Looper.getMainLooper())
-    // Kept across setups, so a settings refresh does not start the count over.
     private val dailyCount by lazy {
         ReelDailyCount(AppDatabase.getInstance(service).reelStatsDao(), scope)
     }
@@ -65,7 +56,8 @@ class ReelsCountTracker {
         ignored = listOf("com.android.systemui",
             service.packageName,
             "com.google.android.apps.wellbeing")
-        scope.launch {
+        settingsJob?.cancel()
+        settingsJob = scope.launch {
             collectLatestFeatureSettings(service.dataStoreManager.settings) { settings ->
                 isOnDisplayCounter = settings.isReelCounterOn
                 overlayConfig = settings.reelCounterOverlayConfig
@@ -168,38 +160,13 @@ class ReelsCountTracker {
         }
     }
 
-    private val refreshReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            containFeatureStep {
-                when (intent?.action) {
-                    INTENT_ACTION_REFRESH_REEL_COUNTER -> setup(
-                        service,
-                        overlayManager,
-                        reelCountedCallback
-                    )
-                }
-            }
-        }
-    }
-
-    fun setupReceivers() {
-        val filter = IntentFilter().apply {
-            addAction(INTENT_ACTION_REFRESH_REEL_COUNTER)
-        }
-        ContextCompat.registerReceiver(
-            service,
-            refreshReceiver,
-            filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
-    }
-
     fun onDestroy() {
+        // Not the whole scope: a counted video may still be on its way to the database.
+        settingsJob?.cancel()
         postOverlayUpdate {
             overlayManager.removeOverlay()
             overlayManager.binding = null
         }
-        try { service.unregisterReceiver(refreshReceiver) } catch (_: Exception) {}
     }
 
     private fun hideReelCounter() {

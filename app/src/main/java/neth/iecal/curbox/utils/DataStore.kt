@@ -49,6 +49,8 @@ import neth.iecal.curbox.data.models.upgradeLegacyConfig
 import neth.iecal.curbox.data.models.lockedFocusGroup
 import neth.iecal.curbox.data.models.withFocusSession
 import neth.iecal.curbox.data.models.withManualFocusGroups
+import neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides
+import neth.iecal.curbox.domain.apprules.GuardianApprovalSelection
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
 import neth.iecal.curbox.hardcoded.normalized
 import neth.iecal.curbox.services.TemporaryGroupDisableJob
@@ -658,42 +660,20 @@ class DataStoreManager(private val context: Context) {
         var expectedRemainingPool = 0L
         val updated = try {
             settingsDataStore.updateData { current ->
-                val transactionNowMs = System.currentTimeMillis()
-                if (current.useDayGenerationStartedAtMs != expectedUseDayGenerationStartedAtMs ||
-                    ConfigurableUseDayCalculator(resetTime = current.useDayResetTime)
-                        .idAt(transactionNowMs) != useDayId
-                ) return@updateData current
-                if (current.guardianAuthConfig.isConfigured &&
-                    !GuardianPassword.verify(password, current.guardianAuthConfig)
-                ) return@updateData current
-                if (!GuardianDataStoreWriteResult.ruleCanManageExtraTime(current, ruleId)) {
-                    return@updateData current
-                }
-
-                val pool = current.appRuleRolloverState.pools[ruleId]
-                    ?: return@updateData current
-                if (pool.accumulatedMinutes < approvedMinutes) return@updateData current
-
-                val nextPool = pool.copy(accumulatedMinutes = pool.accumulatedMinutes - approvedMinutes)
-                expectedRemainingPool = nextPool.accumulatedMinutes
-                val nextRolloverState = current.appRuleRolloverState.withPool(nextPool)
-
-                val nextOverrides = neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.grant(
-                    neth.iecal.curbox.domain.apprules.AppRuleGuardianOverrides.compact(
-                        current,
-                        useDayId
-                    ),
+                val next = GuardianAccumulatedTimeWrite.nextSettings(
+                    current = current,
+                    password = password,
                     ruleId = ruleId,
                     useDayId = useDayId,
-                    grantedMillis = grantedMillis,
+                    approvedMinutes = approvedMinutes,
+                    expectedUseDayGenerationStartedAtMs = expectedUseDayGenerationStartedAtMs,
                     grantedAtMs = grantedAtMs,
-                    useDayGenerationStartedAtMs = current.useDayGenerationStartedAtMs,
-                    isFromAccumulatedPool = true
+                    transactionNowMs = System.currentTimeMillis()
                 )
-                current.copy(
-                    appRuleRolloverState = nextRolloverState,
-                    appRuleOverrideState = nextOverrides
-                )
+                if (next !== current) {
+                    expectedRemainingPool = next.appRuleRolloverState.poolFor(ruleId).accumulatedMinutes
+                }
+                next
             }.also { guardianApprovalWriteCommitObserverForTest?.invoke(it) }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
@@ -1649,6 +1629,55 @@ internal object GuardianRuleSkipWrite {
             current.useDayGenerationStartedAtMs
         )
         return current.copy(appRuleOverrideState = next)
+    }
+}
+
+/** Spending accumulated guardian extra time, decided on the settings of the write transaction. */
+internal object GuardianAccumulatedTimeWrite {
+    /**
+     * Returns [current] unchanged when the request no longer applies to it. The rule may have
+     * changed after the guardian screen offered the time, so the offer is decided again here.
+     */
+    fun nextSettings(
+        current: Settings,
+        password: String,
+        ruleId: String,
+        useDayId: String,
+        approvedMinutes: Long,
+        expectedUseDayGenerationStartedAtMs: Long,
+        grantedAtMs: Long,
+        transactionNowMs: Long
+    ): Settings {
+        if (current.useDayGenerationStartedAtMs != expectedUseDayGenerationStartedAtMs ||
+            ConfigurableUseDayCalculator(resetTime = current.useDayResetTime)
+                .idAt(transactionNowMs) != useDayId
+        ) return current
+        if (current.guardianAuthConfig.isConfigured &&
+            !GuardianPassword.verify(password, current.guardianAuthConfig)
+        ) return current
+        val pool = current.appRuleRolloverState.pools[ruleId] ?: return current
+        val offer = GuardianApprovalSelection.resolveAccumulatedButtonState(
+            rule = current.appRuleSnapshot.appRules.firstOrNull { it.id == ruleId },
+            pool = pool,
+            useDayId = useDayId
+        )
+        if (!offer.isVisible || offer.accumulatedMinutes < approvedMinutes) return current
+
+        val nextOverrides = AppRuleGuardianOverrides.grant(
+            AppRuleGuardianOverrides.compact(current, useDayId),
+            ruleId = ruleId,
+            useDayId = useDayId,
+            grantedMillis = approvedMinutes * 60_000L,
+            grantedAtMs = grantedAtMs,
+            useDayGenerationStartedAtMs = current.useDayGenerationStartedAtMs,
+            isFromAccumulatedPool = true
+        )
+        return current.copy(
+            appRuleRolloverState = current.appRuleRolloverState.withPool(
+                pool.copy(accumulatedMinutes = pool.accumulatedMinutes - approvedMinutes)
+            ),
+            appRuleOverrideState = nextOverrides
+        )
     }
 }
 

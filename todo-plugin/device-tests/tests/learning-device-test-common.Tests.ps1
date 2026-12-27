@@ -120,7 +120,7 @@ Describe "Learning Device Test Helpers" {
     Context "Approved fake learning APK" {
         It "requires matching hashes, a debug signer, fake markers, and no real endpoint" {
             $hash = "A" * 64
-            $manifest = 'android:debuggable(0x0101000f)=(type 0x12)0xffffffff android:appComponentFactory Ticket19DebugAppComponentFactory SyntheticFixtureProvider neth.iecal.curbox.debug.synthetic.fixture android.permission.DUMP'
+            $manifest = 'android:debuggable(0x0101000f)=(type 0x12)0xffffffff SyntheticFixtureProvider neth.iecal.curbox.debug.synthetic.fixture android.permission.DUMP'
             $dex = 'LearningComposition$createApi$1 SyntheticFixtureProvider neth.iecal.curbox.apitester'
             $signer = '2429a67995d6e0a03312ff8f67d7df53c40dbdeb86e454d62f87d8e8243e4c6a'
             (Test-ApprovedLearningApk $hash $hash $hash $signer $manifest $dex) | Should Be $true

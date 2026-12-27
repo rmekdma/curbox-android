@@ -224,14 +224,19 @@ open class AppBlockerService : BaseBlockingService() {
                 add(Feature.FOCUS_MODE to {
                     focusModeBlocker.setupFocusMode(
                         this@AppBlockerService,
-                        websiteUsageTracker::rereadWebsiteOnScreen
+                        websiteUsageTracker::rereadWebsiteOnScreen,
+                        websiteUsageTracker::sitesInPictureInPicture
                     )
                 })
                 add(Feature.AUTO_DND to { autoDnd.setup(this@AppBlockerService) })
                 add(Feature.REEL_BLOCKER to { reelBlocker.setupBlocker(this@AppBlockerService) })
                 add(Feature.REEL_SCRIPT to { reelScriptRunner.setup(this@AppBlockerService) })
                 add(Feature.KEYWORD_BLOCKER to {
-                    keywordBlocker.setupBlocker(this@AppBlockerService, websiteUsageTracker::recheckAt)
+                    keywordBlocker.setupBlocker(
+                        this@AppBlockerService,
+                        websiteUsageTracker::recheckAt,
+                        websiteUsageTracker::sitesInPictureInPicture
+                    )
                 })
                 add(Feature.GRAYSCALE to { grayScaleFilter.setup(this@AppBlockerService, frontApp) })
                 if (BuildConfig.SUPPORTS_UI_HIDER) {
@@ -301,7 +306,6 @@ open class AppBlockerService : BaseBlockingService() {
                     add(Feature.UI_HIDER to { uiHider.setupReceivers() })
                     add(Feature.NODE_PICKER to { nodePicker.setupReceivers() })
                 }
-                add(Feature.REELS_COUNT to { reelsCountTracker.setupReceivers() })
             },
             onFailure = ::logFeatureSetupFailure
         )

@@ -182,8 +182,12 @@ Returns a JSON object, or `null` when not allowed or the state is unknown.
 | State | JSON fields |
 | --- | --- |
 | `FOCUS_ACTIVE` | `active` ("true"/"false"), `focus_group`, `focus_remaining` (minutes) |
-| `SCREENTIME_TODAY` | `screentime` (minutes today) |
+| `SCREENTIME_TODAY` | `screentime` (minutes today, on this device only) |
 | `REELS_TODAY` | `reels` (count today) |
+
+For `SCREENTIME_TODAY`, the day starts at the daily reset time set in Curbox (04:00 by default), as
+on the usage screen. Time synced from other devices is not included. For `REELS_TODAY`, the day
+starts at midnight.
 
 ```kotlin
 api?.query("SCREENTIME_TODAY") // {"screentime":"73"}

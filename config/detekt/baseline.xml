@@ -73,7 +73,6 @@
     <ID>UnusedImports:SerializedDecisionWorkerSettlementTest.kt$import kotlinx.coroutines.Dispatchers</ID>
     <ID>UnusedImports:SerializedDecisionWorkerSettlementTest.kt$import kotlinx.coroutines.SupervisorJob</ID>
     <ID>UnusedImports:SerializedDecisionWorkerSettlementTest.kt$import neth.iecal.curbox.data.models.AppRuleScope</ID>
-    <ID>UnusedImports:Ticket19ObserverRegistry.kt$import neth.iecal.curbox.domain.apprules.AcceptedRuleRuntimeSnapshot</ID>
     <ID>UnusedImports:UiHider.kt$import android.view.accessibility.AccessibilityNodeInfo</ID>
     <ID>UnusedImports:WebsiteUsageTracker.kt$import android.view.accessibility.AccessibilityNodeInfo</ID>
     <ID>UnusedImports:WebsiteUsageTracker.kt$import kotlin.text.endsWith</ID>
@@ -81,7 +80,6 @@
     <ID>UnusedImports:WeeklyBarGraphView.kt$import androidx.core.graphics.toColor</ID>
     <ID>UnusedParameter:CurboxApiCommands.kt$CurboxApiCommands$context: Context</ID>
     <ID>UnusedParameter:LearningComposition.kt$LearningComposition$context: android.content.Context</ID>
-    <ID>UnusedParameter:Ticket19ObserverRegistry.kt$Ticket19ObserverRegistry$revision: RuntimeRevision</ID>
     <ID>UnusedPrivateClass:AppUsageBreakdown.kt$AppUsageBreakdown$MinutesValueFormatter : ValueFormatter</ID>
     <ID>UnusedPrivateMember:AllAppsUsageFragment.kt$AllAppsUsageFragment$private fun resizeIcon(icon: Drawable, width: Int, height: Int): Drawable</ID>
     <ID>UnusedPrivateMember:AppRuleBlockerDestroyFaultRedTest.kt$AppRuleBlockerDestroyFaultRedTest$private fun awaitAtomicPositive(counter: AtomicInteger): Boolean</ID>
@@ -90,8 +88,6 @@
     <ID>UnusedPrivateMember:AppRuleEvaluator.kt$AppRuleEvaluator$private fun overlapMillis( leftStart: Long, leftEnd: Long, rightStart: Long, rightEnd: Long ): Long</ID>
     <ID>UnusedPrivateMember:ForegroundEvidenceContractTest.kt$ForegroundEvidenceContractTest$private fun assertDeferredPriorCandidate(result: ForegroundEvidenceResult)</ID>
     <ID>UnusedPrivateMember:RestrictionComparator.kt$RestrictionComparator$private fun blockingSetting(type: AppBlockingType, oldJson: String, newJson: String): Boolean</ID>
-    <ID>UnusedPrivateMember:Ticket19ObserverRegistry.kt$Ticket19ObserverRegistry$private fun observeCausalEvaluation( request: DecisionRequest, packageName: String, evaluation: AppRulesEvaluation )</ID>
-    <ID>UnusedPrivateMember:Ticket19ObserverRegistry.kt$Ticket19ObserverRegistry$private fun observeCausalOutcome(outcome: DecisionOutcome)</ID>
     <ID>UnusedPrivateProperty:CoreValuesFragment.kt$CoreValuesFragment$private val viewModel: OnboardingViewModel by activityViewModels()</ID>
     <ID>UnusedPrivateProperty:CrashLogger.kt$CrashLogger$private val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()</ID>
     <ID>UnusedPrivateProperty:OnboardingFragment.kt$OnboardingFragment$// Use activityViewModels so children fragments can share this ViewModel private val viewModel: OnboardingViewModel by activityViewModels()</ID>

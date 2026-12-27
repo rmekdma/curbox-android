@@ -237,7 +237,7 @@ class AppRuleBlockerRecheckTest {
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
-        onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
+        onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 1_000L) }
         assertTrue("the boundary must be registered before the screen turns off", fakeScheduler.hasScheduled(PACKAGE))
         assertTrue("the due wake must enqueue guarded visibility work", onMain { fakeScheduler.triggerWake(PACKAGE) })
         if (screenOffFirst) {
@@ -788,7 +788,7 @@ class AppRuleBlockerRecheckTest {
             shows.get()
         )
 
-        onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
+        onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 1_000L) }
         assertTrue(
             "the recheck must be registered, or the wake below proves nothing",
             scheduler.hasScheduled(PACKAGE)
@@ -2112,27 +2112,12 @@ class AppRuleBlockerRecheckTest {
 
             // Deliver both keyed alarm tokens through the production receiver before the posted
             // screen check runs.
-            val schedulerWakeReceiver =
-                getField(blocker, "schedulerWakeReceiver") as android.content.BroadcastReceiver
             val wakeOrder = initialTokens.keys.sorted()
             val firstPackage = wakeOrder.first()
             val secondPackage = wakeOrder.last()
             val checksPostedBeforeWakes = visibleCallbacks.size
             fun deliverSchedulerWake(packageName: String) {
-                onMain {
-                    schedulerWakeReceiver.onReceive(
-                        service,
-                        Intent("neth.iecal.curbox.blockers.APP_RULE_SCHEDULER_WAKE")
-                            .putExtra(
-                                "neth.iecal.curbox.blockers.EXTRA_SCHEDULER_PACKAGE",
-                                packageName
-                            )
-                            .putExtra(
-                                "neth.iecal.curbox.blockers.EXTRA_SCHEDULER_TOKEN",
-                                initialTokens.getValue(packageName)
-                            )
-                    )
-                }
+                onMain { blocker.onWakeFromScheduler(packageName, initialTokens.getValue(packageName)) }
             }
             deliverSchedulerWake(firstPackage)
             assertTrue(
@@ -2247,7 +2232,7 @@ class AppRuleBlockerRecheckTest {
             installRecordingBlockOverlay(blocker)
             setField(blocker, "setupReady", true)
 
-            onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
+            onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 1_000L) }
             onMain {
                 invokePrivate(
                     blocker,
@@ -2311,21 +2296,13 @@ class AppRuleBlockerRecheckTest {
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
-        onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
+        onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 1_000L) }
         val firstToken = scheduledAlarmToken(blocker)
 
         // An alarm delivered early must retain its absolute due time after all handler posts fail.
         fakeScheduler.currentWallClockMs += 750L
         fakeScheduler.currentElapsedRealtimeMs += 750L
-        val receiver = getField(blocker, "schedulerWakeReceiver") as android.content.BroadcastReceiver
-        onMain {
-            receiver.onReceive(
-                service,
-                Intent("neth.iecal.curbox.blockers.APP_RULE_SCHEDULER_WAKE")
-                    .putExtra("neth.iecal.curbox.blockers.EXTRA_SCHEDULER_PACKAGE", PACKAGE)
-                    .putExtra("neth.iecal.curbox.blockers.EXTRA_SCHEDULER_TOKEN", firstToken)
-            )
-        }
+        onMain { blocker.onWakeFromScheduler(PACKAGE, firstToken) }
 
         postsFail = false
         runPostedChecks(blocker, visibleCallbacks)
@@ -2395,19 +2372,11 @@ class AppRuleBlockerRecheckTest {
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         coordinator.accept(snapshotWithGlobalDeny())
 
-        onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
+        onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 1_000L) }
         val token = scheduledAlarmToken(blocker)
         fakeScheduler.currentWallClockMs += 1_500L
         fakeScheduler.currentElapsedRealtimeMs += 1_500L
-        val receiver = getField(blocker, "schedulerWakeReceiver") as android.content.BroadcastReceiver
-        onMain {
-            receiver.onReceive(
-                service,
-                Intent("neth.iecal.curbox.blockers.APP_RULE_SCHEDULER_WAKE")
-                    .putExtra("neth.iecal.curbox.blockers.EXTRA_SCHEDULER_PACKAGE", PACKAGE)
-                    .putExtra("neth.iecal.curbox.blockers.EXTRA_SCHEDULER_TOKEN", token)
-            )
-        }
+        onMain { blocker.onWakeFromScheduler(PACKAGE, token) }
 
         postsFail = false
         runPostedChecks(blocker, visibleCallbacks)
@@ -2477,20 +2446,12 @@ class AppRuleBlockerRecheckTest {
         val coordinator = getField(blocker, "snapshot") as AppRuleSnapshotCoordinator
         check(coordinator.accept(snapshotDenyingAllFromTenToOneMinutePast()))
 
-        onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
+        onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 1_000L) }
         val token = scheduledAlarmToken(blocker)
 
         wallClockMs += 2_000L
         elapsedRealtimeMs += 2_000L
-        val receiver = getField(blocker, "schedulerWakeReceiver") as android.content.BroadcastReceiver
-        onMain {
-            receiver.onReceive(
-                service,
-                Intent("neth.iecal.curbox.blockers.APP_RULE_SCHEDULER_WAKE")
-                    .putExtra("neth.iecal.curbox.blockers.EXTRA_SCHEDULER_PACKAGE", PACKAGE)
-                    .putExtra("neth.iecal.curbox.blockers.EXTRA_SCHEDULER_TOKEN", token)
-            )
-        }
+        onMain { blocker.onWakeFromScheduler(PACKAGE, token) }
 
         awaitQuiescent(blocker)
         assertTrue(
@@ -2552,21 +2513,13 @@ class AppRuleBlockerRecheckTest {
         coordinator.accept(snapshotWithGlobalDeny())
 
         // Replace the keyed wake so the first token becomes stale and only the second may wake.
-        onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
+        onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 1_000L) }
         val firstToken = scheduledAlarmToken(blocker)
-        onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
+        onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 1_000L) }
         val secondToken = scheduledAlarmToken(blocker)
         assertTrue("replacement must receive a distinct alarm token", firstToken != secondToken)
-        val receiver = getField(blocker, "schedulerWakeReceiver") as android.content.BroadcastReceiver
         fun deliver(token: Long) {
-            onMain {
-                receiver.onReceive(
-                    service,
-                    Intent("neth.iecal.curbox.blockers.APP_RULE_SCHEDULER_WAKE")
-                        .putExtra("neth.iecal.curbox.blockers.EXTRA_SCHEDULER_PACKAGE", PACKAGE)
-                        .putExtra("neth.iecal.curbox.blockers.EXTRA_SCHEDULER_TOKEN", token)
-                )
-            }
+            onMain { blocker.onWakeFromScheduler(PACKAGE, token) }
         }
 
         deliver(firstToken)
@@ -2642,15 +2595,7 @@ class AppRuleBlockerRecheckTest {
             )
         }
 
-        val receiver = getField(blocker, "schedulerWakeReceiver") as android.content.BroadcastReceiver
-        onMain {
-            receiver.onReceive(
-                service,
-                Intent("neth.iecal.curbox.blockers.APP_RULE_SCHEDULER_WAKE")
-                    .putExtra("neth.iecal.curbox.blockers.EXTRA_SCHEDULER_PACKAGE", PACKAGE)
-                    .putExtra("neth.iecal.curbox.blockers.EXTRA_SCHEDULER_TOKEN", recoveryToken)
-            )
-        }
+        onMain { blocker.onWakeFromScheduler(PACKAGE, recoveryToken) }
 
         assertTrue(
             "removing a plan must invalidate its pending recovery alarm before wake delivery",
@@ -2881,7 +2826,7 @@ class AppRuleBlockerRecheckTest {
             )
         }
 
-        onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
+        onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 1_000L) }
         assertTrue(onMain { fakeScheduler.triggerWake(PACKAGE) })
         repeat(4) { onMain { queued.removeFirst().run() } }
 
@@ -2965,8 +2910,8 @@ class AppRuleBlockerRecheckTest {
         }
 
         try {
-            onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
-            onMain { invokePrivate(blocker, "scheduleRecheck", OTHER_PACKAGE, 1_000L, 20_000L, 0L) }
+            onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 1_000L) }
+            onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", OTHER_PACKAGE, blocker.wallClockMsProvider() + 1_000L) }
             assertTrue(onMain { fakeScheduler.triggerWake(PACKAGE) })
             assertTrue(onMain { fakeScheduler.triggerWake(OTHER_PACKAGE) })
             assertTrue("a wake must queue its visible check", queued.isNotEmpty())
@@ -3047,7 +2992,7 @@ class AppRuleBlockerRecheckTest {
                 active = {
                     if (useReplacementObservation) {
                         if (replacementToken == Long.MIN_VALUE) {
-                            invokePrivate(blocker, "scheduleRecheck", PACKAGE, 60_000L, 60_000L, 0L)
+                            invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 60_000L)
                             replacementToken = scheduledAlarmToken(blocker)
                         }
                         AppRuleBlocker.ActiveWindowSnapshot(packageName = OTHER_PACKAGE)
@@ -3071,7 +3016,7 @@ class AppRuleBlockerRecheckTest {
         setField(blocker, "enforcement", AppRuleEnforcement(repository))
         setField(blocker, "setupReady", true)
 
-        onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 60_000L, 60_000L, 0L) }
+        onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 60_000L) }
         val oldToken = scheduledAlarmToken(blocker)
         val evidenceModule = getField(blocker, "foregroundEvidenceModule")!!
         evidenceModule.javaClass.getDeclaredField("lastRealSignal").apply {
@@ -3156,7 +3101,7 @@ class AppRuleBlockerRecheckTest {
             setField(blocker, "foregroundEvidenceSuspended", suspended)
             if (suspended) setField(blocker, "suspendedForegroundPackage", PACKAGE)
 
-            onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 1_000L, 20_000L, 0L) }
+            onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 1_000L) }
             assertTrue(fakeScheduler.hasScheduled(PACKAGE))
             wallClockMs += 1_000L
             elapsedRealtimeMs += 1_000L
@@ -3356,7 +3301,7 @@ class AppRuleBlockerRecheckTest {
             )
         }
 
-        onMain { invokePrivate(blocker, "scheduleRecheck", PACKAGE, 10_000L, 20_000L, 0L) }
+        onMain { invokePrivate(blocker, "scheduleRecheckAtWallClock", PACKAGE, blocker.wallClockMsProvider() + 10_000L) }
         val tokenBefore = scheduledAlarmToken(blocker)
         emit(snapshot)
 

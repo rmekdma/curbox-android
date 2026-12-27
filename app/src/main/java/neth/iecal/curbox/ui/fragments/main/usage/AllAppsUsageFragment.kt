@@ -65,6 +65,7 @@ import neth.iecal.curbox.utils.UsageStatsHelper
 import neth.iecal.curbox.utils.UsageResetManager
 import java.text.SimpleDateFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
@@ -484,12 +485,12 @@ class AllAppsUsageFragment : Fragment() {
                     "Date,App Name,Package Name,Category,Duration (ms),Duration (mins),Is System App,Install Date,Last Update,Sessions\n"
 
                 suspend fun processStatsForRange(
-                    start: Long,
-                    end: Long,
+                    first: LocalDate,
+                    last: LocalDate,
                     dateLabel: String
                 ): String {
                     val rangeSb = StringBuilder()
-                    val statsMap = usageStatsHelper.getForegroundStatsByTimestamps(start, end)
+                    val statsMap = usageStatsHelper.getForegroundStatsForUseDays(first, last)
 
                     statsMap.forEach { it ->
                         if (it.totalTime > 0) {
@@ -515,23 +516,16 @@ class AllAppsUsageFragment : Fragment() {
                     return rangeSb.toString()
                 }
 
+                val firstDay = Instant.ofEpochMilli(startMs).atZone(ZoneId.systemDefault()).toLocalDate()
+                val lastDay = Instant.ofEpochMilli(endMs).atZone(ZoneId.systemDefault()).toLocalDate()
+
                 if (mode == 0 || mode == 2) {
                     sb.append("--- DAILY BREAKDOWN ---\n")
                     sb.append(header)
 
-                    val startInstant =
-                        Instant.ofEpochMilli(startMs).atZone(ZoneId.systemDefault()).toLocalDate()
-                    val endInstant =
-                        Instant.ofEpochMilli(endMs).atZone(ZoneId.systemDefault()).toLocalDate()
-
-                    var current = startInstant
-                    while (!current.isAfter(endInstant)) {
-                        val dayStart =
-                            current.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                        val dayEnd = current.atTime(23, 59, 59).atZone(ZoneId.systemDefault())
-                            .toInstant().toEpochMilli()
-
-                        sb.append(processStatsForRange(dayStart, dayEnd, current.toString()))
+                    var current = firstDay
+                    while (!current.isAfter(lastDay)) {
+                        sb.append(processStatsForRange(current, current, current.toString()))
                         current = current.plusDays(1)
                     }
                     sb.append("\n")
@@ -546,7 +540,7 @@ class AllAppsUsageFragment : Fragment() {
                         }) ---\n"
                     )
                     sb.append(header)
-                    sb.append(processStatsForRange(startMs, endMs, "TOTAL RANGE"))
+                    sb.append(processStatsForRange(firstDay, lastDay, "TOTAL RANGE"))
                 }
 
                 csvDataToExport = sb.toString()
@@ -643,7 +637,7 @@ class AllAppsUsageFragment : Fragment() {
                     } else {
                         AppUsageBreakdown(
                             stat = stats,
-                            canResetUsage = viewModel.isCurrentCalendarDaySelected()
+                            resettableUseDayWindow = viewModel.resettableUseDayWindow()
                         )
                     }
                     activity?.supportFragmentManager?.beginTransaction()

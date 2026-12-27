@@ -2,28 +2,6 @@
 <issues format="6" by="lint 8.13.2" type="baseline" client="gradle" dependencies="false" name="AGP (8.13.2)" variant="all" version="8.13.2">
 
     <issue
-        id="NewApi"
-        message="Call requires API level 28 (current min is 26): `CoreComponentFactory`"
-        errorLine1="class Ticket19DebugAppComponentFactory : CoreComponentFactory() {"
-        errorLine2="                                         ~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
-            line="9"
-            column="42"/>
-    </issue>
-
-    <issue
-        id="NewApi"
-        message="Extending CoreComponentFactory requires API level 28 (current min is 26): `CoreComponentFactory`"
-        errorLine1="class Ticket19DebugAppComponentFactory : CoreComponentFactory() {"
-        errorLine2="                                         ~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
-            line="9"
-            column="42"/>
-    </issue>
-
-    <issue
         id="ForegroundServiceType"
         message="To call `Service.startForeground()`, the `&lt;service>` element of manifest file must have the `foregroundServiceType` attribute specified"
         errorLine1="            startForeground(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)"
@@ -65,72 +43,6 @@
             file="src/main/java/neth/iecal/curbox/services/NodePickerService.kt"
             line="95"
             column="13"/>
-    </issue>
-
-    <issue
-        id="RestrictedApi"
-        message="CoreComponentFactory can only be called from within the same library group prefix (referenced groupId=`androidx.core` with prefix androidx from groupId=`Curbox`)"
-        errorLine1="class Ticket19DebugAppComponentFactory : CoreComponentFactory() {"
-        errorLine2="                                         ~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
-            line="9"
-            column="42"/>
-    </issue>
-
-    <issue
-        id="RestrictedApi"
-        message="CoreComponentFactory.instantiateService can only be called from within the same library group prefix (referenced groupId=`androidx.core` with prefix androidx from groupId=`Curbox`)"
-        errorLine1="    override fun instantiateService("
-        errorLine2="                 ~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
-            line="10"
-            column="18"/>
-    </issue>
-
-    <issue
-        id="RestrictedApi"
-        message="CoreComponentFactory.instantiateService can only be called from within the same library group prefix (referenced groupId=`androidx.core` with prefix androidx from groupId=`Curbox`)"
-        errorLine1="        val service = super.instantiateService(classLoader, className, intent)"
-        errorLine2="                            ~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
-            line="15"
-            column="29"/>
-    </issue>
-
-    <issue
-        id="RestrictedApi"
-        message="CoreComponentFactory.instantiateService can only be called from within the same library group prefix (referenced groupId=`androidx.core` with prefix androidx from groupId=`Curbox`)"
-        errorLine1="        val service = super.instantiateService(classLoader, className, intent)"
-        errorLine2="                                               ~~~~~~~~~~~">
-        <location
-            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
-            line="15"
-            column="48"/>
-    </issue>
-
-    <issue
-        id="RestrictedApi"
-        message="CoreComponentFactory.instantiateService can only be called from within the same library group prefix (referenced groupId=`androidx.core` with prefix androidx from groupId=`Curbox`)"
-        errorLine1="        val service = super.instantiateService(classLoader, className, intent)"
-        errorLine2="                                                            ~~~~~~~~~">
-        <location
-            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
-            line="15"
-            column="61"/>
-    </issue>
-
-    <issue
-        id="RestrictedApi"
-        message="CoreComponentFactory.instantiateService can only be called from within the same library group prefix (referenced groupId=`androidx.core` with prefix androidx from groupId=`Curbox`)"
-        errorLine1="        val service = super.instantiateService(classLoader, className, intent)"
-        errorLine2="                                                                       ~~~~~~">
-        <location
-            file="src/debug/java/neth/iecal/curbox/debug/Ticket19DebugAppComponentFactory.kt"
-            line="15"
-            column="72"/>
     </issue>
 
     <issue

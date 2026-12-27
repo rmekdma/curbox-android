@@ -160,12 +160,6 @@ class AppRuleBlocker(
         const val SETTLEMENT_WAKE_KEY = "\u0000app-rule-rollover-settlement"
         private const val REST_WAKE_KEY = "\u0000app-rule-rest"
         private const val GUARDIAN_DISMISSAL_WAKE_KEY = "\u0000app-rule-guardian-dismissal"
-        private const val SCHEDULER_WAKE_ACTION =
-            "neth.iecal.curbox.blockers.APP_RULE_SCHEDULER_WAKE"
-        private const val EXTRA_SCHEDULER_PACKAGE =
-            "neth.iecal.curbox.blockers.EXTRA_SCHEDULER_PACKAGE"
-        private const val EXTRA_SCHEDULER_TOKEN =
-            "neth.iecal.curbox.blockers.EXTRA_SCHEDULER_TOKEN"
         internal const val INTENT_ACTION_TEST_ARM_GUARDIAN_EVALUATION_GATE =
             "neth.iecal.curbox.blockers.TEST_ARM_GUARDIAN_EVALUATION_GATE"
         internal const val INTENT_ACTION_TEST_RELEASE_GUARDIAN_EVALUATION_GATE =
@@ -429,8 +423,6 @@ class AppRuleBlocker(
     internal var evaluationResultObserver: ((AppRulesEvaluation) -> Unit)? = null
     /** Deterministic seam for observing evaluator request cancellation at its child boundary. */
     internal var decisionRequestCancellationObserver: ((CancellationException) -> Unit)? = null
-    /** Records the foreground-evidence state mutation after a provider-backed handler read. */
-    internal var foregroundEvidenceRecordObserver: ((String) -> Unit)? = null
     /** Temporary seam for observing host publication before it reaches the worker handoff. */
     internal var runtimePublicationBeforeWorkerHandoff: ((RuntimeRevision) -> Unit)? = null
     /** Temporary seam for observing the external notification publication boundary. */
@@ -706,17 +698,6 @@ class AppRuleBlocker(
                         )
                     },
                     unregister = { service.unregisterReceiver(screenReceiver) }
-                ),
-                AppRuleReceiverLifecycle.Registration(
-                    register = {
-                        ContextCompat.registerReceiver(
-                            service,
-                            schedulerWakeReceiver,
-                            IntentFilter(SCHEDULER_WAKE_ACTION),
-                            ContextCompat.RECEIVER_NOT_EXPORTED
-                        )
-                    },
-                    unregister = { service.unregisterReceiver(schedulerWakeReceiver) }
                 ),
                 AppRuleReceiverLifecycle.Registration(
                     register = {
@@ -2006,19 +1987,6 @@ class AppRuleBlocker(
             calculator = ConfigurableUseDayCalculator(resetTime = runtime.resetTime)
         )
         scheduleWakeAtWallClock(SETTLEMENT_WAKE_KEY, wakeAtMs)
-    }
-
-    private val schedulerWakeReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            containFeatureStep(report = ::logNonFatal) {
-                if (!isReadyForChecks()) return
-                val packageName = intent?.getStringExtra(EXTRA_SCHEDULER_PACKAGE)
-                    ?.takeIf(String::isNotBlank)
-                    ?: return
-                val token = intent.getLongExtra(EXTRA_SCHEDULER_TOKEN, -1L)
-                onWakeFromScheduler(packageName, token)
-            }
-        }
     }
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -3830,23 +3798,6 @@ class AppRuleBlocker(
         null
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    private fun scheduleRecheck(
-        packageName: String,
-        remainingMillis: Long,
-        maxDelayMillis: Long = 20_000L,
-        generation: Long = recheckGeneration.get()
-    ) {
-        if (!isReadyForChecks() || packageName.isBlank()) return
-        scheduleRecheckAtWallClock(
-            packageName = packageName,
-            dueAtWallClockMs = safeWallClockAdd(
-                observationWallClockMs(),
-                remainingMillis
-            )
-        )
-    }
-
     private fun scheduleRecheckAtWallClock(
         packageName: String,
         dueAtWallClockMs: Long
@@ -3961,7 +3912,6 @@ class AppRuleBlocker(
         lastNonessentialForegroundPackage = packageName
         suspendedForegroundPackage = null
         foregroundEvidenceSuspended = false
-        foregroundEvidenceRecordObserver?.invoke(packageName)
         return true
     }
 

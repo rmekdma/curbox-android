@@ -82,6 +82,7 @@ class KeywordBlocker : BaseBlocker() {
     private var blockSuppressedUntil = 0L
     @Volatile private var lastWebsiteObservation: WebsiteObservation? = null
     @Volatile private var scheduleRecheck: (timeMs: Long) -> Unit = {}
+    @Volatile private var sitesInPictureInPicture: () -> Map<Int, String> = { emptyMap() }
 
     fun compileKeywords(keywords: Collection<String>): Pair<List<Regex>, List<String>> =
         KeywordMatcher.compileKeywords(keywords)
@@ -229,10 +230,17 @@ class KeywordBlocker : BaseBlocker() {
 
     private fun handleBlocking(group: KeywordGroup, packageName: String) {
         Thread.sleep(250)
-        // Back goes to the focused app, so beside another app it would act there.
-        if (service.isInFront(packageName)) service.pressBack()
-        service.pressHome()
-        Thread.sleep(1000)
+        // Home does not close picture in picture. It would only close the app in use.
+        val onlyInPictureInPicture =
+            !service.isOnScreen(packageName) && pictureInPictureWindowsOf(group).isNotEmpty()
+        if (!onlyInPictureInPicture) {
+            // Back goes to the focused app, so beside another app it would act there.
+            if (service.isInFront(packageName)) service.pressBack()
+            service.pressHome()
+            Thread.sleep(1000)
+        }
+        // After Home, because Home can turn a full screen video into picture in picture.
+        service.closePictureInPictureWindows(pictureInPictureWindowsOf(group))
 
         if (group.warningScreenConfig.isWarningDialogHidden) return
 
@@ -246,6 +254,9 @@ class KeywordBlocker : BaseBlocker() {
             service.startActivity(intent)
         }, 300)
     }
+
+    private fun pictureInPictureWindowsOf(group: KeywordGroup): Set<Int> =
+        sitesInPictureInPicture().filterValues { matchesGroup(group, it) }.keys
 
     private fun isUsageLimitExceeded(
         group: KeywordGroup,
@@ -315,10 +326,18 @@ class KeywordBlocker : BaseBlocker() {
 
     private var configJob: Job? = null
 
-    /** [scheduleRecheck] asks for the open website to reach [onWebsiteObserved] again at that wall clock time. */
-    fun setupBlocker(service: BaseBlockingService, scheduleRecheck: (timeMs: Long) -> Unit = {}) {
+    /**
+     * [scheduleRecheck] asks for the open website to reach [onWebsiteObserved] again at that wall clock time.
+     * [sitesInPictureInPicture] gives the address of the site in each such window, by window id.
+     */
+    fun setupBlocker(
+        service: BaseBlockingService,
+        scheduleRecheck: (timeMs: Long) -> Unit = {},
+        sitesInPictureInPicture: () -> Map<Int, String> = { emptyMap() }
+    ) {
         this.service = service
         this.scheduleRecheck = scheduleRecheck
+        this.sitesInPictureInPicture = sitesInPictureInPicture
         this.browserBlocker = BrowserBlocker(service)
         this.prefs = service.getSharedPreferences("keyword_blocker_prefs", Context.MODE_PRIVATE)
         if (!::notificationManager.isInitialized) {
@@ -376,7 +395,8 @@ class KeywordBlocker : BaseBlocker() {
     private fun reevaluateCurrentWebsite() {
         val observation = lastWebsiteObservation ?: return
         val isOnScreen = runCatching {
-            service.isOnScreen(observation.packageName)
+            service.isOnScreen(observation.packageName) ||
+                observation.urlIdentifier in sitesInPictureInPicture().values
         }.getOrDefault(false)
         if (!isOnScreen) return
 
@@ -503,6 +523,9 @@ class KeywordBlocker : BaseBlocker() {
     }
 
     fun removeReceivers() {
+        // First, because unregisterReceiver throws when the receivers were never registered.
+        configJob?.cancel()
+        configJob = null
         service.unregisterReceiver(refreshReceiver)
         observationJob?.cancel()
         observationJob = null
@@ -517,7 +540,7 @@ class KeywordBlocker : BaseBlocker() {
         override fun onReceive(context: Context?, intent: Intent?) {
             containFeatureStep {
                 when (intent?.action) {
-                    INTENT_ACTION_REFRESH_CONFIG -> setupBlocker(service, scheduleRecheck)
+                    INTENT_ACTION_REFRESH_CONFIG -> setupBlocker(service, scheduleRecheck, sitesInPictureInPicture)
                     INTENT_ACTION_REFRESH_KEYWORD_BLOCKER_COOLDOWN -> handleCooldownIntent(intent)
                 }
             }
