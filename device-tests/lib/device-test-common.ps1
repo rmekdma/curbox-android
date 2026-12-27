@@ -1319,6 +1319,25 @@ function Wait-DeviceMinute([int]$TargetMinute) {
     }
 }
 
+# The enforcement time of app rules (docs/adr/0015) is a saved base plus the time since boot. Moving
+# the base stands in for a changed device clock, which would need root and would disturb the device.
+# Running processes keep the base they read, so restart Curbox after Set-DeviceClockAnchor.
+function Get-ShiftedClockAnchor([string]$Anchor, [long]$ShiftMs) {
+    if ($Anchor -notmatch '^(\d+) (-?\d+) (\d+)$') { throw "Unexpected clock base: '$Anchor'" }
+    return "$($Matches[1]) $([long]$Matches[2] + $ShiftMs) $($Matches[3])"
+}
+
+function Get-DeviceClockAnchor([string]$PackageName = "neth.iecal.curbox.debug") {
+    return (Get-TestDeviceShellOutput -Command "run-as $PackageName cat files/enforcement_clock").Trim()
+}
+
+function Set-DeviceClockAnchor([string]$Anchor, [string]$PackageName = "neth.iecal.curbox.debug") {
+    if ($Anchor -notmatch '^\d+ -?\d+ \d+$') { throw "Unexpected clock base: '$Anchor'" }
+    Invoke-TestDeviceShell -Command "run-as $PackageName sh -c 'printf %s ""$Anchor"" > files/enforcement_clock'"
+    $stored = Get-DeviceClockAnchor -PackageName $PackageName
+    if ($stored -cne $Anchor) { throw "The clock base was not stored. Read back: '$stored'" }
+}
+
 function New-TimeRangeAppRuleConfig(
     [string]$TargetPackage,
     [int]$StartMinute,
