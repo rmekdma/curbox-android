@@ -63,6 +63,8 @@ class SiteLimitTest {
             "skipped near midnight: the use day would change during the test",
             LocalTime.now() < LocalTime.of(23, 58)
         )
+        // Stored time counts up to the minutes the hour has had, so 61 seconds need more than one.
+        assumeTrue("skipped just after the hour: the stored time would not count yet", LocalTime.now().minute >= 2)
     }
 
     @Test
@@ -109,6 +111,34 @@ class SiteLimitTest {
         assertEquals("Back would reach the other app", 0, service.backs.get())
     }
 
+    /** Home does not close picture in picture, it would only close the app in use. */
+    @Test
+    fun aSiteOnlyInPictureInPictureIsClosedThereWithoutHome() = onOpenSite(
+        limitMinutes = 1,
+        usedMs = 61_000L,
+        frontPackage = "neth.iecal.curbox.sitelimit.calculator",
+        pictureInPictureSites = { mapOf(7 to site, 8 to "other.invalid") }
+    ) { service ->
+        assertTrue("no block screen", waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.warnings.isNotEmpty() })
+        assertEquals("closed windows", listOf(setOf(7)), service.closedWindows.toList())
+        assertEquals("Home would close the app in use", 0, service.homes.get())
+        assertEquals("Back would reach the other app", 0, service.backs.get())
+    }
+
+    @Test
+    fun aVideoThatHomeTurnsIntoPictureInPictureIsClosedToo() {
+        lateinit var opened: RecordingService
+        onOpenSite(
+            limitMinutes = 1,
+            usedMs = 61_000L,
+            pictureInPictureSites = { if (opened.homes.get() > 0) mapOf(7 to site) else emptyMap() },
+            onService = { opened = it }
+        ) { service ->
+            assertTrue("no block screen", waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.warnings.isNotEmpty() })
+            assertEquals("closed windows", listOf(setOf(7)), service.closedWindows.toList())
+        }
+    }
+
     /**
      * Runs [test] with the made up site open under its own limit, of which [usedMs] is already
      * used. [extraTimeMs] is what the block screen gave just before the site was opened.
@@ -119,6 +149,8 @@ class SiteLimitTest {
         extraTimeMs: Long = 0L,
         trackingOn: Boolean = true,
         frontPackage: String = browser,
+        pictureInPictureSites: () -> Map<Int, String> = { emptyMap() },
+        onService: (RecordingService) -> Unit = {},
         test: (RecordingService) -> Unit
     ) {
         val before = runBlocking { store.data.first() }
@@ -136,14 +168,14 @@ class SiteLimitTest {
             }
             if (usedMs > 0L) storeUsed(usedMs)
         }
-        val service = RecordingService(frontPackage)
+        val service = RecordingService(frontPackage).also(onService)
         val tracker = WebsiteUsageTracker()
         val blocker = KeywordBlocker()
         val observations = CoroutineScope(Dispatchers.IO)
         try {
             onMain {
                 service.attach(context)
-                blocker.setupBlocker(service, tracker::recheckAt)
+                blocker.setupBlocker(service, tracker::recheckAt, pictureInPictureSites)
                 blocker.setupReceivers()
             }
             SystemClock.sleep(1_000L)
@@ -210,6 +242,7 @@ class SiteLimitTest {
         val warnings = CopyOnWriteArrayList<Intent>()
         val homes = AtomicInteger()
         val backs = AtomicInteger()
+        val closedWindows = CopyOnWriteArrayList<Set<Int>>()
 
         fun attach(context: Context) = attachBaseContext(context)
 
@@ -221,6 +254,10 @@ class SiteLimitTest {
         override fun pressBack() {
             backs.incrementAndGet()
             super.pressBack()
+        }
+
+        override fun closePictureInPictureWindows(windowIds: Set<Int>) {
+            closedWindows += windowIds
         }
 
         override fun startActivity(intent: Intent) {

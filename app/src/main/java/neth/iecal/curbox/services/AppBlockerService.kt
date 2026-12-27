@@ -232,7 +232,11 @@ open class AppBlockerService : BaseBlockingService() {
                 add(Feature.REEL_BLOCKER to { reelBlocker.setupBlocker(this@AppBlockerService) })
                 add(Feature.REEL_SCRIPT to { reelScriptRunner.setup(this@AppBlockerService) })
                 add(Feature.KEYWORD_BLOCKER to {
-                    keywordBlocker.setupBlocker(this@AppBlockerService, websiteUsageTracker::recheckAt)
+                    keywordBlocker.setupBlocker(
+                        this@AppBlockerService,
+                        websiteUsageTracker::recheckAt,
+                        websiteUsageTracker::sitesInPictureInPicture
+                    )
                 })
                 add(Feature.GRAYSCALE to { grayScaleFilter.setup(this@AppBlockerService, frontApp) })
                 if (BuildConfig.SUPPORTS_UI_HIDER) {

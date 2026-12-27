@@ -4,6 +4,7 @@ import neth.iecal.curbox.utils.AppLog
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
@@ -48,12 +49,13 @@ class WebsiteUsageTracker {
 
     // All timing state is read and written on the main thread (accessibility
     // events, the heartbeat and rechecks all post here) so it never races.
-    // currentPackage is also read by the event worker, to skip its check while no site is open.
+    // The event worker also reads currentPackage and currentWindowId, to see whether the site was left.
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile private var currentPackage: String? = null
     private var currentDomain: String? = null
     private var currentUrlIdentifier: String? = null
+    @Volatile private var currentWindowId = NO_WINDOW
     private var domainStartTimeMs: Long = 0L
 
     /**
@@ -156,9 +158,10 @@ class WebsiteUsageTracker {
     fun onEvent(event: AccessibilityEvent?) {
         if (event == null) return
         
-        val packageName = event.packageName?.toString() ?: return
-        
-        if (!URL_BAR_ID_LIST.containsKey(packageName)) {
+        // Closing picture in picture sends only a window change, which names no app.
+        val packageName = event.packageName?.toString()
+
+        if (packageName == null || !URL_BAR_ID_LIST.containsKey(packageName)) {
             endSiteIfLeft()
             return
         }
@@ -192,16 +195,27 @@ class WebsiteUsageTracker {
      */
     private fun endSiteIfLeft() {
         val sitePackage = currentPackage ?: return
-        if (!service.hasLeft(sitePackage)) return
+        if (!service.hasLeft(sitePackage) || currentWindowId in windowsWatchedInPictureInPicture()) return
         mainHandler.post { if (currentPackage == sitePackage) leaveCurrentWebsite() }
     }
 
     /** Coming back to a page that stays still sends no browser event that would start its time again. */
     private fun startSiteOnScreen() {
-        val (packageName, siteInfo) = readSiteOnScreen() ?: return
-        if (service.hasLeft(packageName)) return
+        val onScreen = readSiteOnScreen()?.takeUnless { (packageName, _) -> service.hasLeft(packageName) }
+        val (packageName, siteInfo) = onScreen ?: siteWatchedInPictureInPicture() ?: return
         mainHandler.post { observeWebsite(packageName, siteInfo) }
     }
+
+    private fun siteWatchedInPictureInPicture(): Pair<String, SiteInfo>? = windowsWatchedInPictureInPicture()
+        .firstNotNullOfOrNull { siteOfWindow[it] }
+        ?.let { it.packageName to it.siteInfo }
+
+    private fun windowsWatchedInPictureInPicture(): Set<Int> =
+        if (service.getSystemService(PowerManager::class.java).isInteractive) {
+            service.pictureInPictureWindowIds()
+        } else {
+            emptySet()
+        }
 
     /**
      * The address of the site in each picture in picture window, by window id. A window whose
@@ -314,6 +328,7 @@ class WebsiteUsageTracker {
         if (siteInfo.windowId != NO_WINDOW && !siteInfo.isBeingTyped) {
             siteOfWindow.put(siteInfo.windowId, OpenSite(packageName, siteInfo))
         }
+        currentWindowId = siteInfo.windowId
         if (siteInfo.urlIdentifier == currentUrlIdentifier && packageName == currentPackage) return
 
         AppLog.d("saving session", siteInfo.urlIdentifier)
@@ -339,6 +354,7 @@ class WebsiteUsageTracker {
         currentPackage = null
         currentDomain = null
         currentUrlIdentifier = null
+        currentWindowId = NO_WINDOW
         domainStartTimeMs = 0L
         onWebsiteObserved(null)
     }

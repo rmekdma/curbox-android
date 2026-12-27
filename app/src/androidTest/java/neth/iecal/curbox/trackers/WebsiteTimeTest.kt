@@ -99,6 +99,39 @@ class WebsiteTimeTest {
         assertTrue("stored only ${storedMs()}ms", waitFor { storedMs() >= COUNTED_MS })
     }
 
+    /** The check after the close comes before the next heartbeat, so only the window change can stop the time. */
+    @Test
+    fun timeGoesOnInPictureInPictureAndStopsWithTheWindowChangeThatClosesIt() = onOpenSite { tracker, service ->
+        service.frontPackage = "neth.iecal.curbox.serviceoff.notabrowser"
+        service.pictureInPictureWindows = setOf(WINDOW_ID)
+        SystemClock.sleep(2 * PAST_A_HEARTBEAT_MS)
+        assertTrue("stored only ${storedMs()}ms", waitFor { storedMs() >= 2 * COUNTED_MS })
+
+        service.pictureInPictureWindows = emptySet()
+        sendWindowChange(tracker)
+        instrumentation.waitForIdleSync()
+        SystemClock.sleep(SETTLE_MS)
+        val atClose = storedMs()
+        SystemClock.sleep(PAST_A_HEARTBEAT_MS)
+
+        assertEquals("website time stored after the window was closed", atClose, storedMs())
+        assertTrue("the last stretch was stored late", atClose >= 2 * PAST_A_HEARTBEAT_MS)
+    }
+
+    @Test
+    fun timeStartsAgainWhenAVideoIsBackInPictureInPicture() = onOpenSite { tracker, service ->
+        service.frontPackage = "neth.iecal.curbox.serviceoff.notabrowser"
+        sendEventFromAnotherApp(tracker)
+        instrumentation.waitForIdleSync()
+        SystemClock.sleep(SETTLE_MS)
+        val away = storedMs()
+
+        service.pictureInPictureWindows = setOf(WINDOW_ID)
+        SystemClock.sleep(2 * PAST_A_HEARTBEAT_MS)
+
+        assertTrue("stored only ${storedMs() - away}ms more", waitFor { storedMs() - away >= COUNTED_MS })
+    }
+
     /** Runs [test] with the made up site open in a browser in front. */
     private fun onOpenSite(test: (WebsiteUsageTracker, FrontAppService) -> Unit) {
         val trackingBefore = runBlocking { store.data.first() }.isWebsiteUsageTrackingEnabled
@@ -109,13 +142,14 @@ class WebsiteTimeTest {
             onMain {
                 service.attach(context)
                 tracker.setup(service)
-                tracker.observeWebsite(browser, WebsiteUsageTracker.SiteInfo(site, site))
+                tracker.observeWebsite(browser, WebsiteUsageTracker.SiteInfo(site, site, windowId = WINDOW_ID))
             }
             test(tracker, service)
         } finally {
             // Leaving the browser clears the site, so a tracker that is still running adds nothing
             // to the rows deleted below.
             service.frontPackage = "neth.iecal.curbox.serviceoff.notabrowser"
+            service.pictureInPictureWindows = emptySet()
             sendEventFromAnotherApp(tracker)
             onMain { tracker.onDestroy() }
             instrumentation.waitForIdleSync()
@@ -130,6 +164,12 @@ class WebsiteTimeTest {
         val event = AccessibilityFrameworkTestObjects.createEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
         event.packageName = "com.android.systemui"
         onMain { tracker.onEvent(event) }
+        AccessibilityFrameworkTestObjects.releaseEvent(event)
+    }
+
+    private fun sendWindowChange(tracker: WebsiteUsageTracker) {
+        val event = AccessibilityFrameworkTestObjects.createEvent(AccessibilityEvent.TYPE_WINDOWS_CHANGED)
+        tracker.onEvent(event)
         AccessibilityFrameworkTestObjects.releaseEvent(event)
     }
 
@@ -153,7 +193,11 @@ class WebsiteTimeTest {
 
     /** A service that is not connected and reports [frontPackage] as the app in front. */
     private class FrontAppService(@Volatile var frontPackage: String?) : BaseBlockingService() {
+        @Volatile var pictureInPictureWindows = emptySet<Int>()
+
         fun attach(context: Context) = attachBaseContext(context)
+
+        override fun pictureInPictureWindowIds() = pictureInPictureWindows
 
         // No window list, so the active window decides what is on screen.
         override fun getWindows() = mutableListOf<AccessibilityWindowInfo>()
@@ -164,6 +208,7 @@ class WebsiteTimeTest {
     }
 
     private companion object {
+        const val WINDOW_ID = 7
         const val ON_SITE_MS = 2_000L
         const val SETTLE_MS = 1_000L
 
