@@ -18,6 +18,8 @@ import neth.iecal.curbox.hardcoded.allScripts
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.DndHelper
 import neth.iecal.curbox.utils.TimeTools
+import neth.iecal.curbox.utils.UsageStatsHelper
+import neth.iecal.curbox.utils.getDefaultLauncherPackageName
 import kotlinx.coroutines.flow.first
 
 /**
@@ -195,11 +197,10 @@ object CurboxApiCommands {
             }
 
             ApiState.SCREENTIME_TODAY -> {
-                val settings = dataStore.settings.first()
-                val ignored = settings.usageTrackerIgnoredApps.toSet()
-                val today = TimeTools.getCurrentDate()
-                val totalMs = AppDatabase.getInstance(app).appUsageDao().getForDate(today)
-                    .filter { it.packageName !in ignored }
+                val ignored = dataStore.settings.first().usageTrackerIgnoredApps +
+                    listOfNotNull(getDefaultLauncherPackageName(app.packageManager))
+                val totalMs = UsageStatsHelper(app).getForegroundStatsForCurrentUseDay()
+                    .filter { it.totalTime >= 1_000 && it.packageName !in ignored }
                     .sumOf { it.totalTime }
                 val minutes = (totalMs / 60_000L).toString()
                 mapOf(CurboxApiContract.VAR_SCREENTIME to minutes)
