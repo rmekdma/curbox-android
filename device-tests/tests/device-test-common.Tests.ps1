@@ -968,12 +968,12 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
 
     Context "Get-ShiftedClockAnchor" {
         It "moves only the base, past the 32 bit range" {
-            Get-ShiftedClockAnchor -Anchor "60 1798088097654 294783178" -ShiftMs -10800000 | Should Be "60 1798077297654 294783178"
+            Get-ShiftedClockAnchor -Anchor "60 1798088097654 294783178 Asia/Seoul" -ShiftMs -10800000 | Should Be "60 1798077297654 294783178 Asia/Seoul"
         }
 
         It "rejects a missing or damaged base" {
             { Get-ShiftedClockAnchor -Anchor "" -ShiftMs 1 } | Should Throw
-            { Get-ShiftedClockAnchor -Anchor "60 1798088097654" -ShiftMs 1 } | Should Throw
+            { Get-ShiftedClockAnchor -Anchor "60 1798088097654 294783178" -ShiftMs 1 } | Should Throw
         }
     }
 

@@ -1448,7 +1448,7 @@ class AppRuleBlocker(
                     sessions = sessions,
                     useDayId = useDayId,
                     nowMs = now,
-                    zone = java.time.ZoneId.systemDefault(),
+                    zone = EnforcementClock.zone(),
                     useDayCalculator = calculator,
                     useDayGenerationStartedAtMs = runtime.useDayGenerationStartedAtMs,
                     essentialExcludedPackages = evaluationEssentialPackages,
@@ -2666,7 +2666,7 @@ class AppRuleBlocker(
         val nextCheckAtMs = outcome.nextCheckAtMs ?: Long.MAX_VALUE
         val windowCurrent = GuardianApprovalEvaluationWindow.isCurrent(
             evaluationZoneId = outcome.zoneId,
-            currentZoneId = java.time.ZoneId.systemDefault().id,
+            currentZoneId = EnforcementClock.zone().id,
             capturedAtWallClockMs = request.capturedAtWallMs,
             capturedAtElapsedRealtimeMs = request.capturedAtElapsedMs,
             validUntilWallClockMs = nextCheckAtMs,
@@ -2981,7 +2981,7 @@ class AppRuleBlocker(
         outcome: DecisionOutcome.GuardianApprovalEvaluationReady
     ): Boolean = GuardianApprovalEvaluationWindow.isCurrent(
         evaluationZoneId = outcome.evaluationZoneId,
-        currentZoneId = java.time.ZoneId.systemDefault().id,
+        currentZoneId = EnforcementClock.zone().id,
         capturedAtWallClockMs = outcome.request.capturedAtWallMs,
         capturedAtElapsedRealtimeMs = outcome.request.capturedAtElapsedMs,
         validUntilWallClockMs = outcome.validUntilWallClockMs,

@@ -2,6 +2,7 @@ package neth.iecal.curbox.domain.apprules
 
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
@@ -18,6 +19,7 @@ import neth.iecal.curbox.utils.BootAnchoredClock
 import neth.iecal.curbox.utils.ClockAnchor
 import neth.iecal.curbox.utils.ClockAnchorStore
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.UseDayResetTime
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -32,6 +34,13 @@ class ClockBypassTest {
 
     private val zone = ZoneId.systemDefault()
     private val workers = ArrayList<SerializedDecisionWorker>()
+    private val machineZone = TimeZone.getDefault()
+
+    @After
+    fun restoreZoneAndClock() {
+        TimeZone.setDefault(machineZone)
+        EnforcementClock.installForTest(null)
+    }
 
     @After
     fun stopWorkers() {
@@ -61,7 +70,7 @@ class ClockBypassTest {
     /** One device with its repository, settings and worker. */
     private inner class Phone(var settings: Settings, startMs: Long, passThrough: Boolean) {
         val device = FakeDevice(startMs)
-        private val clock = BootAnchoredClock(
+        val clock = BootAnchoredClock(
             { device.wallMs }, { device.elapsedMs }, { 1 }, MemoryAnchorStore()
         )
         val now: () -> Long = if (passThrough) ({ device.wallMs }) else clock::nowMs
@@ -242,6 +251,29 @@ class ClockBypassTest {
     fun clockSetBackBeforeTodaysUseKeepsTodaysUsage() {
         assertEquals(30L, usedAfterSettingBackBeforeTodaysUse(passThrough = false))
         assertEquals("대조군: 기기 시계로는 사라진다", 0L, usedAfterSettingBackBeforeTodaysUse(passThrough = true))
+    }
+
+    @Test
+    fun movingTheDeviceZoneKeepsTodaysUsage() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Seoul"))
+        val nine = LocalDateTime.of(2027, 8, 18, 9, 0)
+            .atZone(ZoneId.of("Asia/Seoul")).toInstant().toEpochMilli()
+        val phone = Phone(settings(), nine, passThrough = false)
+        EnforcementClock.installForTest(phone.clock)
+        phone.observe(OPEN)
+        phone.device.pass(30 * MINUTE_MS)
+        phone.observe(OTHER)
+        phone.takeDecisions()
+
+        // 17:30 on the 17th there, so another use day.
+        TimeZone.setDefault(TimeZone.getTimeZone("America/Los_Angeles"))
+        phone.device.pass(MINUTE_MS)
+        phone.observe(OPEN)
+
+        val used = phone.takeDecisions().last { it.first == OPEN }.second
+            .evaluations.single { it.ruleId == OPEN_RULE }.usedMillis
+        assertEquals(30L, used / MINUTE_MS)
+        assertEquals(setOf(TODAY), phone.repository.rows.values.map { it.useDayId }.toSet())
     }
 
     private data class Run(val operations: List<String>, val states: List<String>, val verdicts: Set<Boolean>)

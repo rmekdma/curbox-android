@@ -1323,8 +1323,8 @@ function Wait-DeviceMinute([int]$TargetMinute) {
 # the base stands in for a changed device clock, which would need root and would disturb the device.
 # Running processes keep the base they read, so restart Curbox after Set-DeviceClockAnchor.
 function Get-ShiftedClockAnchor([string]$Anchor, [long]$ShiftMs) {
-    if ($Anchor -notmatch '^(\d+) (-?\d+) (\d+)$') { throw "Unexpected clock base: '$Anchor'" }
-    return "$($Matches[1]) $([long]$Matches[2] + $ShiftMs) $($Matches[3])"
+    if ($Anchor -notmatch '^(\d+) (-?\d+) (\d+) (\S+)$') { throw "Unexpected clock base: '$Anchor'" }
+    return "$($Matches[1]) $([long]$Matches[2] + $ShiftMs) $($Matches[3]) $($Matches[4])"
 }
 
 function Get-DeviceClockAnchor([string]$PackageName = "neth.iecal.curbox.debug") {
@@ -1332,7 +1332,7 @@ function Get-DeviceClockAnchor([string]$PackageName = "neth.iecal.curbox.debug")
 }
 
 function Set-DeviceClockAnchor([string]$Anchor, [string]$PackageName = "neth.iecal.curbox.debug") {
-    if ($Anchor -notmatch '^\d+ -?\d+ \d+$') { throw "Unexpected clock base: '$Anchor'" }
+    if ($Anchor -notmatch '^\d+ -?\d+ \d+ \S+$') { throw "Unexpected clock base: '$Anchor'" }
     Invoke-TestDeviceShell -Command "run-as $PackageName sh -c 'printf %s ""$Anchor"" > files/enforcement_clock'"
     $stored = Get-DeviceClockAnchor -PackageName $PackageName
     if ($stored -cne $Anchor) { throw "The clock base was not stored. Read back: '$stored'" }

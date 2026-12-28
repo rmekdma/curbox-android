@@ -28,7 +28,7 @@ class AppRuleRolloverCoordinator(
     private val dataStoreManager: DataStoreManager? = null,
     private val sessionRepository: CurrentUseDaySessionRepository,
     private val wallClockMs: () -> Long = { EnforcementClock.nowMs() },
-    private val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    private val zone: () -> ZoneId = { EnforcementClock.zone() },
     private val onNonFatalError: (Throwable) -> Unit = {},
     internal val readSettings: (suspend () -> Settings)? = null,
     internal val writeRolloverState: (suspend (AppRuleRolloverState, Settings) -> Boolean)? = null

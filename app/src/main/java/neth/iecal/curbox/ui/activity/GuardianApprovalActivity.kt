@@ -61,7 +61,6 @@ import neth.iecal.curbox.plugins.PluginTimeNotExhausted
 import neth.iecal.curbox.plugins.PluginTimeOffer
 import neth.iecal.curbox.utils.GuardianExtraTimeGrantQueryFactory
 import java.time.Duration
-import java.time.ZoneId
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -1681,7 +1680,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
             windowFocused = hasWindowFocus(),
             displayUnlocked = getSystemService(KeyguardManager::class.java)
                 ?.isKeyguardLocked == false,
-            currentZoneId = ZoneId.systemDefault().id,
+            currentZoneId = EnforcementClock.zone().id,
             nowWallClockMs = EnforcementClock.nowMs(),
             nowElapsedRealtimeMs = SystemClock.elapsedRealtime()
         )

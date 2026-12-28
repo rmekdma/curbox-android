@@ -51,7 +51,7 @@ object UsageStatsCleaner {
         // Usage rows are dated by the enforcement clock, which stays wrong until the next boot
         // when this boot began with a clock set ahead. Taking the earlier date keeps the history
         // once the device clock is corrected, and keeps a device clock set ahead from deleting it.
-        val cutoff = minOf(LocalDate.now(), EnforcementClock.today()).minusDays(RETENTION_DAYS)
+        val cutoff = minOf(LocalDate.now(EnforcementClock.zone()), EnforcementClock.today()).minusDays(RETENTION_DAYS)
         // No query finds a row whose key is not a day key, so it counts as stale too.
         fun stale(dates: List<String>): List<String> = dates.filter { date ->
             val parsed = TimeTools.parseDayKey(date)

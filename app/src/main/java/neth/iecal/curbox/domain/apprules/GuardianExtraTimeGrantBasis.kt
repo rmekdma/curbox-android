@@ -2,6 +2,7 @@ package neth.iecal.curbox.domain.apprules
 
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.EnforcementClock
 import java.time.ZoneId
 
 /** The form's authority to add minutes to one rule's current use-day total. */
@@ -19,7 +20,7 @@ data class GuardianExtraTimeGrantBasis(
             settings: Settings,
             ruleId: String,
             nowMs: Long,
-            zone: ZoneId = ZoneId.systemDefault()
+            zone: ZoneId = EnforcementClock.zone()
         ): GuardianExtraTimeGrantBasis? {
             if (ruleId.isBlank() || settings.appRuleSnapshot.appRules.none {
                     it.id == ruleId && it.isActive && it.guardianExtraTimeAllowed

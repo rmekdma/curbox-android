@@ -47,7 +47,7 @@ class AppRuleGuardianExtraTimeGrantQuery(
     private val sessionRepository: CurrentUseDaySessionRepository,
     private val packageScopeReader: AppRulePackageScopeReader,
     private val clock: Clock = EnforcementJavaClock(ZoneOffset.UTC),
-    private val currentZone: () -> ZoneId = { ZoneId.systemDefault() },
+    private val currentZone: () -> ZoneId = { EnforcementClock.zone() },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : GuardianExtraTimeGrantQuery {
     override suspend fun candidates(): List<GuardianExtraTimeGrantCandidate> =

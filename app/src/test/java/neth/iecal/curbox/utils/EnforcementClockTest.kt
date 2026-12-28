@@ -3,7 +3,12 @@ package neth.iecal.curbox.utils
 import java.io.File
 import java.io.IOException
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.Calendar
 import kotlin.random.Random
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -17,11 +22,19 @@ class EnforcementClockTest {
     private var deviceWall = at("2027-03-10T09:00:00Z")
     private var elapsed = 100_000L
     private var bootCount: Int? = 7
+    private var deviceZone = "Asia/Seoul"
     private val errors = ArrayList<Exception>()
 
     private fun clock(
         store: ClockAnchorStore = FileClockAnchorStore(folder.root)
-    ) = BootAnchoredClock({ deviceWall }, { elapsed }, { bootCount }, store, { errors += it })
+    ) = BootAnchoredClock(
+        { deviceWall }, { elapsed }, { bootCount }, store, { errors += it }, { deviceZone }
+    )
+
+    @After
+    fun restoreDeviceClock() {
+        EnforcementClock.installForTest(null)
+    }
 
     private fun pass(ms: Long) {
         deviceWall += ms
@@ -202,6 +215,76 @@ class EnforcementClockTest {
         deviceWall += DAY
 
         assertEquals(start, clock().nowMs())
+    }
+
+    @Test
+    fun aZoneChangeWithinOneBootIsIgnored() {
+        // 10:00 on the 10th in Seoul, 17:00 on the 9th in Los Angeles.
+        deviceWall = at("2027-03-10T01:00:00Z")
+        val clock = clock()
+        clock.nowMs()
+        EnforcementClock.installForTest(clock)
+        deviceZone = "America/Los_Angeles"
+
+        assertEquals(ZoneId.of("Asia/Seoul"), EnforcementClock.zone())
+        assertEquals(LocalDate.of(2027, 3, 10), EnforcementClock.today())
+        assertEquals(10, EnforcementClock.calendar().get(Calendar.DAY_OF_MONTH))
+        assertEquals(10, EnforcementClock.calendar().get(Calendar.HOUR_OF_DAY))
+    }
+
+    @Test
+    fun anotherProcessReadsThePinnedZone() {
+        clock().nowMs()
+        deviceZone = "America/Los_Angeles"
+
+        assertEquals(ZoneId.of("Asia/Seoul"), clock().zone())
+    }
+
+    @Test
+    fun rebootFollowsTheDeviceZoneAgain() {
+        clock().nowMs()
+        reboot(HOUR)
+        deviceZone = "America/Los_Angeles"
+
+        assertEquals(ZoneId.of("America/Los_Angeles"), clock().zone())
+    }
+
+    @Test
+    fun aReplacedImplausibleAnchorTakesTheZoneAnew() {
+        deviceWall = 40_000L
+        val clock = clock()
+        clock.nowMs()
+        deviceZone = "America/Los_Angeles"
+        assertEquals("before the clock is set", ZoneId.of("Asia/Seoul"), clock.zone())
+
+        deviceWall = at("2027-03-10T12:00:00Z")
+        assertEquals(ZoneId.of("America/Los_Angeles"), clock.zone())
+        deviceZone = "Asia/Seoul"
+        assertEquals(ZoneId.of("America/Los_Angeles"), clock.zone())
+    }
+
+    @Test
+    fun withoutAnAnchorTheDeviceZoneIsUsed() {
+        bootCount = null
+        val clock = clock()
+        clock.nowMs()
+        deviceZone = "America/Los_Angeles"
+
+        assertEquals(ZoneId.of("America/Los_Angeles"), clock.zone())
+    }
+
+    @Test
+    fun aZoneIdThatJavaTimeDoesNotKnowIsReadAsUtc() {
+        for (id in listOf("Nowhere/Nothing", "No Such Zone", "")) {
+            File(folder.root, "enforcement_clock").delete()
+            deviceZone = id
+            val start = clock().nowMs()
+            deviceWall += DAY
+            deviceZone = "Asia/Seoul"
+
+            assertEquals(id, ZoneOffset.UTC, clock().zone())
+            assertEquals("the anchor is still read: $id", start, clock().nowMs())
+        }
     }
 
     private companion object {

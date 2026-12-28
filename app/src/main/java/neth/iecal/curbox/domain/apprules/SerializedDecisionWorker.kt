@@ -4,7 +4,6 @@ import neth.iecal.curbox.data.models.AppRuleRestConfig
 
 import java.util.concurrent.atomic.AtomicBoolean
 import java.time.Instant
-import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +19,7 @@ import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.GuardianApprovalWorkReceipt
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.UseDayResetTime
 import java.util.concurrent.atomic.AtomicInteger
@@ -1603,7 +1603,7 @@ private class SerializedForegroundSessionPersistence(
         endWallMs: Long
     ): List<ForegroundUsageCheckpoint> {
         if (endWallMs <= startWallMs) return emptyList()
-        val zone = ZoneId.systemDefault()
+        val zone = EnforcementClock.zone()
         val checkpoints = ArrayList<ForegroundUsageCheckpoint>()
         var cursor = startWallMs
         while (cursor < endWallMs) {

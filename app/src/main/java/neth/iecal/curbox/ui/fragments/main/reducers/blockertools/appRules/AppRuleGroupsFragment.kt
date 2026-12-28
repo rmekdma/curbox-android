@@ -55,7 +55,6 @@ import neth.iecal.curbox.utils.GuardianExtraTimeGrantWrite
 import neth.iecal.curbox.utils.GuardianOwnedDialog
 import neth.iecal.curbox.utils.UsageResetManager
 import neth.iecal.curbox.utils.UsageResetStatus
-import java.time.ZoneId
 
 /** Entry point for the first unified app-rule vertical slice. */
 class AppRuleGroupsFragment : Fragment() {
@@ -216,7 +215,7 @@ class AppRuleGroupsFragment : Fragment() {
         nowMs: Long = EnforcementClock.nowMs()
     ): Map<String, AppRuleEvaluation> = withContext(Dispatchers.IO) {
         val now = nowMs
-        val zone = ZoneId.systemDefault()
+        val zone = EnforcementClock.zone()
         val calculator = ConfigurableUseDayCalculator(zone, settings.useDayResetTime)
         val useDayId = calculator.idAt(now)
         val sessions = sessionRepository.sessionsForUseDay(

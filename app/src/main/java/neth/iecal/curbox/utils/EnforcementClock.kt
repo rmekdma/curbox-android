@@ -21,10 +21,11 @@ import neth.iecal.curbox.CrashLogger
  * wait are enforced with, in epoch milliseconds. [nowMs] does not carry a time zone; [zone] is the
  * one that goes with it.
  *
- * Within one boot it ignores changes to the device clock: it advances with elapsed realtime from
- * the value the clock had when this boot was first seen. After a reboot it follows the device
- * clock again. A boot that starts before [BootAnchoredClock.MIN_TRUSTED_WALL_MS] follows the device
- * clock once more, when that clock first passes this time. Every process of the app gets the same value.
+ * Within one boot it ignores changes to the device clock and time zone: the time advances with
+ * elapsed realtime from the value the clock had when this boot was first seen, and the zone stays
+ * the one the device had then. After a reboot it follows the device again. A boot that starts
+ * before [BootAnchoredClock.MIN_TRUSTED_WALL_MS] follows the device once more, when the device clock
+ * first passes this time. Every process of the app gets the same values.
  */
 object EnforcementClock {
     @Volatile
@@ -55,12 +56,7 @@ object EnforcementClock {
     fun nowMs(): Long = clock?.nowMs() ?: System.currentTimeMillis()
 
     /** The zone that calendar days and times of day are read in. Never throws. */
-    fun zone(): ZoneId = try {
-        ZoneId.systemDefault()
-    } catch (_: Exception) {
-        // A device zone id that java.time does not know.
-        ZoneOffset.UTC
-    }
+    fun zone(): ZoneId = clock?.zone() ?: zoneOf(deviceZoneId())
 
     /** The date of [nowMs] in [zone]. Never throws. */
     fun today(): LocalDate = Instant.ofEpochMilli(nowMs()).atZone(zone()).toLocalDate()
@@ -74,8 +70,25 @@ object EnforcementClock {
     }
 }
 
-/** When this boot started, as [savedElapsedMs] after it the device clock told it. */
-internal data class ClockAnchor(val bootCount: Int, val bootAtWallMs: Long, val savedElapsedMs: Long) {
+private fun deviceZoneId(): String = TimeZone.getDefault().id
+
+private fun zoneOf(id: String): ZoneId = try {
+    ZoneId.of(id, ZoneId.SHORT_IDS)
+} catch (_: Exception) {
+    // A zone id that java.time does not know. A fixed zone, so every process reads the same day.
+    ZoneOffset.UTC
+}
+
+/**
+ * When this boot started, as [savedElapsedMs] after it the device clock told it, and the time zone
+ * the device had then.
+ */
+internal data class ClockAnchor(
+    val bootCount: Int,
+    val bootAtWallMs: Long,
+    val savedElapsedMs: Long,
+    val zoneId: String
+) {
     /** False when the device clock was too early to be right, as after a drained battery. */
     val isPlausible: Boolean
         get() = bootAtWallMs + savedElapsedMs >= BootAnchoredClock.MIN_TRUSTED_WALL_MS
@@ -93,15 +106,16 @@ internal interface ClockAnchorStore {
 /**
  * The [EnforcementClock] contract over injected sources.
  *
- * [nowMs] never throws. It is the device clock while this boot has no anchor because [bootCount] is
- * null or [store] fails. The first such failure goes to [onError].
+ * [nowMs] and [zone] never throw. They are the device clock and zone while this boot has no anchor
+ * because [bootCount] is null or [store] fails. The first such failure goes to [onError].
  */
 internal class BootAnchoredClock(
     private val deviceWallMs: () -> Long,
     private val elapsedRealtimeMs: () -> Long,
     private val bootCount: () -> Int?,
     private val store: ClockAnchorStore,
-    private val onError: (Exception) -> Unit = {}
+    private val onError: (Exception) -> Unit = {},
+    private val deviceZoneId: () -> String = ::deviceZoneId
 ) {
     // The boot cannot change while the process lives. A plausible anchor cannot change either.
     @Volatile
@@ -114,9 +128,13 @@ internal class BootAnchoredClock(
     private var reported = false
 
     fun nowMs(): Long {
-        val known = anchor?.takeUnless(::mayBeReplaced) ?: loadAnchor() ?: return deviceWallMs()
+        val known = currentAnchor() ?: return deviceWallMs()
         return known.bootAtWallMs + elapsedRealtimeMs()
     }
+
+    fun zone(): ZoneId = zoneOf(currentAnchor()?.zoneId ?: deviceZoneId())
+
+    private fun currentAnchor(): ClockAnchor? = anchor?.takeUnless(::mayBeReplaced) ?: loadAnchor()
 
     private fun mayBeReplaced(known: ClockAnchor): Boolean = !known.isPlausible &&
         (deviceWallMs() >= MIN_TRUSTED_WALL_MS || elapsedRealtimeMs() >= rereadAtElapsedMs)
@@ -132,7 +150,7 @@ internal class BootAnchoredClock(
                 // Read under the store's lock. An earlier reading could be older than an anchor
                 // another process has just saved, and would look like another boot.
                 val elapsed = elapsedRealtimeMs()
-                val read = ClockAnchor(boot, deviceWallMs() - elapsed, elapsed)
+                val read = ClockAnchor(boot, deviceWallMs() - elapsed, elapsed, deviceZoneId())
                 // A drained battery can boot at 1970 until the network sets the clock.
                 stored?.takeIf {
                     it.bootCount == boot && elapsed >= it.savedElapsedMs &&
@@ -187,17 +205,21 @@ internal class FileClockAnchorStore(directory: File) : ClockAnchorStore {
     /** A damaged file counts as no anchor. */
     private fun read(): ClockAnchor? {
         if (!anchorFile.exists()) return null
-        val fields = anchorFile.readText().split(' ')
-        if (fields.size != 3) return null
+        // The zone id comes last, so whatever it holds stays in one field.
+        val fields = anchorFile.readText().split(' ', limit = 4)
+        if (fields.size != 4) return null
         return ClockAnchor(
             fields[0].toIntOrNull() ?: return null,
             fields[1].toLongOrNull() ?: return null,
-            fields[2].toLongOrNull() ?: return null
+            fields[2].toLongOrNull() ?: return null,
+            fields[3]
         )
     }
 
     private fun write(anchor: ClockAnchor) {
-        temporaryFile.writeText("${anchor.bootCount} ${anchor.bootAtWallMs} ${anchor.savedElapsedMs}")
+        temporaryFile.writeText(
+            "${anchor.bootCount} ${anchor.bootAtWallMs} ${anchor.savedElapsedMs} ${anchor.zoneId}"
+        )
         Files.move(
             temporaryFile.toPath(), anchorFile.toPath(),
             StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING

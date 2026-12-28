@@ -8,6 +8,7 @@ import neth.iecal.curbox.data.models.AppRuleGuardianSkip
 import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.ForegroundSession
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.UseDay
 import neth.iecal.curbox.utils.UseDayCalculator
 import neth.iecal.curbox.utils.UseDayResetTime
@@ -85,7 +86,7 @@ object AppRuleEvaluator {
         useDayId: String,
         sessions: Iterable<ForegroundSession>,
         nowMs: Long,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = EnforcementClock.zone(),
         useDayCalculator: UseDayCalculator = ConfigurableUseDayCalculator(zone),
         useDayGenerationStartedAtMs: Long = 0L,
         essentialExcludedPackages: Set<String> = emptySet(),
@@ -158,7 +159,7 @@ object AppRuleEvaluator {
         useDayId: String,
         sessions: Iterable<ForegroundSession>,
         nowMs: Long,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = EnforcementClock.zone(),
         useDayCalculator: UseDayCalculator = ConfigurableUseDayCalculator(zone),
         useDayGenerationStartedAtMs: Long = 0L,
         availablePackages: Set<String> = emptySet(),
@@ -199,7 +200,7 @@ object AppRuleEvaluator {
         useDayId: String,
         sessions: Iterable<ForegroundSession>,
         nowMs: Long,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = EnforcementClock.zone(),
         useDayCalculator: UseDayCalculator = ConfigurableUseDayCalculator(zone),
         useDayGenerationStartedAtMs: Long = 0L,
         contributorPackages: Set<String> = emptySet(),
@@ -511,7 +512,7 @@ object AppRuleEvaluator {
         sessions: Iterable<ForegroundSession>,
         nowMs: Long,
         resetTime: UseDayResetTime,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = EnforcementClock.zone(),
         useDayGenerationStartedAtMs: Long = 0L,
         contributorPackages: Set<String> = emptySet(),
         contributorPackagesByGroupId: Map<String, Set<String>> = emptyMap(),
@@ -539,7 +540,7 @@ object AppRuleEvaluator {
         sessions: Iterable<ForegroundSession>,
         nowMs: Long,
         resetTime: UseDayResetTime,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = EnforcementClock.zone(),
         useDayGenerationStartedAtMs: Long = 0L,
         essentialExcludedPackages: Set<String> = emptySet(),
         overrides: AppRuleOverrideState = AppRuleOverrideState()
@@ -563,7 +564,7 @@ object AppRuleEvaluator {
         sessions: Iterable<ForegroundSession>,
         nowMs: Long,
         resetTime: UseDayResetTime,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = EnforcementClock.zone(),
         useDayGenerationStartedAtMs: Long = 0L,
         essentialExcludedPackages: Set<String> = emptySet(),
         overrides: AppRuleOverrideState = AppRuleOverrideState()
@@ -795,7 +796,7 @@ object AppRuleEvaluator {
         useDayId: String,
         sessions: Iterable<ForegroundSession>,
         overrides: AppRuleOverrideState,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = EnforcementClock.zone(),
         resetTime: UseDayResetTime = UseDayResetTime(),
         useDayGenerationStartedAtMs: Long = 0L,
         essentialExcludedPackages: Set<String> = emptySet()

@@ -153,6 +153,8 @@ class FocusStatsFragment : Fragment() {
         cal.set(Calendar.MILLISECOND, 0)
 
         val format = java.text.SimpleDateFormat("EEE", java.util.Locale.getDefault())
+        // Name the day of the bar, not the day it is in the device's zone.
+        format.timeZone = cal.timeZone
 
         for (i in 6 downTo 0) {
             val dayStart = cal.timeInMillis - (i * 86400000L)

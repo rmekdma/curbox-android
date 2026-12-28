@@ -59,16 +59,13 @@ import neth.iecal.curbox.ui.widgets.ReelsWidgetProvider
 import neth.iecal.curbox.ui.widgets.ScreentimeWidgetProvider
 import neth.iecal.curbox.utils.ColorUtils
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.PermissionUtils
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.UsageStatsHelper
 import neth.iecal.curbox.utils.UsageResetManager
-import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
-import java.util.Date
-import java.util.Locale
 
 class AllAppsUsageFragment : Fragment() {
 
@@ -480,8 +477,6 @@ class AllAppsUsageFragment : Fragment() {
 
             lifecycleScope.launch(Dispatchers.IO) {
                 val sb = StringBuilder()
-                val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-
                 val header =
                     "Date,App Name,Package Name,Category,Duration (ms),Duration (mins),Is System App,Install Date,Last Update,Sessions\n"
 
@@ -517,8 +512,8 @@ class AllAppsUsageFragment : Fragment() {
                     return rangeSb.toString()
                 }
 
-                val firstDay = Instant.ofEpochMilli(startMs).atZone(ZoneId.systemDefault()).toLocalDate()
-                val lastDay = Instant.ofEpochMilli(endMs).atZone(ZoneId.systemDefault()).toLocalDate()
+                val firstDay = Instant.ofEpochMilli(startMs).atZone(EnforcementClock.zone()).toLocalDate()
+                val lastDay = Instant.ofEpochMilli(endMs).atZone(EnforcementClock.zone()).toLocalDate()
 
                 if (mode == 0 || mode == 2) {
                     sb.append("--- DAILY BREAKDOWN ---\n")
@@ -534,11 +529,7 @@ class AllAppsUsageFragment : Fragment() {
 
                 if (mode == 1 || mode == 2) {
                     sb.append(
-                        "--- TOTAL SUMMARY (${dateFormat.format(Date(startMs))} to ${
-                            dateFormat.format(
-                                Date(endMs)
-                            )
-                        }) ---\n"
+                        "--- TOTAL SUMMARY ($firstDay to $lastDay) ---\n"
                     )
                     sb.append(header)
                     sb.append(processStatsForRange(firstDay, lastDay, "TOTAL RANGE"))
@@ -547,7 +538,7 @@ class AllAppsUsageFragment : Fragment() {
                 csvDataToExport = sb.toString()
 
                 withContext(Dispatchers.Main) {
-                    val name = "UsageData_${dateFormat.format(Date(startMs))}.csv"
+                    val name = "UsageData_$firstDay.csv"
                     requireActivity().window.addFlags(
                         android.view.WindowManager.LayoutParams.FLAG_SECURE
                     )

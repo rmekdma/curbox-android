@@ -7,8 +7,8 @@ import org.junit.Test
 
 /**
  * 앱 규칙, 사이트와 키워드와 짧은 영상 한도, 집중 모드, 삭제 방지 대기처럼 제한을 집행하는 코드는 시각을
- * [EnforcementClock]에서 읽는다. 기기 시계를 읽으면 아이가 시계를 옮겨 시간을 벌 수 있다. 달력과 시간대를
- * 읽는 곳도 [EnforcementClock] 하나여야 나중에 시간대를 한 곳에서 고정할 수 있다.
+ * [EnforcementClock]에서 읽는다. 기기 시계를 읽으면 아이가 시계를 옮겨 시간을 벌 수 있다. 달력과 시간대도
+ * [EnforcementClock]에서 읽는다. 기기 시간대를 읽으면 아이가 시간대를 옮겨 사용일을 바꿀 수 있다.
  * app의 모든 Kotlin file을 검사하고 허용은 0이 기본이다. 남기는 자리는 이유와 함께 센다. 줄면 허용도 같이
  * 내린다.
  */
@@ -20,12 +20,12 @@ class EnforcementClockRatchetTest {
 
     private val ceilings = mapOf(
         // 시계 자체
-        "main/utils/EnforcementClock.kt" to Allowed(3, "부팅 기준을 잡는 읽기, 초기화 전의 값, [EnforcementClock.calendar]의 구현이다."),
+        "main/utils/EnforcementClock.kt" to Allowed(4, "부팅 기준을 잡는 시각과 시간대 읽기, 초기화 전의 값, [EnforcementClock.calendar]의 구현이다."),
         // 기기 시계를 옮겨도 시간을 벌지 않거나, 옮길지 아직 정하지 않았다
         "main/anti_stimulants/MindfulMessage.kt" to Allowed(2, "사용 이유를 보여 주는 기간이다. 화면 위 글자만 바뀐다."),
         "main/ui/overlay/MindfulMessageOverlayManager.kt" to Allowed(2, "화면 위에 보여 주는 이번 사용시간이다."),
         // 기기 시계가 맞는 곳
-        "main/utils/UsageStatsCleaner.kt" to Allowed(2, "하루 한 번 표시와, 틀린 미래 시각으로 부팅한 뒤에도 기록을 남기려고 이른 쪽을 고르는 날짜다."),
+        "main/utils/UsageStatsCleaner.kt" to Allowed(2, "하루 한 번 표시와, 틀린 미래 시각으로 부팅한 뒤에도 기록을 남기려고 이른 쪽을 고르는 날짜다. 시간대는 고정한 것을 쓴다."),
         "main/CrashLogger.kt" to Allowed(2, "log에 적는 시각이다."),
         "main/api/ApiAuthStore.kt" to Allowed(1, "API 허용을 준 시각의 기록이다."),
         "main/nfc/NfcFocusHandler.kt" to Allowed(2, "tag를 쓴 직후의 재인식 막기다."),
@@ -53,6 +53,9 @@ class EnforcementClockRatchetTest {
             """\bGregorianCalendar\s*\(\s*\)""",
             """\bDate\s*\(\s*\)""",
             """\bDateUtils\s*\.\s*isToday\b""",
+            """\bZoneId\s*(?:\.|::)\s*systemDefault\b""",
+            """\bTimeZone\s*(?:\.|::)\s*getDefault\b""",
+            """\bTimeZone\s*\.\s*currentSystemDefault\b""",
         ).joinToString("|")
     )
 
@@ -103,11 +106,17 @@ class EnforcementClockRatchetTest {
             "Calendar.getInstance().apply { timeInMillis = now }",
             "Calendar.getInstance()\n    .apply { timeInMillis = now }",
             "open(\"https://example.com\", System.currentTimeMillis())",
+            "zone: ZoneId = ZoneId.systemDefault()",
+            "currentZoneId = java.time.ZoneId.systemDefault().id,",
+            "zone: () -> ZoneId = ZoneId::systemDefault",
+            "val zone = TimeZone.getDefault()",
+            "val zone = kotlinx.datetime.TimeZone.currentSystemDefault()",
         ).forEach { assertEquals(it, 1, reads(it)) }
         listOf(
             "val cal = EnforcementClock.calendar(now)",
             "val window = schedule.activeWindow(now)",
             "val date = Date(now)",
+            "val zone = EnforcementClock.zone()",
             "// System.currentTimeMillis()",
             "/* LocalDate.now() */",
         ).forEach { assertEquals(it, 0, reads(it)) }

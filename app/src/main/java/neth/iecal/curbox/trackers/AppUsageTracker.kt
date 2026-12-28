@@ -50,7 +50,6 @@ import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.UseDayCalculator
 import neth.iecal.curbox.utils.UseDayResetTime
 import java.time.Instant
-import java.time.ZoneId
 
 /**
  * Records the complete set of visible application packages. Accessibility window enumeration is
@@ -146,7 +145,7 @@ class AppUsageTracker {
             }
             resetTime = safeResetTime(initialSettings.useDayResetHour, initialSettings.useDayResetMinute)
             useDayGenerationStartedAtMs = initialSettings.useDayGenerationStartedAtMs
-            useDayCalculator = ConfigurableUseDayCalculator(ZoneId.systemDefault(), resetTime)
+            useDayCalculator = ConfigurableUseDayCalculator(resetTime = resetTime)
             trackingDecision = AppUsageTrackingPolicy.decide(
                 statisticsTrackingEnabled = initialSettings.isAppUsageTrackingEnabled,
                 hasActiveTimeBasedRules = initialSettings.appRuleSnapshot.appRules.any { it.isActive }
@@ -230,7 +229,7 @@ class AppUsageTracker {
         }
         resetTime = nextReset
         useDayGenerationStartedAtMs = settings.useDayGenerationStartedAtMs
-        useDayCalculator = ConfigurableUseDayCalculator(ZoneId.systemDefault(), nextReset)
+        useDayCalculator = ConfigurableUseDayCalculator(resetTime = nextReset)
         trackingDecision = nextDecision
         if (packagesToResume.isNotEmpty() && screenOn && recordingEnabled) {
             packagesToResume.forEach {
@@ -851,7 +850,7 @@ class AppUsageTracker {
         if (!trackingDecision.recordStatistics) return
         // Calendar-keyed rows are derived history consumed by the existing usage UI. The
         // authoritative current-use-day launch event is the session start itself.
-        val date = TimeTools.dayKey(Instant.ofEpochMilli(wall).atZone(ZoneId.systemDefault()).toLocalDate())
+        val date = TimeTools.dayKey(Instant.ofEpochMilli(wall).atZone(EnforcementClock.zone()).toLocalDate())
         try {
             runBlocking(Dispatchers.IO) {
                 val existing = dao.get(date, packageName)
@@ -883,7 +882,7 @@ class AppUsageTracker {
 
     private fun splitIntoHourlySegments(startWall: Long, endWall: Long): List<Segment> {
         if (endWall <= startWall) return emptyList()
-        val zone = ZoneId.systemDefault()
+        val zone = EnforcementClock.zone()
         val segments = ArrayList<Segment>()
         var cursor = startWall
         while (cursor < endWall) {

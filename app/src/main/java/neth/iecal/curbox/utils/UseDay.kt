@@ -31,7 +31,7 @@ data class UseDayResetTime(
  */
 interface UseDayCalculator {
     val zone: ZoneId
-        get() = ZoneId.systemDefault()
+        get() = EnforcementClock.zone()
     val resetTime: UseDayResetTime
         get() = UseDayResetTime()
 
@@ -47,14 +47,20 @@ interface UseDayCalculator {
     }
 }
 
+/** A null [zone] follows [EnforcementClock.zone]. */
 class ConfigurableUseDayCalculator(
-    override val zone: ZoneId = ZoneId.systemDefault(),
+    zone: ZoneId? = null,
     override val resetTime: UseDayResetTime = UseDayResetTime()
 ) : UseDayCalculator {
+    // Not read here: a calculator can outlive a change of the zone that is in force.
+    private val fixedZone = zone
+    override val zone: ZoneId
+        get() = fixedZone ?: EnforcementClock.zone()
+
     /** Positional convenience for callers whose first argument is the reset clock. */
     constructor(
         reset: UseDayResetTime,
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId? = null
     ) : this(zone, reset)
 
     override fun idAt(nowMs: Long): String = UseDay.idAt(nowMs, zone, resetTime)
@@ -74,7 +80,7 @@ object UseDay {
 
     fun idAt(
         nowMs: Long,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = EnforcementClock.zone(),
         resetHour: Int = DEFAULT_RESET_HOUR,
         resetMinute: Int = DEFAULT_RESET_MINUTE
     ): String {
@@ -99,12 +105,12 @@ object UseDay {
     fun idAt(
         nowMs: Long,
         resetTime: UseDayResetTime,
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = EnforcementClock.zone()
     ): String = idAt(nowMs, zone, resetTime)
 
     fun windowFor(
         useDayId: String,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = EnforcementClock.zone(),
         resetHour: Int = DEFAULT_RESET_HOUR,
         resetMinute: Int = DEFAULT_RESET_MINUTE
     ): LongRange {
@@ -127,11 +133,11 @@ object UseDay {
     fun windowFor(
         useDayId: String,
         resetTime: UseDayResetTime,
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = EnforcementClock.zone()
     ): LongRange = windowFor(useDayId, zone, resetTime)
 
     fun calculator(
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId? = null,
         resetTime: UseDayResetTime = UseDayResetTime()
     ): UseDayCalculator = ConfigurableUseDayCalculator(zone, resetTime)
 

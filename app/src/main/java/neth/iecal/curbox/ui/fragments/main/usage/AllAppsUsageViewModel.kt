@@ -21,7 +21,6 @@ import neth.iecal.curbox.utils.getDefaultLauncherPackageName
 import java.util.concurrent.ConcurrentHashMap
 import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
@@ -268,7 +267,7 @@ class AllAppsUsageViewModel(application: Application) : AndroidViewModel(applica
             }
 
             val hours = totalTimeMs / (1000f * 60f * 60f)
-            val dateMillis = date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val dateMillis = date.atStartOfDay(EnforcementClock.zone()).toInstant().toEpochMilli()
 
             dayDataList.add(WeeklyBarGraphView.DayData(dayLabels[i], hours, dateMillis))
 

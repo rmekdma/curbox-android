@@ -6,6 +6,7 @@ import neth.iecal.curbox.domain.apprules.UsageResetRequest
 import neth.iecal.curbox.domain.apprules.UsageResetRepository
 import neth.iecal.curbox.domain.apprules.UsageResetResult
 import neth.iecal.curbox.domain.apprules.UsageResetSessionRestart
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import java.time.Instant
 import java.time.ZoneId
@@ -17,8 +18,11 @@ import java.time.ZoneId
  */
 class RoomUsageResetRepository(
     private val database: AppDatabase,
-    private val zone: ZoneId = ZoneId.systemDefault()
+    private val fixedZone: ZoneId? = null
 ) : UsageResetRepository {
+    private val zone: ZoneId
+        get() = fixedZone ?: EnforcementClock.zone()
+
     override suspend fun reset(request: UsageResetRequest): UsageResetResult =
         resetAndStartSessions(request, emptyList())
 
