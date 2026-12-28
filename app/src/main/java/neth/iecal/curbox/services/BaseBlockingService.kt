@@ -221,7 +221,7 @@ open class BaseBlockingService : AccessibilityService() {
      * The apps with a window on screen, without picture in picture, which Home does not close.
      * [visit] and the wait are those of [readApplicationWindows].
      */
-    internal fun readAppsOnScreen(
+    internal open fun readAppsOnScreen(
         visit: (packageName: String, root: AccessibilityNodeInfo) -> Unit = { _, _ -> }
     ): ApplicationWindowsFact = readApplicationWindows(
         service = this,

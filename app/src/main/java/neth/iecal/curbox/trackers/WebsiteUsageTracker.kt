@@ -178,7 +178,6 @@ class WebsiteUsageTracker {
         val frontNode = service.rootInActiveWindow
         val frontPackage = frontNode?.packageName?.toString()
 
-        AppLog.d("w source node",event.source.toString())
         val siteInfo = when {
             frontPackage == packageName -> readSite(packageName, frontNode, event)
             // The focused browser wins. Two sites on screen would otherwise take turns.

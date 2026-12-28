@@ -21,6 +21,9 @@ import neth.iecal.curbox.data.models.KeywordGroup
 import neth.iecal.curbox.data.models.ScheduledUsageConfig
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AwakeScreenRule
+import neth.iecal.curbox.testing.FakeBrowserWindow
+import neth.iecal.curbox.testing.FakeBrowserWindow.Companion.BRAVE
+import neth.iecal.curbox.testing.FakeBrowserWindow.Companion.CHROME
 import neth.iecal.curbox.testing.ShiftedEnforcementClock
 import neth.iecal.curbox.testing.ShiftedEnforcementClock.DAY_MS
 import neth.iecal.curbox.trackers.WebsiteUsageTracker
@@ -60,6 +63,7 @@ class SiteLimitTest {
     private val database = AppDatabase.getInstance(context)
     private val browser = "neth.iecal.curbox.sitelimit.browser"
     private val site = "sitelimit-${UUID.randomUUID()}.invalid"
+    private val otherSite = "sitelimit-other-${UUID.randomUUID()}.invalid"
 
     @Before
     fun skipNearMidnight() {
@@ -180,6 +184,37 @@ class SiteLimitTest {
         assertEquals("Back would reach the other app", 0, service.backs.get())
     }
 
+    /** The time of a page beside the focused browser is not counted, but a used up limit still closes it. */
+    @Test
+    fun aSiteBesideAnotherBrowserIsClosedWithHomeAndNoBack() = closesTheSiteBeside(BRAVE, BEFORE_THE_NEXT_REGULAR_SAVE_MS) { tracker, beside -> beside.sendChange(tracker) }
+
+    @Test
+    fun aSiteInTheOtherWindowOfTheFocusedBrowserIsClosedWithHomeAndNoBack() =
+        closesTheSiteBeside(CHROME, BEFORE_THE_NEXT_REGULAR_SAVE_MS) { tracker, beside -> beside.sendChange(tracker) }
+
+    /** As when the extra time of a page that stays still ends. */
+    @Test
+    fun aStillPageBesideAnotherBrowserIsClosedToo() = closesTheSiteBeside(BRAVE, PAST_A_REGULAR_SAVE_MS) { _, _ -> }
+
+    /** The focused Chrome shows another site and [besidePackage] the used up one. */
+    private fun closesTheSiteBeside(
+        besidePackage: String,
+        withinMs: Long,
+        change: (WebsiteUsageTracker, FakeBrowserWindow) -> Unit
+    ) {
+        val beside = FakeBrowserWindow(2, besidePackage, site)
+        onOpenSite(
+            limitMinutes = 1,
+            usedMs = 61_000L,
+            frontPackage = CHROME,
+            windows = listOf(FakeBrowserWindow(1, CHROME, otherSite), beside),
+            onTracker = { change(it, beside) }
+        ) { service ->
+            assertTrue("Home was not pressed", waitFor(withinMs) { service.homes.get() > 0 })
+            assertEquals("Back would reach the focused window", 0, service.backs.get())
+        }
+    }
+
     /** Home does not close picture in picture, it would only close the app in use. */
     @Test
     fun aSiteOnlyInPictureInPictureIsClosedThereWithoutHome() = onOpenSite(
@@ -219,6 +254,9 @@ class SiteLimitTest {
         trackingOn: Boolean = true,
         frontPackage: String = browser,
         pictureInPictureSites: () -> Map<Int, String> = { emptyMap() },
+        // With windows the site is open where they show it, and only [onTracker] reports it.
+        windows: List<FakeBrowserWindow> = emptyList(),
+        onTracker: (WebsiteUsageTracker) -> Unit = {},
         onService: (RecordingService) -> Unit = {},
         // Seeds the stored time under the enforcement day, whatever day the code under test reads.
         seedEnforcementDay: Boolean = false,
@@ -247,7 +285,7 @@ class SiteLimitTest {
                 }
             }
         }
-        val service = RecordingService(frontPackage).also(onService)
+        val service = RecordingService(frontPackage, windows).also(onService)
         val tracker = WebsiteUsageTracker()
         val blocker = KeywordBlocker()
         val observations = CoroutineScope(Dispatchers.IO)
@@ -269,8 +307,9 @@ class SiteLimitTest {
             }
             onMain {
                 tracker.setup(service) { observations.launch { blocker.onWebsiteObserved(it) } }
-                tracker.observeWebsite(browser, WebsiteUsageTracker.SiteInfo(site, site))
+                if (windows.isEmpty()) tracker.observeWebsite(browser, WebsiteUsageTracker.SiteInfo(site, site))
             }
+            onTracker(tracker)
             test(service)
         } finally {
             onMain {
@@ -286,7 +325,7 @@ class SiteLimitTest {
                 prefs.edit().remove("cooldown_${group.id}").putStringSet("cooldown_keys", keys).apply()
             }
             database.openHelper.writableDatabase
-                .execSQL("DELETE FROM website_stats WHERE urlIdentifier = ?", arrayOf(site))
+                .execSQL("DELETE FROM website_stats WHERE urlIdentifier IN (?, ?)", arrayOf(site, otherSite))
             runBlocking {
                 dataStore.updateKeywordBlockerConfig { before.keywordBlockerConfig }
                 store.updateData { it.copy(isWebsiteUsageTrackingEnabled = before.isWebsiteUsageTrackingEnabled) }
@@ -324,8 +363,14 @@ class SiteLimitTest {
         return condition()
     }
 
-    /** A service that is not connected, with [frontPackage] in front. It records the block screens and opens none. */
-    private class RecordingService(private val frontPackage: String) : BaseBlockingService() {
+    /**
+     * A service that is not connected, with [frontPackage] in front, in the first of [browserWindows]
+     * if any. It records the block screens and opens none.
+     */
+    private class RecordingService(
+        private val frontPackage: String,
+        private val browserWindows: List<FakeBrowserWindow>
+    ) : BaseBlockingService() {
         val warnings = CopyOnWriteArrayList<Intent>()
         val homes = AtomicInteger()
         val backs = AtomicInteger()
@@ -354,13 +399,17 @@ class SiteLimitTest {
         // No window list, so the active window decides what is on screen.
         override fun getWindows() = mutableListOf<AccessibilityWindowInfo>()
 
+        override fun readAppsOnScreen(visit: (packageName: String, root: AccessibilityNodeInfo) -> Unit) =
+            FakeBrowserWindow.read(browserWindows, visit)
+
         @Suppress("DEPRECATION")
         override fun getRootInActiveWindow(): AccessibilityNodeInfo? =
-            AccessibilityNodeInfo.obtain().apply { packageName = frontPackage }
+            browserWindows.firstOrNull()?.root() ?: AccessibilityNodeInfo.obtain().apply { packageName = frontPackage }
     }
 
     private companion object {
         /** The tracker saves every 15 seconds on its own. A block before that comes from the limit's own check. */
         const val BEFORE_THE_NEXT_REGULAR_SAVE_MS = 12_000L
+        const val PAST_A_REGULAR_SAVE_MS = 18_000L
     }
 }

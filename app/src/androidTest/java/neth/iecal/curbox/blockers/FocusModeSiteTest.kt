@@ -12,6 +12,10 @@ import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.data.models.ManualFocusGroup
 import neth.iecal.curbox.services.AppBlockerService
+import neth.iecal.curbox.testing.FakeBrowserWindow
+import neth.iecal.curbox.testing.FakeBrowserWindow.Companion.BRAVE
+import neth.iecal.curbox.testing.FakeBrowserWindow.Companion.CHROME
+import neth.iecal.curbox.trackers.WebsiteUsageTracker
 import neth.iecal.curbox.utils.DataStoreManager
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -53,10 +57,55 @@ class FocusModeSiteTest {
         pressesAfterEach(
             focusedPackage = OTHER_APP,
             sitesInPictureInPicture = mapOf(7 to "$BLOCKED_SITE/page", 8 to "allowed.invalid/page")
-        ) { service ->
+        ) { service, _ ->
             assertEquals("closed windows", setOf(7), service.closedWindows.flatten().toSet())
             assertEquals("presses", emptyList<String>(), service.presses.toList())
         }
+    }
+
+    /** Back would reach the focused browser, so only Home closes the page beside it. */
+    @Test
+    fun aBlockedSiteBesideAnotherBrowserIsClosedWithHome() = assertEquals(
+        listOf("home"),
+        pressesForChangeBeside(
+            focused = FakeBrowserWindow(1, CHROME, "allowed.invalid/page"),
+            beside = FakeBrowserWindow(2, BRAVE, "$BLOCKED_SITE/page")
+        )
+    )
+
+    @Test
+    fun aBlockedSiteInTheOtherWindowOfTheFocusedBrowserIsClosedWithHome() = assertEquals(
+        listOf("home"),
+        pressesForChangeBeside(
+            focused = FakeBrowserWindow(1, CHROME, "allowed.invalid/page"),
+            beside = FakeBrowserWindow(2, CHROME, "$BLOCKED_SITE/page")
+        )
+    )
+
+    /** A page that stays still sends no event, so starting the session must read it. */
+    @Test
+    fun startingFocusModeClosesABlockedSiteBesideAnotherBrowser() {
+        val windows = listOf(
+            FakeBrowserWindow(1, CHROME, "allowed.invalid/page"),
+            FakeBrowserWindow(2, BRAVE, "$BLOCKED_SITE/page")
+        )
+        pressesAfterEach(CHROME, windows = windows) { service, _ ->
+            assertEquals("presses", listOf("home"), service.presses.distinct())
+        }
+    }
+
+    /** What focus mode presses when the page in [beside] changes in a split screen. */
+    private fun pressesForChangeBeside(focused: FakeBrowserWindow, beside: FakeBrowserWindow): List<String> {
+        lateinit var presses: List<String>
+        // The session started with the page still allowed, so only the change can close it.
+        val before = listOf(focused, FakeBrowserWindow(beside.id, beside.packageName, "allowed.invalid"))
+        pressesAfterEach(focused.packageName, windows = before) { service, _ ->
+            service.browserWindows = listOf(focused, beside)
+            beside.sendChange(service.tracker)
+            instrumentation.waitForIdleSync()
+            presses = service.presses.toList()
+        }
+        return presses
     }
 
     private fun pressesFor(focusedPackage: String, site: String): List<String> =
@@ -67,7 +116,8 @@ class FocusModeSiteTest {
         focusedPackage: String,
         vararg sites: String,
         sitesInPictureInPicture: Map<Int, String> = emptyMap(),
-        afterStart: (RecordingService) -> Unit = {}
+        windows: List<FakeBrowserWindow> = emptyList(),
+        afterStart: (RecordingService, FocusModeBlocker) -> Unit = { _, _ -> }
     ): List<String> {
         val before = runBlocking { store.data.first() }
         val group = ManualFocusGroup(
@@ -88,14 +138,15 @@ class FocusModeSiteTest {
                 }
             }
             instrumentation.runOnMainSync {
-                service = RecordingService(focusedPackage).apply { attach(context) }
+                service = RecordingService(focusedPackage, windows).apply { attach(context) }
                 blocker = FocusModeBlocker()
-                blocker.setupFocusMode(service, sitesInPictureInPicture = { sitesInPictureInPicture })
+                service.tracker.setup(service, onWebsiteSeen = blocker::onWebsiteSeen)
+                blocker.setupFocusMode(service, service.tracker::rereadWebsiteOnScreen) { sitesInPictureInPicture }
                 blocker.setupReceivers()
             }
             try {
                 SystemClock.sleep(SETTINGS_READ_MS)
-                afterStart(service)
+                afterStart(service, blocker)
                 return sites.map { site ->
                     service.presses.clear()
                     blocker.onWebsiteSeen(BROWSER, site)
@@ -103,7 +154,10 @@ class FocusModeSiteTest {
                     "$site: ${service.presses.joinToString()}"
                 }
             } finally {
-                instrumentation.runOnMainSync { blocker.removeReceivers() }
+                instrumentation.runOnMainSync {
+                    blocker.removeReceivers()
+                    service.tracker.onDestroy()
+                }
             }
         } finally {
             runBlocking {
@@ -117,8 +171,12 @@ class FocusModeSiteTest {
         }
     }
 
-    /** A service that is not connected, with [focusedPackage] in front. */
-    private class RecordingService(private val focusedPackage: String) : AppBlockerService() {
+    /** A service that is not connected, with [focusedPackage] in front, in the first of [browserWindows] if any. */
+    private class RecordingService(
+        private val focusedPackage: String,
+        @Volatile var browserWindows: List<FakeBrowserWindow>
+    ) : AppBlockerService() {
+        val tracker = WebsiteUsageTracker()
         val presses = CopyOnWriteArrayList<String>()
         val closedWindows = CopyOnWriteArrayList<Set<Int>>()
 
@@ -140,9 +198,12 @@ class FocusModeSiteTest {
 
         override fun getWindows() = mutableListOf<AccessibilityWindowInfo>()
 
+        override fun readAppsOnScreen(visit: (packageName: String, root: AccessibilityNodeInfo) -> Unit) =
+            FakeBrowserWindow.read(browserWindows, visit)
+
         @Suppress("DEPRECATION")
         override fun getRootInActiveWindow(): AccessibilityNodeInfo? =
-            AccessibilityNodeInfo.obtain().apply { packageName = focusedPackage }
+            browserWindows.firstOrNull()?.root() ?: AccessibilityNodeInfo.obtain().apply { packageName = focusedPackage }
     }
 
     private companion object {
