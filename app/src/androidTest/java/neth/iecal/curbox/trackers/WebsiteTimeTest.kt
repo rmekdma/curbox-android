@@ -14,10 +14,14 @@ import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
 import neth.iecal.curbox.testing.AwakeScreenRule
+import neth.iecal.curbox.testing.ShiftedEnforcementClock
+import neth.iecal.curbox.testing.ShiftedEnforcementClock.DAY_MS
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -49,6 +53,24 @@ class WebsiteTimeTest {
             "skipped near midnight: the use day would change during the test",
             LocalTime.now() < LocalTime.of(23, 58)
         )
+    }
+
+    @After
+    fun restoreTheClock() = ShiftedEnforcementClock.restore(context)
+
+    /** The device clock is a day ahead, so its date is not the day the limits read. */
+    @Test
+    fun timeIsStoredUnderTheEnforcementDateWithTheDeviceClockADayAhead() {
+        ShiftedEnforcementClock.install(-DAY_MS)
+        val enforcementDay = EnforcementClock.today().toString()
+        onOpenSite { tracker, _ ->
+            SystemClock.sleep(ON_SITE_MS)
+            onMain { tracker.onDestroy() }
+            assertTrue("no time stored", waitFor { storedMs() >= ON_SITE_MS })
+            SystemClock.sleep(SETTLE_MS)
+
+            assertEquals("time stored under another date", storedMs(), storedMs(enforcementDay))
+        }
     }
 
     @Test
@@ -175,6 +197,16 @@ class WebsiteTimeTest {
 
     private fun storedMs(): Long = database.openHelper.readableDatabase
         .query("SELECT COALESCE(SUM(totalTime), 0) FROM website_stats WHERE urlIdentifier = ?", arrayOf(site))
+        .use {
+            it.moveToFirst()
+            it.getLong(0)
+        }
+
+    private fun storedMs(date: String): Long = database.openHelper.readableDatabase
+        .query(
+            "SELECT COALESCE(SUM(totalTime), 0) FROM website_stats WHERE urlIdentifier = ? AND date = ?",
+            arrayOf(site, date)
+        )
         .use {
             it.moveToFirst()
             it.getLong(0)

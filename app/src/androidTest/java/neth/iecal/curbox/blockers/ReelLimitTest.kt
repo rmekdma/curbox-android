@@ -17,16 +17,21 @@ import neth.iecal.curbox.data.models.ReelUsageConfig
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
 import neth.iecal.curbox.testing.AwakeScreenRule
+import neth.iecal.curbox.testing.ShiftedEnforcementClock
+import neth.iecal.curbox.testing.ShiftedEnforcementClock.DAY_MS
 import neth.iecal.curbox.trackers.ReelUsageTracker
 import neth.iecal.curbox.ui.activity.WarningActivity
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.After
 import org.junit.Test
 import org.junit.Rule
 import org.junit.runner.RunWith
+import java.time.LocalDate
 import java.time.LocalTime
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
@@ -48,6 +53,22 @@ class ReelLimitTest {
     private val context: Context = instrumentation.targetContext
     private val dataStore = DataStoreManager(context)
     private val database = AppDatabase.getInstance(context)
+
+    @After
+    fun restoreTheClock() = ShiftedEnforcementClock.restore(context)
+
+    /** The child moved the device clock a day ahead to get a new day. */
+    @Test
+    fun aLimitUsedUpOnTheEnforcementDayStillBlocksWithTheDeviceClockADayAhead() {
+        ShiftedEnforcementClock.install(-DAY_MS)
+        withLimit(leftMs = 0L, seedEnforcementDay = true) { service, openVideo ->
+            service.lastBackPressTimeStamp = 0L
+            openVideo()
+            SystemClock.sleep(PAST_ONE_SAVE_MS)
+
+            assertTrue("the moved device clock gave the used time back", service.warnings.isNotEmpty())
+        }
+    }
 
     @Test
     fun aRepeatingVideoIsBlockedWhenTheTimeLimitIsUsedUp() = withLimit(leftMs = LEFT_MS) { service, openVideo ->
@@ -87,19 +108,29 @@ class ReelLimitTest {
         assertEquals("Back would reach the other app", 0, service.backs.get())
     }
 
-    private fun withLimit(leftMs: Long, act: (RecordingService, openVideo: () -> Unit) -> Unit) {
+    private fun withLimit(
+        leftMs: Long,
+        // Seeds the used time under the enforcement day, whatever day the code under test reads.
+        seedEnforcementDay: Boolean = false,
+        act: (RecordingService, openVideo: () -> Unit) -> Unit
+    ) {
         assumeTrue("$REEL_APP is installed", context.packageManager.getLaunchIntentForPackage(REEL_APP) == null)
         assumeTrue("skipped near midnight", LocalTime.now() < LocalTime.of(23, 58))
         val before = runBlocking { dataStore.settings.first() }.reelBlockerConfig
         // The limit covers every short video app, so time already used on the device counts too.
-        val limitMinutes = usedToday() / 60_000L + 1
+        val seedDay = if (seedEnforcementDay) EnforcementClock.today().toString() else TimeTools.getCurrentDate()
+        // Above what the device clock's day holds too, so that reading that day cannot block.
+        val deviceDayMs = if (seedEnforcementDay) usedOn(LocalDate.now().toString()) else 0L
+        // Two minutes, so that the device day's time stays clear of the limit while the test runs.
+        val spareMinutes = if (seedEnforcementDay) 2 else 1
+        val limitMinutes = maxOf(usedOn(seedDay), deviceDayMs) / 60_000L + spareMinutes
         val service = RecordingService()
         val tracker = ReelUsageTracker()
         val blocker = ReelBlocker()
         runBlocking {
-            val fill = limitMinutes * 60_000L - usedToday() - leftMs
+            val fill = limitMinutes * 60_000L - usedOn(seedDay) - leftMs
             database.reelUsageStatsDao()
-                .addTime(TimeTools.getCurrentDate(), REEL_APP, fill, System.currentTimeMillis())
+                .addTime(seedDay, REEL_APP, fill, System.currentTimeMillis())
             dataStore.updateReelBlockerConfig(
                 ReelBlockerSettings(
                     isActive = true,
@@ -122,6 +153,7 @@ class ReelLimitTest {
         } finally {
             tracker.onDestroy()
             instrumentation.runOnMainSync { blocker.removeReceivers() }
+            ShiftedEnforcementClock.restore(context)
             database.openHelper.writableDatabase
                 .execSQL("DELETE FROM reel_usage_stats WHERE packageName = ?", arrayOf(REEL_APP))
             runBlocking { dataStore.updateReelBlockerConfig(before) }
@@ -136,8 +168,8 @@ class ReelLimitTest {
         AccessibilityFrameworkTestObjects.releaseEvent(event)
     }
 
-    private fun usedToday(): Long = runBlocking {
-        database.reelUsageStatsDao().getForDate(TimeTools.getCurrentDate()).sumOf { it.totalTime }
+    private fun usedOn(date: String): Long = runBlocking {
+        database.reelUsageStatsDao().getForDate(date).sumOf { it.totalTime }
     }
 
     /** A service that is not connected, with the video app in front. It records the block screens and opens none. */

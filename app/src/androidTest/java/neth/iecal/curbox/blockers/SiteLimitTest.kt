@@ -21,13 +21,17 @@ import neth.iecal.curbox.data.models.KeywordGroup
 import neth.iecal.curbox.data.models.ScheduledUsageConfig
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AwakeScreenRule
+import neth.iecal.curbox.testing.ShiftedEnforcementClock
+import neth.iecal.curbox.testing.ShiftedEnforcementClock.DAY_MS
 import neth.iecal.curbox.trackers.WebsiteUsageTracker
 import neth.iecal.curbox.ui.activity.WarningActivity
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -65,6 +69,71 @@ class SiteLimitTest {
         )
         // Stored time counts up to the minutes the hour has had, so 61 seconds need more than one.
         assumeTrue("skipped just after the hour: the stored time would not count yet", LocalTime.now().minute >= 2)
+    }
+
+    @After
+    fun restoreTheClock() = ShiftedEnforcementClock.restore(context)
+
+    /** The child moved the device clock a day ahead to get a new day. */
+    @Test
+    fun aLimitUsedUpOnTheEnforcementDayStillBlocksWithTheDeviceClockADayAhead() {
+        ShiftedEnforcementClock.install(-DAY_MS)
+        onOpenSite(limitMinutes = 1, usedMs = 61_000L, seedEnforcementDay = true) { service ->
+            assertTrue(
+                "the moved device clock gave the used time back",
+                waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.warnings.isNotEmpty() }
+            )
+        }
+    }
+
+    /** The last seconds reach the limit only when they are stored under the day the limit reads. */
+    @Test
+    fun anOpenPageIsBlockedWhenItsLimitIsUsedUpWithTheDeviceClockADayAhead() {
+        ShiftedEnforcementClock.install(-DAY_MS)
+        onOpenSite(limitMinutes = 1, usedMs = 57_000L, seedEnforcementDay = true) { service ->
+            assertTrue(
+                "no block screen although 3 seconds were left",
+                waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.warnings.isNotEmpty() }
+            )
+        }
+    }
+
+    /** The check is asked for at an enforcement time, so it must be waited for by that clock too. */
+    @Test
+    fun anOpenPageIsBlockedWhenItsLimitIsUsedUpWithTheDeviceClockADayBehind() {
+        onOpenSite(
+            limitMinutes = 1,
+            usedMs = 57_000L,
+            seedEnforcementDay = true,
+            // Not before the settings are written, or the device's waiting changes would count as due.
+            afterSettings = { ShiftedEnforcementClock.install(DAY_MS) }
+        ) { service ->
+            assertTrue(
+                "no block screen although 3 seconds were left",
+                waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.warnings.isNotEmpty() }
+            )
+        }
+    }
+
+    /** The child moved the device clock back, so only enforcement time passes the end. */
+    @Test
+    fun extraTimeEndsByEnforcementTimeWhileTheDeviceClockStandsBack() {
+        ShiftedEnforcementClock.install(0L)
+        onOpenSite(limitMinutes = 0, extraTimeMs = 2 * 60_000L) { service ->
+            SystemClock.sleep(1_000L)
+            assertTrue("blocked during the extra time", service.warnings.isEmpty())
+
+            ShiftedEnforcementClock.install(10 * 60_000L)
+            // The open page is looked at again, as after any settings refresh.
+            context.sendBroadcast(
+                Intent(KeywordBlocker.INTENT_ACTION_REFRESH_CONFIG).setPackage(context.packageName)
+            )
+
+            assertTrue(
+                "no block screen although the extra time ended",
+                waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.warnings.isNotEmpty() }
+            )
+        }
     }
 
     @Test
@@ -151,6 +220,9 @@ class SiteLimitTest {
         frontPackage: String = browser,
         pictureInPictureSites: () -> Map<Int, String> = { emptyMap() },
         onService: (RecordingService) -> Unit = {},
+        // Seeds the stored time under the enforcement day, whatever day the code under test reads.
+        seedEnforcementDay: Boolean = false,
+        afterSettings: () -> Unit = {},
         test: (RecordingService) -> Unit
     ) {
         val before = runBlocking { store.data.first() }
@@ -166,7 +238,14 @@ class SiteLimitTest {
             dataStore.updateKeywordBlockerConfig {
                 it.copy(isActive = true, keywordGroups = it.keywordGroups + group)
             }
-            if (usedMs > 0L) storeUsed(usedMs)
+            afterSettings()
+            if (usedMs > 0L) {
+                if (seedEnforcementDay) {
+                    storeUsed(usedMs, EnforcementClock.today().toString(), EnforcementClock.nowMs())
+                } else {
+                    storeUsed(usedMs)
+                }
+            }
         }
         val service = RecordingService(frontPackage).also(onService)
         val tracker = WebsiteUsageTracker()
@@ -200,6 +279,12 @@ class SiteLimitTest {
             }
             SystemClock.sleep(1_000L)
             observations.cancel()
+            // Settings are put back by the real clock, so a shifted one ends nothing early.
+            ShiftedEnforcementClock.restore(context)
+            context.getSharedPreferences("keyword_blocker_prefs", Context.MODE_PRIVATE).let { prefs ->
+                val keys = prefs.getStringSet("cooldown_keys", emptySet()).orEmpty() - group.id
+                prefs.edit().remove("cooldown_${group.id}").putStringSet("cooldown_keys", keys).apply()
+            }
             database.openHelper.writableDatabase
                 .execSQL("DELETE FROM website_stats WHERE urlIdentifier = ?", arrayOf(site))
             runBlocking {
@@ -209,10 +294,12 @@ class SiteLimitTest {
         }
     }
 
-    private suspend fun storeUsed(usedMs: Long) {
+    private suspend fun storeUsed(
+        usedMs: Long,
+        date: String = TimeTools.getCurrentDate(),
+        now: Long = System.currentTimeMillis()
+    ) {
         val dao = database.websiteStatsDao()
-        val now = System.currentTimeMillis()
-        val date = TimeTools.getCurrentDate()
         dao.insertIfAbsent(
             WebsiteStatsEntity(
                 date = date,

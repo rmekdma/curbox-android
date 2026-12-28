@@ -12,13 +12,18 @@ import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AccessibilityFrameworkTestObjects
 import neth.iecal.curbox.testing.AwakeScreenRule
+import neth.iecal.curbox.testing.ShiftedEnforcementClock
+import neth.iecal.curbox.testing.ShiftedEnforcementClock.DAY_MS
+import neth.iecal.curbox.utils.EnforcementClock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.LocalTime
 
 /**
  * Short video time must grow while the video's app is in front, and stop when it is not.
@@ -37,6 +42,26 @@ class ReelTimeTest {
     fun skipWhenTheAppIsInstalled() {
         assumeTrue("$REEL_APP is installed", context.packageManager.getLaunchIntentForPackage(REEL_APP) == null)
         deleteRows()
+    }
+
+    @After
+    fun restoreTheClock() = ShiftedEnforcementClock.restore(context)
+
+    /** The device clock is a day ahead, so its date is not the day the limits read. */
+    @Test
+    fun timeAndCountAreStoredUnderTheEnforcementDateWithTheDeviceClockADayAhead() {
+        assumeTrue("skipped near midnight", LocalTime.now() < LocalTime.of(23, 58))
+        ShiftedEnforcementClock.install(-DAY_MS)
+        val enforcementDay = EnforcementClock.today().toString()
+        onOpenVideo { tracker, _ ->
+            tracker.onReelCounted(REEL_APP)
+            SystemClock.sleep(PAST_TWO_SAVES_MS)
+
+            val stored = runBlocking { database.reelUsageStatsDao().getForDate(enforcementDay) }
+                .firstOrNull { it.packageName == REEL_APP }
+            assertTrue("time under the enforcement date: $stored", (stored?.totalTime ?: 0L) >= TWO_SAVES_MS)
+            assertEquals("videos under the enforcement date", 1, stored?.reelCount)
+        }
     }
 
     @Test
