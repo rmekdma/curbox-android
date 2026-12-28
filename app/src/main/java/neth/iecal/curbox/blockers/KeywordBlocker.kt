@@ -304,8 +304,10 @@ class KeywordBlocker : BaseBlocker() {
             val limit = limitForToday(config.usage) * 60_000L
             if (limit > 0) {
                 val remaining = limit - groupUsage(group, window)
-                if (remaining > 0) {
-                    val usageLimitAt = now + remaining + 1_000L
+                // Time saved just after the limit check can use the limit up here. Without a check
+                // soon the open page would stay. Extra time has its own check, at its end.
+                if (remaining > 0 || cooldownGroupsList[group.id] == null) {
+                    val usageLimitAt = now + remaining.coerceAtLeast(0L) + 1_000L
                     if (nextRecheck == 0L || usageLimitAt < nextRecheck) {
                         nextRecheck = usageLimitAt
                     }
