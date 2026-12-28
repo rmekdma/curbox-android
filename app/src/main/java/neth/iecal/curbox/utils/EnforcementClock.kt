@@ -14,7 +14,8 @@ import neth.iecal.curbox.CrashLogger
  *
  * Within one boot it ignores changes to the device clock: it advances with elapsed realtime from
  * the value the clock had when this boot was first seen. After a reboot it follows the device
- * clock again. Every process of the app gets the same value.
+ * clock again. A boot that starts before [BootAnchoredClock.MIN_TRUSTED_WALL_MS] follows the device
+ * clock once more, when that clock first passes this time. Every process of the app gets the same value.
  */
 object EnforcementClock {
     @Volatile
@@ -50,7 +51,11 @@ object EnforcementClock {
 }
 
 /** When this boot started, as [savedElapsedMs] after it the device clock told it. */
-internal data class ClockAnchor(val bootCount: Int, val bootAtWallMs: Long, val savedElapsedMs: Long)
+internal data class ClockAnchor(val bootCount: Int, val bootAtWallMs: Long, val savedElapsedMs: Long) {
+    /** False when the device clock was too early to be right, as after a drained battery. */
+    val isPlausible: Boolean
+        get() = bootAtWallMs + savedElapsedMs >= BootAnchoredClock.MIN_TRUSTED_WALL_MS
+}
 
 internal interface ClockAnchorStore {
     /**
@@ -64,9 +69,8 @@ internal interface ClockAnchorStore {
 /**
  * The [EnforcementClock] contract over injected sources.
  *
- * [nowMs] never throws. It is the device clock while [bootCount] is null, while [store] fails, and
- * while this boot has no anchor and the device clock is before [MIN_TRUSTED_WALL_MS].
- * The first such failure goes to [onError].
+ * [nowMs] never throws. It is the device clock while this boot has no anchor because [bootCount] is
+ * null or [store] fails. The first such failure goes to [onError].
  */
 internal class BootAnchoredClock(
     private val deviceWallMs: () -> Long,
@@ -75,40 +79,49 @@ internal class BootAnchoredClock(
     private val store: ClockAnchorStore,
     private val onError: (Exception) -> Unit = {}
 ) {
-    // Neither the boot nor its anchor can change while the process lives.
+    // The boot cannot change while the process lives. A plausible anchor cannot change either.
     @Volatile
     private var anchor: ClockAnchor? = null
     private var retryAtElapsedMs = 0L
+
+    // Another process may have replaced an implausible anchor.
+    @Volatile
+    private var rereadAtElapsedMs = 0L
     private var reported = false
 
     fun nowMs(): Long {
-        val known = anchor ?: loadAnchor() ?: return deviceWallMs()
+        val known = anchor?.takeUnless(::mayBeReplaced) ?: loadAnchor() ?: return deviceWallMs()
         return known.bootAtWallMs + elapsedRealtimeMs()
     }
 
+    private fun mayBeReplaced(known: ClockAnchor): Boolean = !known.isPlausible &&
+        (deviceWallMs() >= MIN_TRUSTED_WALL_MS || elapsedRealtimeMs() >= rereadAtElapsedMs)
+
     @Synchronized
     private fun loadAnchor(): ClockAnchor? {
-        anchor?.let { return it }
+        anchor?.takeUnless(::mayBeReplaced)?.let { return it }
         // A broken store must not add file work to every rule decision.
-        if (elapsedRealtimeMs() < retryAtElapsedMs) return null
+        if (elapsedRealtimeMs() < retryAtElapsedMs) return anchor
         return try {
             val boot = checkNotNull(bootCount()) { "the boot count is unavailable" }
             store.update { stored ->
                 // Read under the store's lock. An earlier reading could be older than an anchor
                 // another process has just saved, and would look like another boot.
                 val elapsed = elapsedRealtimeMs()
-                if (stored != null && stored.bootCount == boot && elapsed >= stored.savedElapsedMs) {
-                    stored
-                } else {
-                    // A drained battery can boot at 1970 until the network sets the clock.
-                    deviceWallMs().takeIf { it >= MIN_TRUSTED_WALL_MS }
-                        ?.let { ClockAnchor(boot, it - elapsed, elapsed) }
-                }
-            }.also { anchor = it }
+                val read = ClockAnchor(boot, deviceWallMs() - elapsed, elapsed)
+                // A drained battery can boot at 1970 until the network sets the clock.
+                stored?.takeIf {
+                    it.bootCount == boot && elapsed >= it.savedElapsedMs &&
+                        (it.isPlausible || !read.isPlausible)
+                } ?: read
+            }.also {
+                rereadAtElapsedMs = elapsedRealtimeMs() + RETRY_AFTER_MS
+                anchor = it
+            }
         } catch (error: Exception) {
             retryAtElapsedMs = elapsedRealtimeMs() + RETRY_AFTER_MS
             reportOnce(error)
-            null
+            anchor
         }
     }
 
