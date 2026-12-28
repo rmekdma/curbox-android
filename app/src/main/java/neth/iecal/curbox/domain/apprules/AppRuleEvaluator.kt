@@ -450,9 +450,8 @@ object AppRuleEvaluator {
             zone,
             useDayCalculator.resetTime
         )
-        // A package may be represented by more than one persisted row after a process restart or
-        // a visibility reconciliation. Merge its intervals first so duplicate rows cannot charge
-        // the same visible package twice.
+        // Two apps of the group can be on screen together, and one app can have several rows after
+        // a restart. Either way a minute on screen is charged once.
         val intervalsByPackage = sessionIntervals(
             sessions = sessions,
             useDayId = useDayId,
@@ -475,13 +474,11 @@ object AppRuleEvaluator {
                 ?.targetAndContributorBoundaries(rule)
                 .orEmpty()
         )
-        val usageIntervals = intervalsByPackage.values.flatMap { intervals ->
-            mergeIntervals(intervals).flatMap { interval ->
-                usageWindows.mapNotNull { window ->
-                    val start = maxOf(interval.start, window.startMs)
-                    val end = minOf(interval.end, window.endMs)
-                    if (start < end) SessionInterval(interval.packageName, start, end) else null
-                }
+        val usageIntervals = mergeIntervals(intervalsByPackage.values.flatten()).flatMap { interval ->
+            usageWindows.mapNotNull { window ->
+                val start = maxOf(interval.start, window.startMs)
+                val end = minOf(interval.end, window.endMs)
+                if (start < end) SessionInterval(interval.packageName, start, end) else null
             }
         }.sortedBy { it.start }
         val (effectiveUsageIntervals, allocation) = allocateWithSkips(
@@ -640,9 +637,7 @@ object AppRuleEvaluator {
             startFloorMs = useDayWindow.first,
             endCeilingMs = useDayWindow.last + 1L
         )
-        return intervalsByPackage.values.sumOf { intervals ->
-            mergeIntervals(intervals).sumOf { it.end - it.start }
-        }
+        return mergeIntervals(intervalsByPackage.values.flatten()).sumOf { it.end - it.start }
     }
 
     /**
