@@ -10,11 +10,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.ui.views.WeeklyBarGraphView
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.UsageStatsHelper
 import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import java.util.*
@@ -142,7 +142,7 @@ class WebsiteUsageViewModel(application: Application, private val packageName: S
                 val totalTimeMs = if (isFuture) 0L else websitesForDate(date, dateString).sumOf { it.totalTime }
 
                 val hours = totalTimeMs / (1000f * 60f * 60f)
-                val dateMillis = date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                val dateMillis = date.atStartOfDay(EnforcementClock.zone()).toInstant().toEpochMilli()
 
                 dayDataList.add(WeeklyBarGraphView.DayData(dayLabels[i], hours, dateMillis))
                 if (date == today) todayIndex = i
@@ -178,7 +178,7 @@ class WebsiteUsageViewModel(application: Application, private val packageName: S
     }
 
     private suspend fun currentUseDay(): LocalDate =
-        LocalDate.parse(usageStatsHelper.useDayCalculator().idAt(System.currentTimeMillis()))
+        LocalDate.parse(usageStatsHelper.useDayCalculator().idAt(EnforcementClock.nowMs()))
 
     private fun getWeekStart(today: LocalDate, offset: Int): LocalDate {
         return today

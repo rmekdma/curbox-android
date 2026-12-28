@@ -22,9 +22,9 @@ import neth.iecal.curbox.hardcoded.URL_BAR_ID_LIST
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.AccessibilityHelper
 import neth.iecal.curbox.utils.KeywordMatcher
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import java.time.Instant
-import java.time.ZoneId
 import kotlin.text.endsWith
 import kotlin.text.substring
 
@@ -120,10 +120,10 @@ class WebsiteUsageTracker {
         emitCurrentObservation()
     }
 
-    /** Saves the time of the open site and reports the site again at [timeMs], in place of an earlier request. */
+    /** Saves the time of the open site and reports the site again at [EnforcementClock] time [timeMs], in place of an earlier request. */
     fun recheckAt(timeMs: Long) {
         mainHandler.removeCallbacks(recheck)
-        mainHandler.postDelayed(recheck, timeMs - System.currentTimeMillis())
+        mainHandler.postDelayed(recheck, timeMs - EnforcementClock.nowMs())
     }
 
     private fun filterOutUrlFromPlainText(inputText: String?): String? {
@@ -372,7 +372,7 @@ class WebsiteUsageTracker {
 
     private fun splitByLocalHour(startMs: Long, endMs: Long): List<HourSlice> {
         if (endMs <= startMs) return emptyList()
-        val zone = ZoneId.systemDefault()
+        val zone = EnforcementClock.zone()
         val slices = ArrayList<HourSlice>(2)
         var cursor = startMs
         while (cursor < endMs) {
@@ -424,7 +424,7 @@ class WebsiteUsageTracker {
 
         if (domain != null && identifier != null && packageName != null) {
             val date = TimeTools.getCurrentDate()
-            val wallNow = System.currentTimeMillis()
+            val wallNow = EnforcementClock.nowMs()
             scope.launch {
                 if (!trackingEnabled) return@launch
                 try {
@@ -468,7 +468,7 @@ class WebsiteUsageTracker {
         // time arrives in sub second pieces that must be accumulated, not dropped.
         if (durationMs <= 0) return
 
-        val wallNow = System.currentTimeMillis()
+        val wallNow = EnforcementClock.nowMs()
         val wallStart = (wallNow - durationMs).coerceAtMost(wallNow)
         scope.launch {
             if (!trackingEnabled) return@launch

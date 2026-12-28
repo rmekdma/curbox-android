@@ -16,6 +16,7 @@ import neth.iecal.curbox.data.models.KeywordGroup
 import neth.iecal.curbox.data.models.keywordLimitOn
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.KeywordMatcher
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.WebsiteUsageWindow
 import neth.iecal.curbox.utils.activeWindow
@@ -47,12 +48,12 @@ class KeywordBlockerViewModel(application: Application) : AndroidViewModel(appli
         val limitMillis = limitForToday(config.usage) * 60_000L
         val patterns = KeywordMatcher.compileKeywords(group.selectedKeywords)
         val used = withContext(Dispatchers.IO) {
-            val usageEndMs = minOf(System.currentTimeMillis(), window.endMs)
+            val usageEndMs = minOf(EnforcementClock.nowMs(), window.endMs)
             val dao = AppDatabase.getInstance(getApplication()).websiteStatsDao()
             val startDate = java.time.Instant.ofEpochMilli(window.startMs)
-                .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                .atZone(EnforcementClock.zone()).toLocalDate()
             val endDate = java.time.Instant.ofEpochMilli(usageEndMs)
-                .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                .atZone(EnforcementClock.zone()).toLocalDate()
             val dates = buildList {
                 var date = startDate
                 while (!date.isAfter(endDate)) {
@@ -68,7 +69,7 @@ class KeywordBlockerViewModel(application: Application) : AndroidViewModel(appli
     }
 
     private fun limitForToday(config: AppUsageConfig): Long =
-        config.keywordLimitOn(Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1)
+        config.keywordLimitOn(EnforcementClock.calendar().get(Calendar.DAY_OF_WEEK) - 1)
 
     init {
         viewModelScope.launch {

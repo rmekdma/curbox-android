@@ -1206,7 +1206,7 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
 
     private fun isRetainedUsageDate(key: String): Boolean {
         val date = neth.iecal.curbox.utils.TimeTools.parseDayKey(key) ?: return false
-        val today = java.time.LocalDate.now()
+        val today = neth.iecal.curbox.utils.EnforcementClock.today()
         return !date.isBefore(today.minusDays(28)) && !date.isAfter(today.plusDays(28))
     }
 }

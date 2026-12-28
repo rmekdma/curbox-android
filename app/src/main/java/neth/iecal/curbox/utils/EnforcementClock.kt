@@ -16,9 +16,10 @@ import java.util.TimeZone
 import neth.iecal.curbox.CrashLogger
 
 /**
- * The time that app rules, focus sessions and their records, temporary breaks, the proceed limit and
- * the uninstall protection wait are enforced with, in epoch milliseconds. [nowMs] does not carry a
- * time zone; [zone] is the one that goes with it.
+ * The time that app rules, site, keyword and short video limits, grayscale and do not disturb hours,
+ * focus sessions and their records, temporary breaks, the proceed limit and the uninstall protection
+ * wait are enforced with, in epoch milliseconds. [nowMs] does not carry a time zone; [zone] is the
+ * one that goes with it.
  *
  * Within one boot it ignores changes to the device clock: it advances with elapsed realtime from
  * the value the clock had when this boot was first seen. After a reboot it follows the device

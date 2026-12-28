@@ -2,8 +2,6 @@ package neth.iecal.curbox.utils
 
 import java.text.SimpleDateFormat
 import java.time.LocalDate
-import java.time.LocalTime
-import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -27,17 +25,8 @@ class TimeTools {
             return Pair(minutes / 60, minutes % 60)
         }
 
-        fun getCurrentDate(): String = dayKey(LocalDate.now())
-        fun getPreviousDate(daysAgo: Long = 1): String = dayKey(LocalDate.now().minusDays(daysAgo))
-
-
-        fun getCurrentTime(): String {
-            val currentTime = LocalTime.now()
-
-            val formatter = DateTimeFormatter.ofPattern("HH:mm:ss")
-
-            return currentTime.format(formatter)
-        }
+        fun getCurrentDate(): String = dayKey(EnforcementClock.today())
+        fun getPreviousDate(daysAgo: Long = 1): String = dayKey(EnforcementClock.today().minusDays(daysAgo))
 
         fun formatDate(timestamp: Long): String {
             val dateFormat = SimpleDateFormat("MMM dd, yyyy", Locale.getDefault())

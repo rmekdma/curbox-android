@@ -38,6 +38,7 @@ import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.trackers.WebsiteObservation
 import neth.iecal.curbox.ui.activity.WarningActivity
 import neth.iecal.curbox.utils.ActiveTimeGroupWindow
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.KeywordMatcher
 import neth.iecal.curbox.utils.TimerNotification
 import neth.iecal.curbox.utils.TimeTools
@@ -45,7 +46,6 @@ import neth.iecal.curbox.utils.WebsiteUsageWindow
 import neth.iecal.curbox.utils.activeWindow
 import neth.iecal.curbox.utils.nextChangeAfter
 import java.time.Instant
-import java.time.ZoneId
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 
@@ -138,7 +138,7 @@ class KeywordBlocker : BaseBlocker() {
                     val date = TimeTools.getCurrentDate()
                     val latest = dao.getStatsForDate(date).maxByOrNull { it.lastVisited }
                     if (latest != null &&
-                        latest.lastVisited > (System.currentTimeMillis() - 2500) &&
+                        latest.lastVisited > (EnforcementClock.nowMs() - 2500) &&
                         markSnapshotAsObserved(latest)
                     ) {
                         evaluateAndBlock(latest.packageName, latest.urlIdentifier)
@@ -177,7 +177,7 @@ class KeywordBlocker : BaseBlocker() {
     private fun evaluateAndBlock(packageName: String, urlIdentifier: String) {
         val matched = findMatchingGroups(urlIdentifier)
         if (matched.isEmpty()) return
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
 
         val eligible = matched.filter { group ->
             val cooldownEnd = cooldownGroupsList[group.id]
@@ -214,7 +214,7 @@ class KeywordBlocker : BaseBlocker() {
         urlIdentifier: String,
         groupId: String
     ): Boolean = synchronized(blockGuard) {
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         val target = blockTarget(packageName, urlIdentifier, groupId)
         if (target == lastBlockedTarget && now < blockSuppressedUntil) {
             false
@@ -276,8 +276,8 @@ class KeywordBlocker : BaseBlocker() {
     ): Long {
         return runBlocking(Dispatchers.IO) {
             val dao = AppDatabase.getInstance(service).websiteStatsDao()
-            val usageEndMs = minOf(System.currentTimeMillis(), window.endMs)
-            val zone = ZoneId.systemDefault()
+            val usageEndMs = minOf(EnforcementClock.nowMs(), window.endMs)
+            val zone = EnforcementClock.zone()
             val startDate = Instant.ofEpochMilli(window.startMs).atZone(zone).toLocalDate()
             val endDate = Instant.ofEpochMilli(usageEndMs).atZone(zone).toLocalDate()
             val dates = buildList {
@@ -295,7 +295,7 @@ class KeywordBlocker : BaseBlocker() {
 
     // Returns when this group should next be re-checked (0 if no re-check is needed).
     private fun computeNextRecheck(group: KeywordGroup): Long {
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         val config = group.config ?: return 0L
         var nextRecheck = config.schedule.nextChangeAfter(now) ?: 0L
 
@@ -322,12 +322,12 @@ class KeywordBlocker : BaseBlocker() {
     }
 
     private fun limitForToday(config: AppUsageConfig): Long =
-        config.keywordLimitOn(Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1)
+        config.keywordLimitOn(EnforcementClock.calendar().get(Calendar.DAY_OF_WEEK) - 1)
 
     private var configJob: Job? = null
 
     /**
-     * [scheduleRecheck] asks for the open website to reach [onWebsiteObserved] again at that wall clock time.
+     * [scheduleRecheck] asks for the open website to reach [onWebsiteObserved] again at that [EnforcementClock] time.
      * [sitesInPictureInPicture] gives the address of the site in each such window, by window id.
      */
     fun setupBlocker(
@@ -412,7 +412,7 @@ class KeywordBlocker : BaseBlocker() {
         val keys = prefs.getStringSet("cooldown_keys", setOf()) ?: setOf()
         keys.forEach { id ->
             val end = prefs.getLong("cooldown_$id", 0L)
-            if (end > System.currentTimeMillis()) cooldownGroupsList[id] = end
+            if (end > EnforcementClock.nowMs()) cooldownGroupsList[id] = end
         }
     }
 
@@ -444,7 +444,7 @@ class KeywordBlocker : BaseBlocker() {
         val duration = intent.getLongExtra("selected_time", 120000L)
         if (duration <= 0L) return
 
-        val cooldownEnd = System.currentTimeMillis() + duration
+        val cooldownEnd = EnforcementClock.nowMs() + duration
         cooldownGroupsList[groupId] = cooldownEnd
         persistCooldownData()
         showCooldownNotification(groupId, cooldownEnd)
@@ -453,7 +453,7 @@ class KeywordBlocker : BaseBlocker() {
         scope.launch {
             val latest = AppDatabase.getInstance(service).websiteStatsDao()
                 .getStatsForDate(date).maxByOrNull { it.lastVisited }
-            if (latest != null && latest.lastVisited > (System.currentTimeMillis() - 5000)) {
+            if (latest != null && latest.lastVisited > (EnforcementClock.nowMs() - 5000)) {
                 evaluateAndBlock(latest.packageName, latest.urlIdentifier)
             }
         }
@@ -462,7 +462,7 @@ class KeywordBlocker : BaseBlocker() {
     private fun showNextCooldownNotification() {
         if (!isTurnedOn || !::notificationManager.isInitialized) return
 
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         val nextCooldown = cooldownGroupsList
             .filterValues { it > now }
             .minByOrNull { it.value }
@@ -479,7 +479,7 @@ class KeywordBlocker : BaseBlocker() {
     private fun showCooldownNotification(groupId: String, cooldownEnd: Long) {
         if (!::notificationManager.isInitialized) return
 
-        val remaining = cooldownEnd - System.currentTimeMillis()
+        val remaining = cooldownEnd - EnforcementClock.nowMs()
         if (remaining <= 0L) {
             removeCooldownFrom(groupId)
             return

@@ -13,8 +13,8 @@ data class ActiveTimeGroupWindow(
  * Resolves the currently active allowed interval. Overnight intervals are supported even for
  * imported/legacy settings that have not been split at midnight.
  */
-fun AppTimeConfig.activeWindow(nowMs: Long = System.currentTimeMillis()): ActiveTimeGroupWindow? {
-    val now = Calendar.getInstance().apply { timeInMillis = nowMs }
+fun AppTimeConfig.activeWindow(nowMs: Long = EnforcementClock.nowMs()): ActiveTimeGroupWindow? {
+    val now = EnforcementClock.calendar(nowMs)
     val today = now.get(Calendar.DAY_OF_WEEK) - 1
     val currentMinute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
 
@@ -91,10 +91,10 @@ fun AppTimeConfig.intervalAt(dayOfWeek: Int, minuteOfDay: Int): ScheduleHit? {
 /**
  * Returns the next moment when this schedule becomes active or inactive.
  */
-fun AppTimeConfig.nextChangeAfter(nowMs: Long = System.currentTimeMillis()): Long? {
+fun AppTimeConfig.nextChangeAfter(nowMs: Long = EnforcementClock.nowMs()): Long? {
     activeWindow(nowMs)?.let { return it.endMs }
 
-    val now = Calendar.getInstance().apply { timeInMillis = nowMs }
+    val now = EnforcementClock.calendar(nowMs)
     val candidates = mutableListOf<Long>()
     for (dayOffset in 0..7) {
         val day = (now.get(Calendar.DAY_OF_WEEK) - 1 + dayOffset) % 7
