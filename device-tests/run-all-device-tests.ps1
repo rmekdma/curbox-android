@@ -45,7 +45,6 @@ $suiteBackupPath = Join-Path (Join-Path $env:TEMP "curbox_device_test_suite") "s
 $suiteTargetPackages = @($TargetPackage, $ContributorPackage, $OtherPackage)
 
 $knownContributorScripts = @(
-    "test-device-apprules.ps1",
     "test-device-contributor-flow.ps1",
     "test-device-guardian-pin-unlock.ps1",
     "test-device-settings-collector.ps1",
