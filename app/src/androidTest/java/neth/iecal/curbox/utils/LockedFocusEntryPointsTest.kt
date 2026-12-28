@@ -1,5 +1,6 @@
 package neth.iecal.curbox.utils
 
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
@@ -32,6 +33,8 @@ class LockedFocusEntryPointsTest {
     private val dataStore = DataStoreManager(context)
     private val database = AppDatabase.getInstance(context)
     private val statsDao = database.focusStatsDao()
+    private val nfcPrefs = context.getSharedPreferences("AppPreferences", Context.MODE_PRIVATE)
+    private lateinit var originalNfcPrefs: Map<String, *>
     private lateinit var original: Settings
     private var enforcementNow = 0L
 
@@ -42,6 +45,7 @@ class LockedFocusEntryPointsTest {
     @Before
     fun saveOriginalSettings() {
         original = runBlocking { store.data.first() }
+        originalNfcPrefs = nfcPrefs.all.filterKeys { it in NFC_KEYS }
         deleteTestSessions()
         moveDeviceClockAhead()
     }
@@ -71,6 +75,12 @@ class LockedFocusEntryPointsTest {
             }
         }
         deleteTestSessions()
+        // A tag start remembers its group and duration.
+        nfcPrefs.edit().apply {
+            NFC_KEYS.forEach { remove(it) }
+            (originalNfcPrefs[NFC_KEYS[0]] as String?)?.let { putString(NFC_KEYS[0], it) }
+            (originalNfcPrefs[NFC_KEYS[1]] as Int?)?.let { putInt(NFC_KEYS[1], it) }
+        }.commit()
     }
 
     private fun deleteTestSessions() {
@@ -114,6 +124,50 @@ class LockedFocusEntryPointsTest {
                     while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getInt(1))
                 }
             }
+
+    /** Start, estimated end and actual end of the one statistics row of [OTHER_ID]. */
+    private fun recordedTimes(): Triple<Long, Long, Long> =
+        database.openHelper.writableDatabase
+            .query(
+                "SELECT startTimeInMillis, estimatedEndTimeInMillis, actualEndTimeInMillis " +
+                    "FROM focus_stats WHERE groupId = ?",
+                arrayOf<Any>(OTHER_ID)
+            )
+            .use { cursor ->
+                assertEquals(1, cursor.count)
+                cursor.moveToFirst()
+                Triple(cursor.getLong(0), cursor.getLong(1), cursor.getLong(2))
+            }
+
+    private suspend fun allowOnlyTheOtherGroupWithNoSession() {
+        store.updateData {
+            it.copy(manualFocusGroups = listOf(other), activeManualFocusGroupId = Pair(null, 0L))
+        }
+    }
+
+    @Test
+    fun aSessionStartedAndStoppedByAnotherAppIsRecordedInEnforcementTime() = runBlocking {
+        allowOnlyTheOtherGroupWithNoSession()
+
+        assertTrue(startFromApi(OTHER_ID))
+        assertEquals(Triple(enforcementNow, enforcementNow + 60_000L, 0L), recordedTimes())
+
+        assertTrue(stopFromApi())
+        assertEquals(Triple(enforcementNow, enforcementNow + 60_000L, enforcementNow), recordedTimes())
+    }
+
+    @Test
+    fun aSessionStartedAndStoppedByATagIsRecordedInEnforcementTime() = runBlocking {
+        allowOnlyTheOtherGroupWithNoSession()
+
+        val start = NfcFocusHandler.handle(context, Uri.parse("curbox://focus/start?group=$OTHER_ID&mins=1"))
+        assertEquals(NfcFocusHandler.Result.Started(other.groupName, 1), start)
+        assertEquals(Triple(enforcementNow, enforcementNow + 60_000L, 0L), recordedTimes())
+
+        val stop = NfcFocusHandler.handle(context, Uri.parse("curbox://focus/stop"))
+        assertEquals(NfcFocusHandler.Result.Stopped, stop)
+        assertEquals(Triple(enforcementNow, enforcementNow + 60_000L, enforcementNow), recordedTimes())
+    }
 
     private suspend fun startFromApi(groupId: String): Boolean =
         CurboxApiCommands.runCommand(
@@ -248,5 +302,6 @@ class LockedFocusEntryPointsTest {
         const val RUNNING = 0
         const val COMPLETED = 1
         const val HOUR_MS = 60 * 60_000L
+        val NFC_KEYS = listOf("lastFocusGroupId", "lastFocusDuration")
     }
 }
