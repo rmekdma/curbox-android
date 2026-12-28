@@ -108,6 +108,55 @@ class EnforcementClockTest {
     }
 
     @Test
+    fun clockChangesBelowTheFloorAreIgnoredAfterABootBelowTheFloor() {
+        deviceWall = at("2026-11-10T20:00:00Z")
+        val start = deviceWall
+        val clock = clock()
+        assertEquals(start, clock.nowMs())
+
+        pass(HOUR)
+        deviceWall += DAY
+        assertEquals("forward", start + HOUR, clock.nowMs())
+        pass(HOUR)
+        deviceWall -= 3 * DAY
+        assertEquals("back", start + 2 * HOUR, clock.nowMs())
+        assertEquals("another process", start + 2 * HOUR, clock().nowMs())
+    }
+
+    @Test
+    fun aClockCorrectedByAnotherProcessIsFollowedWithinAMinute() {
+        deviceWall = 40_000L
+        val service = clock()
+        service.nowMs()
+        pass(HOUR)
+        val beforeCorrection = deviceWall
+        deviceWall = at("2027-03-10T12:00:00Z")
+        val corrected = clock().nowMs()
+        deviceWall = beforeCorrection
+
+        pass(BootAnchoredClock.RETRY_AFTER_MS)
+        assertEquals(corrected + BootAnchoredClock.RETRY_AFTER_MS, service.nowMs())
+    }
+
+    @Test
+    fun aBootBelowTheFloorDoesNotReadTheStoreOnEveryCall() {
+        deviceWall = 40_000L
+        val files = FileClockAnchorStore(folder.root)
+        var reads = 0
+        val clock = clock(object : ClockAnchorStore {
+            override fun update(decide: (ClockAnchor?) -> ClockAnchor?): ClockAnchor? {
+                reads++
+                return files.update(decide)
+            }
+        })
+        repeat(5) {
+            clock.nowMs()
+            pass(1L)
+        }
+        assertEquals(1, reads)
+    }
+
+    @Test
     fun theFloorIsTheFirstOfDecember2026() {
         assertEquals(at("2026-12-01T00:00:00Z"), BootAnchoredClock.MIN_TRUSTED_WALL_MS)
     }
