@@ -238,13 +238,17 @@ class WebsiteUsageTracker {
 
     /** [sites] are all sites on screen without the focus. Main thread only. */
     private fun timeSitesBeside(sites: List<OpenSite>) {
-        saveSitesBeside()
         // The stored time has no start and end, so time counted twice could not be told apart later.
         val timedGroups = currentUrlIdentifier?.let(limitGroupsOf).orEmpty().toMutableSet()
-        sitesBeside = sites.filter { site ->
+        val timed = sites.filter { site ->
             val isCurrent = site.packageName == currentPackage && site.siteInfo.urlIdentifier == currentUrlIdentifier
             !isCurrent && timedGroups.addAll(limitGroupsOf(site.siteInfo.urlIdentifier))
         }
+        val isTiming = besideStartTimeMs > 0L || !trackingEnabled
+        // A page can report many changes a second, and each save writes to the database.
+        if (timed == sitesBeside && isTiming) return
+        saveSitesBeside()
+        sitesBeside = timed
         besideStartTimeMs = if (trackingEnabled) SystemClock.uptimeMillis() else 0L
     }
 
