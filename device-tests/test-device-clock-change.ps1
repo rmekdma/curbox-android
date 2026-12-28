@@ -13,7 +13,7 @@
     4. After the base is put back, both must be over. Without this, a wait that never ends would pass
        step 3.
     5. The rule of step 2 must now deny the app. Without this, a rule that never works would pass step 2.
-    Refuses to run while Curbox is a device admin, because step 4 ends its uninstall protection.
+    Refuses to run while Curbox is a device admin or its uninstall protection is on, because step 4 ends its uninstall protection.
     Not tried within 3 hours after the daily reset, when the two times fall on different use days.
 #>
 
@@ -107,8 +107,11 @@ function Test-ProtectionIs([bool]$Expected, [string]$Step) {
 }
 
 try {
-    if ((Get-TestDeviceShellOutput -Command "dumpsys device_policy") -match 'neth\.iecal\.curbox\.debug/\S*AdminReceiver') {
+    if ((Get-TestDeviceShellOutput -Command "dumpsys device_policy") -match 'neth\.iecal\.curbox\.debug/') {
         throw "Curbox is a device admin here. Turn off its uninstall protection first."
+    }
+    if ((Get-DeviceSettings -AsObject).antiUninstallConfig2.isEnabled) {
+        throw "Uninstall protection is on. Turn it off first, because step 4 ends it."
     }
     Set-DeviceAwake $true
     Backup-DeviceSettings -DestinationPath $backupFile | Out-Null
