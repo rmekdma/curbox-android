@@ -196,6 +196,30 @@ class SiteLimitTest {
     @Test
     fun aStillPageBesideAnotherBrowserIsClosedToo() = closesTheSiteBeside(BRAVE, PAST_A_REGULAR_SAVE_MS) { _, _ -> }
 
+    /** A tap on the address bar empties it and leaves the page visible, also after the other window is tapped. */
+    @Test
+    fun aPageBesideWhoseAddressBarWasTappedIsClosedWhenItsExtraTimeEnds() {
+        val focused = FakeBrowserWindow(1, CHROME, otherSite)
+        val beside = FakeBrowserWindow(2, CHROME, site)
+        lateinit var opened: RecordingService
+        onOpenSite(
+            limitMinutes = 1,
+            usedMs = 61_000L,
+            extraTimeMs = 6_000L,
+            frontPackage = CHROME,
+            windows = listOf(focused, beside),
+            onService = { opened = it },
+            onTracker = {
+                beside.sendChange(it)
+                val tapped = FakeBrowserWindow(beside.id, CHROME, "Search Google or type URL", barFocused = true)
+                opened.browserWindows = listOf(focused, tapped)
+            }
+        ) { service ->
+            assertEquals("closed during the extra time", 0, service.homes.get())
+            assertTrue("Home was not pressed", waitFor(PAST_A_REGULAR_SAVE_MS) { service.homes.get() > 0 })
+        }
+    }
+
     /** The focused Chrome shows another site and [besidePackage] the used up one. */
     private fun closesTheSiteBeside(
         besidePackage: String,
@@ -374,7 +398,7 @@ class SiteLimitTest {
      */
     private class RecordingService(
         private val frontPackage: String,
-        private val browserWindows: List<FakeBrowserWindow>
+        @Volatile var browserWindows: List<FakeBrowserWindow>
     ) : BaseBlockingService() {
         val warnings = CopyOnWriteArrayList<Intent>()
         val homes = AtomicInteger()

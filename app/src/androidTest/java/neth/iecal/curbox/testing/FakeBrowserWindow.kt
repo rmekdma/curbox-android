@@ -6,14 +6,24 @@ import neth.iecal.curbox.domain.apprules.ApplicationWindowsFact
 import neth.iecal.curbox.hardcoded.URL_BAR_ID_LIST
 import neth.iecal.curbox.trackers.WebsiteUsageTracker
 
-/** A window of the supported browser [packageName] that shows [address]. */
-internal class FakeBrowserWindow(val id: Int, val packageName: String, private val address: String) {
+/** A window of the supported browser [packageName] that shows [address]. [barFocused] is after a tap on the address bar. */
+internal class FakeBrowserWindow(
+    val id: Int,
+    val packageName: String,
+    private val address: String,
+    private val barFocused: Boolean = false
+) {
     fun root(): AccessibilityNodeInfo = object : AccessibilityNodeInfo() {
         override fun getPackageName(): CharSequence = this@FakeBrowserWindow.packageName
         override fun getWindowId() = id
         override fun findAccessibilityNodeInfosByViewId(viewId: String): List<AccessibilityNodeInfo> =
             if (viewId == URL_BAR_ID_LIST.getValue(this@FakeBrowserWindow.packageName).displayUrlBarId) {
-                listOf(AccessibilityNodeInfo().apply { text = address })
+                listOf(
+                    AccessibilityNodeInfo().apply {
+                        text = address
+                        isFocused = barFocused
+                    }
+                )
             } else {
                 emptyList()
             }
