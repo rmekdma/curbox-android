@@ -3306,8 +3306,8 @@ class AppRuleBlocker(
         // away. It must not skip the steps below.
         containFeatureStep(report = ::logNonFatal) { cancelScheduledRechecks() }
         containFeatureStep(report = ::logNonFatal) { scheduleNextSettlementAlarm() }
-        // The worker's SCREEN_OFF outcome also clears the cover, but it is skipped when the
-        // session write fails. A cover must never be left on a screen that wakes into keyguard.
+        // The worker's SCREEN_OFF outcome also clears the cover, but it can be dropped with
+        // a replaced worker. A cover must never be left on a screen that wakes into keyguard.
         postToOwner("screen off cover clear") { clearBlockOverlay() }
         submitForegroundDecision(
             event = null,

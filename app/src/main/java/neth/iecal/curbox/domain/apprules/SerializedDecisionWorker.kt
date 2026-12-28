@@ -518,23 +518,13 @@ class SerializedDecisionWorker internal constructor(
         }
         val shouldReconcile = visiblePackages.isNotEmpty() || endsVisibility
         val commitStatus = if (shouldReconcile) {
-            val reconciled = sessionPersistence.reconcile(
-                visiblePackages = visiblePackages,
-                nowWallMs = request.observation.capturedAtWallMs,
-                nowElapsedMs = request.observation.capturedAtElapsedMs,
-                runtime = accepted.runtime
-            )
-            if (reconciled) {
-                CommitStatus.COMMITTED
-            } else {
-                CommitStatus.FAILED
-            }
+            saveShownSessions(visiblePackages, request.observation, accepted.runtime)
         } else {
             closeSessionsLeftOpen(request.observation.capturedAtWallMs, accepted.runtime)
             endDepartedSessions(request.observation, accepted.runtime)
         }
-        // A failed departure save keeps publishing: the block overlay lifts from this outcome.
-        if (shouldReconcile && commitStatus != CommitStatus.COMMITTED) return
+        // A failed save keeps deciding from what is stored. A full disk must not open denied apps,
+        // and the block overlay lifts from this outcome.
         if (!isCurrent(accepted)) return
 
         evidence.outcomes
@@ -652,6 +642,28 @@ class SerializedDecisionWorker internal constructor(
             windowView = request.windowView(),
             publicationStatus = PublicationStatus.PUBLISHED
         )
+    }
+
+    /** A failure is only reported: the next observation saves the time since the last success. */
+    private suspend fun saveShownSessions(
+        visiblePackages: Set<String>,
+        facts: ForegroundFacts,
+        runtime: RuleRuntimeSnapshot
+    ): CommitStatus {
+        val saved = try {
+            sessionPersistence.reconcile(
+                visiblePackages = visiblePackages,
+                nowWallMs = facts.capturedAtWallMs,
+                nowElapsedMs = facts.capturedAtElapsedMs,
+                runtime = runtime
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            reportNonFatal(error)
+            false
+        }
+        return if (saved) CommitStatus.COMMITTED else CommitStatus.FAILED
     }
 
     /** A failure is only reported: the row stays open and the next work tries again. */
