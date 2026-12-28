@@ -321,8 +321,10 @@ class AppRuleBlockerRecheckTest {
     @Test
     fun displayReadFailureDefersWithoutEvaluatingOrTreatingTheScreenAsUnlocked() {
         val service = RecordingService().also { it.attach(InstrumentationContext.context) }
+        var readFails = true
+        val interactive = { if (readFails) error("display interactivity read failed") else true }
         val blocker = AppRuleBlocker().apply {
-            screenInteractiveProvider = { error("display interactivity read failed") }
+            screenInteractiveProvider = interactive
             keyguardLockedProvider = { false }
         }
         installObservation(
@@ -330,7 +332,7 @@ class AppRuleBlockerRecheckTest {
             scriptedObservation(
                 active = { AppRuleBlocker.ActiveWindowSnapshot(packageName = PACKAGE) },
                 windows = { windowsOf(PACKAGE) },
-                interactive = { error("display interactivity read failed") }
+                interactive = interactive
             )
         )
         val overlay = wire(blocker, service, rules = snapshotWithGlobalDeny())
@@ -340,6 +342,11 @@ class AppRuleBlockerRecheckTest {
 
         assertTrue(overlay.shown.isEmpty())
         assertTrue(noGuardianLaunch(service))
+
+        // Only the failed read kept the app open: the same event covers it once the read works.
+        readFails = false
+        sendWindowEventOnMain(blocker)
+        assertTrue(awaitCondition { overlay.isCovered(PACKAGE) })
     }
 
     @Test
