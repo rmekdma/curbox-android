@@ -134,13 +134,13 @@ function Start-TestApp(
 }
 
 function Get-DeviceGlobalSetting([string]$Name) {
-    if ($Name -notin @('auto_time', 'auto_time_zone', 'stay_on_while_plugged_in')) { throw 'Unsupported global setting.' }
+    if ($Name -ne 'stay_on_while_plugged_in') { throw 'Unsupported global setting.' }
     $value = (Get-TestDeviceShellOutput -Command "settings get global $Name").Trim()
     if ($value -notmatch '^(null|[0-9]+)$') { throw "Cannot read global setting $Name." }
     return $value
 }
 function Set-DeviceGlobalSetting([string]$Name, [string]$Value) {
-    if ($Name -notin @('auto_time', 'auto_time_zone', 'stay_on_while_plugged_in') -or $Value -notmatch '^(null|[0-9]+)$') { throw 'Invalid global setting or value.' }
+    if ($Name -ne 'stay_on_while_plugged_in' -or $Value -notmatch '^(null|[0-9]+)$') { throw 'Invalid global setting or value.' }
     if ($Value -eq 'null') { Invoke-TestDeviceShell -Command "settings delete global $Name" }
     else { Invoke-TestDeviceShell -Command "settings put global $Name $Value" }
     if ((Get-DeviceGlobalSetting $Name) -ne $Value) { throw "Failed to set global setting $Name." }

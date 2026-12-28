@@ -550,17 +550,17 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
             $script:globalValue = '0'; $script:globalCommands = @()
             $script:DeviceTestShellOutputHandler = { param($command) $script:globalValue }
             $script:DeviceTestShellHandler = { param($command) $script:globalCommands += $command; if ($command -match 'delete') { $script:globalValue = 'null' } else { $script:globalValue = '1' } }
-            Get-DeviceGlobalSetting 'auto_time' | Should Be '0'
-            Set-DeviceGlobalSetting 'auto_time' '1'
-            Set-DeviceGlobalSetting 'auto_time' 'null'
-            $script:globalCommands[0] | Should Be 'settings put global auto_time 1'
-            $script:globalCommands[1] | Should Be 'settings delete global auto_time'
+            Get-DeviceGlobalSetting 'stay_on_while_plugged_in' | Should Be '0'
+            Set-DeviceGlobalSetting 'stay_on_while_plugged_in' '1'
+            Set-DeviceGlobalSetting 'stay_on_while_plugged_in' 'null'
+            $script:globalCommands[0] | Should Be 'settings put global stay_on_while_plugged_in 1'
+            $script:globalCommands[1] | Should Be 'settings delete global stay_on_while_plugged_in'
         }
         It "rejects unsupported names and failed readback" {
             $script:DeviceTestShellOutputHandler = { param($command) '0' }
             $script:DeviceTestShellHandler = { param($command) }
             $failed = $false; try { Set-DeviceGlobalSetting 'other' '1' } catch { $failed = $true }; $failed | Should Be $true
-            $failed = $false; try { Set-DeviceGlobalSetting 'auto_time' '1' } catch { $failed = $true }; $failed | Should Be $true
+            $failed = $false; try { Set-DeviceGlobalSetting 'stay_on_while_plugged_in' '1' } catch { $failed = $true }; $failed | Should Be $true
         }
     }
 
