@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import neth.iecal.curbox.R
 import neth.iecal.curbox.databinding.FragmentFocusStatsBinding
 import neth.iecal.curbox.data.db.FocusStatsEntity
+import neth.iecal.curbox.utils.EnforcementClock
 import java.util.Calendar
 
 class FocusStatsFragment : Fragment() {
@@ -145,7 +146,7 @@ class FocusStatsFragment : Fragment() {
     
     private fun updateWeeklyGraph(sessions: List<FocusStatsEntity>) {
         val days = mutableListOf<neth.iecal.curbox.ui.views.WeeklyBarGraphView.DayData>()
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance().apply { timeInMillis = EnforcementClock.nowMs() }
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
         cal.set(Calendar.SECOND, 0)
@@ -191,7 +192,7 @@ class FocusStatsFragment : Fragment() {
         val sortedDesc = sessions.sortedByDescending { it.startTimeInMillis }
         
         var currentStreak = 0
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance().apply { timeInMillis = EnforcementClock.nowMs() }
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
         cal.set(Calendar.SECOND, 0)

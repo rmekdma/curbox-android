@@ -350,7 +350,7 @@ class FocusModeBlocker : BaseBlocker() {
             val statsDao = db.focusStatsDao()
             val runningSessions = statsDao.getRunningSessions()
             for (session in runningSessions) {
-                if (session.estimatedEndTimeInMillis < System.currentTimeMillis()) {
+                if (session.estimatedEndTimeInMillis < EnforcementClock.nowMs()) {
                      statsDao.update(session.copy(status = 1, actualEndTimeInMillis = session.estimatedEndTimeInMillis))
                 }
             }

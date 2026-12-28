@@ -23,6 +23,7 @@ import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.KeywordGroup
 import neth.iecal.curbox.databinding.FragmentKeywordBlockerBinding
 import neth.iecal.curbox.ui.activity.FragmentActivity
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.TemporaryDisableDialog
 import neth.iecal.curbox.utils.SettingsChangeDelayUtils
@@ -133,7 +134,7 @@ class KeywordBlockerFragment : Fragment() {
 
             holder.tvRemaining.visibility = View.GONE
             holder.tvRemaining.tag = group.id
-            val temporaryRemaining = group.temporarilyDisabledUntilMs - System.currentTimeMillis()
+            val temporaryRemaining = group.temporarilyDisabledUntilMs - EnforcementClock.nowMs()
             if (group.temporarilyDisabledUntilMs ==
                 TemporaryDisableDialog.UNTIL_MANUALLY_ENABLED
             ) {

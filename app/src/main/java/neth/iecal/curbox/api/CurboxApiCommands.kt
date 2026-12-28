@@ -77,7 +77,7 @@ object CurboxApiCommands {
         val settings = dataStore.settings.first()
         val group = settings.manualFocusGroups.firstOrNull { it.groupId == groupId } ?: return true
         val durationMs = minutes.coerceAtLeast(1) * 60_000L
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         if (!dataStore.setManualFocusStateToActive(group.groupId, durationMs)) return false
 
         val statsDao = AppDatabase.getInstance(context).focusStatsDao()
@@ -98,7 +98,7 @@ object CurboxApiCommands {
     private suspend fun stopFocus(context: Context, dataStore: DataStoreManager): Boolean {
         if (!dataStore.setManualFocusStateToInactive()) return false
         val statsDao = AppDatabase.getInstance(context).focusStatsDao()
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         for (session in statsDao.getRunningSessions()) {
             val actEnd = if (session.estimatedEndTimeInMillis < now) session.estimatedEndTimeInMillis else now
             statsDao.update(session.copy(status = 1, actualEndTimeInMillis = actEnd))

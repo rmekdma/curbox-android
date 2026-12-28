@@ -33,6 +33,7 @@ import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
 import neth.iecal.curbox.databinding.DialogWarningOverlayBinding
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.FocusGoalProgress
 import neth.iecal.curbox.utils.grantedUnlockMinutes
 import neth.iecal.curbox.utils.recentProceeds
@@ -512,7 +513,7 @@ class WarningActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                val now = System.currentTimeMillis()
+                val now = EnforcementClock.nowMs()
                 val dayStartCalendar = Calendar.getInstance().apply {
                     timeInMillis = now
                     set(Calendar.HOUR_OF_DAY, 0)

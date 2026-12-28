@@ -5,7 +5,7 @@ class RecentProceeds(val now: Long, val times: List<Long>)
 
 /** [history] is the stored comma separated list of proceed times in epoch milliseconds. */
 fun recentProceeds(history: String, windowMinutes: Long): RecentProceeds {
-    val now = System.currentTimeMillis()
+    val now = EnforcementClock.nowMs()
     val windowMillis = windowMinutes * 60_000L
     return RecentProceeds(
         now,

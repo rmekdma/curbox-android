@@ -1060,7 +1060,7 @@ class DataStoreManager(private val context: Context) {
     suspend fun restoreDueTemporaryAppGroups() {
         var nextDeadline: Long? = null
         settingsDataStore.updateData { current ->
-            val now = System.currentTimeMillis()
+            val now = EnforcementClock.nowMs()
             val groups = current.blockedAppGroups.map { group ->
                 when {
                     group.temporarilyDisabledUntilMs in 1..now ->
@@ -1098,7 +1098,7 @@ class DataStoreManager(private val context: Context) {
         if (durationMinutes == TemporaryDisableDialog.UNTIL_MANUALLY_ENABLED) {
             TemporaryDisableDialog.UNTIL_MANUALLY_ENABLED
         } else {
-            System.currentTimeMillis() + durationMinutes.coerceIn(1L, 43_200L) * 60_000L
+            EnforcementClock.nowMs() + durationMinutes.coerceIn(1L, 43_200L) * 60_000L
         }
 
     private fun earliestTemporaryDisable(settings: Settings): Long? {
@@ -1111,7 +1111,7 @@ class DataStoreManager(private val context: Context) {
             )
             add(settings.reelBlockerConfig.temporarilyDisabledUntilMs)
         }
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         return deadlines.filter { it > now }.minOrNull()
     }
 

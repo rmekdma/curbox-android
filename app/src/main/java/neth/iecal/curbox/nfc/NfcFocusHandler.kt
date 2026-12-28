@@ -140,7 +140,7 @@ object NfcFocusHandler {
 
         val mins = (minutes ?: prefs.getInt(KEY_LAST_DURATION, 25)).coerceAtLeast(1)
         val durationMs = mins * 60_000L
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         if (!dataStore.setManualFocusStateToActive(group.groupId, durationMs)) return Result.NotExitable
 
         val statsDao = AppDatabase.getInstance(context).focusStatsDao()
@@ -167,7 +167,7 @@ object NfcFocusHandler {
         if (!dataStore.setManualFocusStateToInactive()) return Result.NotExitable
 
         val statsDao = AppDatabase.getInstance(context).focusStatsDao()
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         for (session in statsDao.getRunningSessions()) {
             val actEnd = if (session.estimatedEndTimeInMillis < now) session.estimatedEndTimeInMillis else now
             statsDao.update(session.copy(status = 1, actualEndTimeInMillis = actEnd))

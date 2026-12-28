@@ -92,7 +92,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             if (!dataStoreManager.setManualFocusStateToInactive()) return@launch
             val runningSessions = statsDao.getRunningSessions()
-            val now = System.currentTimeMillis()
+            val now = EnforcementClock.nowMs()
             for (session in runningSessions) {
                 if (wasMidwayExit) {
                     statsDao.update(session.copy(status = 2, actualEndTimeInMillis = now))
@@ -112,7 +112,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
             .apply()
         
         val durationMs = selectedMins * 60_000L
-        val startTime = System.currentTimeMillis()
+        val startTime = EnforcementClock.nowMs()
         val endTime = startTime + durationMs
         viewModelScope.launch {
             val groupId = selectedGroup!!.groupId
