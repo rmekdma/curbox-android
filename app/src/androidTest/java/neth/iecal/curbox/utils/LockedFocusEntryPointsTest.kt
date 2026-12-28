@@ -22,7 +22,8 @@ import org.junit.Test
 
 /**
  * The entry points on this device (another app, an NFC tag and Curbox's own saves) must leave a
- * focus session that cannot be ended as it is, along with its statistics.
+ * focus session that cannot be ended as it is, along with its statistics. The device clock runs
+ * three hours ahead of enforcement time, as after a child moved it.
  */
 class LockedFocusEntryPointsTest {
 
@@ -32,6 +33,7 @@ class LockedFocusEntryPointsTest {
     private val database = AppDatabase.getInstance(context)
     private val statsDao = database.focusStatsDao()
     private lateinit var original: Settings
+    private var enforcementNow = 0L
 
     // No apps or websites, so a running accessibility service blocks nothing during the test.
     private val locked = ManualFocusGroup(groupId = LOCKED_ID, groupName = "Locked", exitable = false)
@@ -41,10 +43,25 @@ class LockedFocusEntryPointsTest {
     fun saveOriginalSettings() {
         original = runBlocking { store.data.first() }
         deleteTestSessions()
+        moveDeviceClockAhead()
+    }
+
+    private fun moveDeviceClockAhead() {
+        enforcementNow = System.currentTimeMillis() - 3 * HOUR_MS
+        var anchor: ClockAnchor? = null
+        val clock = BootAnchoredClock({ enforcementNow }, { 0L }, { 1 }, object : ClockAnchorStore {
+            override fun update(decide: (ClockAnchor?) -> ClockAnchor?): ClockAnchor? =
+                decide(anchor)?.also { anchor = it }
+        })
+        clock.nowMs()
+        EnforcementClock.installForTest(clock)
     }
 
     @After
     fun restoreOriginalSettings() {
+        // Curbox.onCreate installed the real clock in this process.
+        EnforcementClock.installForTest(null)
+        EnforcementClock.init(context)
         runBlocking {
             store.updateData {
                 it.copy(
@@ -66,7 +83,7 @@ class LockedFocusEntryPointsTest {
     /** Stores a running session of [group] with its statistics row and returns what is stored. */
     private suspend fun seed(
         group: ManualFocusGroup = locked,
-        endsAt: Long = System.currentTimeMillis() + 60 * 60_000L
+        endsAt: Long = EnforcementClock.nowMs() + HOUR_MS
     ): Settings {
         store.updateData {
             it.copy(
@@ -169,8 +186,32 @@ class LockedFocusEntryPointsTest {
     }
 
     @Test
+    fun anotherAppSeesALockedSessionAsRunning() = runBlocking {
+        seed()
+
+        val state = checkNotNull(CurboxApiCommands.queryState(context, "FOCUS_ACTIVE"))
+
+        assertEquals("true", state["active"])
+        assertEquals("60", state[CurboxApiContract.VAR_FOCUS_REMAINING])
+    }
+
+    @Test
+    fun aSessionStartedThroughTheStoreEndsAfterItsDurationOfEnforcementTime() = runBlocking {
+        store.updateData {
+            it.copy(manualFocusGroups = listOf(other), activeManualFocusGroupId = Pair(null, 0L))
+        }
+
+        dataStore.setManualFocusStateToActive(OTHER_ID, 60_000L)
+
+        assertEquals(
+            OTHER_ID to enforcementNow + 60_000L,
+            store.data.first().activeManualFocusGroupId
+        )
+    }
+
+    @Test
     fun aSessionWhoseTimeIsOverStillEnds() = runBlocking {
-        seed(endsAt = System.currentTimeMillis() - 1_000L)
+        seed(endsAt = EnforcementClock.nowMs() - 1_000L)
 
         val applied = stopFromApi()
 
@@ -206,5 +247,6 @@ class LockedFocusEntryPointsTest {
         const val OTHER_ID = "test-other-focus"
         const val RUNNING = 0
         const val COMPLETED = 1
+        const val HOUR_MS = 60 * 60_000L
     }
 }

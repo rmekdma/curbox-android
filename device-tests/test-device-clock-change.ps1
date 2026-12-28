@@ -1,14 +1,19 @@
 <#
 .SYNOPSIS
-    Checks that app rules keep their own time when the device clock says something else (docs/adr/0015).
+    Checks that app rules, focus mode and the uninstall protection wait keep their own time when the
+    device clock says something else (docs/adr/0015).
 .DESCRIPTION
     A child who moves the device clock 3 hours ahead leaves it 3 hours ahead of the enforcement time, which app rules use.
     This script makes the same difference by moving the saved base of the enforcement time 3 hours back. The
     device clock itself is not touched.
     1. A rule for the enforcement time now, 3 hours before the device clock, must deny the app.
     2. A rule for the device clock time now must not deny it.
-    3. After the base is put back, the rule of step 2 must deny it. Without this, a rule that never
-       works would pass step 2.
+    3. A locked focus session and an uninstall protection wait that are over by the device clock, but
+       not by the enforcement time, must both go on.
+    4. After the base is put back, both must be over. Without this, a wait that never ends would pass
+       step 3.
+    5. The rule of step 2 must now deny the app. Without this, a rule that never works would pass step 2.
+    Refuses to run while Curbox is a device admin, because step 4 ends its uninstall protection.
     Not tried within 3 hours after the daily reset, when the two times fall on different use days.
 #>
 
@@ -70,7 +75,41 @@ function Test-StaysOpen([string]$Step) {
     return $open
 }
 
+function Set-WaitsOverByDeviceClock {
+    $nowMs = Get-TestDeviceEpochTimeMs
+    if (-not $nowMs) { throw "Could not read the device clock." }
+    $fields = New-FocusModeSettingsFields -SelectedPackage $TargetPackage -BlockMode "BLOCK_SELECTED" -EndTimeMs ($nowMs - 3600000)
+    $fields.manualFocusGroups[0].exitable = $false
+    # A cooldown takes 24 hours: over for an hour by the device clock, 2 hours left by the enforcement time.
+    $fields.antiUninstallConfig2 = @{
+        isEnabled = $true; mode = "COOLDOWN"; passwordHash = ""; timedUnlockDays = 7
+        unlockRequestedAtMs = $nowMs - 25 * 3600000; blockSettingsApp = $false
+    }
+    Set-DeviceSettingsFields -Fields $fields
+    Start-Sleep -Seconds 3
+}
+
+function Test-FocusSendsHome([string]$Step) {
+    Invoke-TestDeviceShell -Command "am force-stop $TargetPackage"
+    Start-Sleep -Seconds 1
+    Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
+    Start-Sleep -Seconds 5
+    $focus = Assert-WindowFocus -ExpectedActivity $TargetPackage -PassThru
+    $sentHome = -not (Test-TargetAppFocused -RawFocus $focus.RawFocus -PackageName $TargetPackage)
+    if ($sentHome) { Write-Success "$Step" } else { Write-Fail "$Step Focus: $($focus.RawFocus)" }
+    return $sentHome
+}
+
+function Test-ProtectionIs([bool]$Expected, [string]$Step) {
+    $actual = [bool](Get-DeviceSettings -AsObject).antiUninstallConfig2.isEnabled
+    if ($actual -eq $Expected) { Write-Success "$Step" } else { Write-Fail "$Step Stored: $actual" }
+    return $actual -eq $Expected
+}
+
 try {
+    if ((Get-TestDeviceShellOutput -Command "dumpsys device_policy") -match 'neth\.iecal\.curbox\.debug/\S*AdminReceiver') {
+        throw "Curbox is a device admin here. Turn off its uninstall protection first."
+    }
     Set-DeviceAwake $true
     Backup-DeviceSettings -DestinationPath $backupFile | Out-Null
     if (-not (Ensure-AccessibilityServiceBound)) { throw "AppBlockerService is not bound." }
@@ -88,13 +127,23 @@ try {
     Set-RuleAround $deviceMinute
     if (-not (Test-StaysOpen "A rule for the device clock time leaves the app open.")) { $passedAll = $false }
 
-    Write-Step "3. The same rule with the original enforcement time..."
+    Write-Step "3. A locked focus session and an uninstall wait that are over only by the device clock..."
+    Set-WaitsOverByDeviceClock
+    if (-not (Test-FocusSendsHome "The locked focus session still sends the app Home.")) { $passedAll = $false }
+    if (-not (Test-ProtectionIs $true "Uninstall protection stays on.")) { $passedAll = $false }
+
+    Write-Step "4. The same waits with the original enforcement time..."
     Restart-WithClockAnchor $originalAnchor
+    Set-RuleAround (($deviceMinute + 720) % 1440)
+    if (-not (Test-StaysOpen "The focus session is over.")) { $passedAll = $false }
+    if (-not (Test-ProtectionIs $false "The uninstall wait is over and protection is off.")) { $passedAll = $false }
+
+    Write-Step "5. The rule of step 2 with the original enforcement time..."
     Set-RuleAround $deviceMinute
     if (-not (Test-Denied "The same rule denies the app when both times agree.")) { $passedAll = $false }
 
     if ($passedAll) {
-        Write-Host "`n>>> [TOTAL TEST RESULT: PASS] App rules keep their own time. <<<`n" -ForegroundColor Green
+        Write-Host "`n>>> [TOTAL TEST RESULT: PASS] App rules, focus mode and the uninstall wait keep their own time. <<<`n" -ForegroundColor Green
     } else {
         Write-Host "`n>>> [TOTAL TEST RESULT: FAIL] See the failures above. <<<`n" -ForegroundColor Red
         exit 1
