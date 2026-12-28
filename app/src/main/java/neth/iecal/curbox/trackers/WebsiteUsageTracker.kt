@@ -237,9 +237,11 @@ class WebsiteUsageTracker {
         if (event != null && event.windowId == frontNode?.windowId) return sites
         service.readAppsOnScreen { packageName, root ->
             if (root.windowId == frontNode?.windowId) return@readAppsOnScreen
-            readSite(packageName, root, event)?.let {
-                rememberSite(packageName, it)
-                sites += SiteOnScreen(packageName, it, hasFocus = false)
+            readSite(packageName, root, event)?.let { read ->
+                rememberSite(packageName, read)
+                // Nobody types in a window without the focus. A tapped address bar there stays empty over the page.
+                val shown = siteOfWindow[root.windowId]?.takeIf { read.isBeingTyped && it.packageName == packageName }
+                sites += SiteOnScreen(packageName, shown?.siteInfo ?: read, hasFocus = false)
             }
         }
         return sites
