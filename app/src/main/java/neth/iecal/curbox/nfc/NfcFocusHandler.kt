@@ -9,9 +9,11 @@ import kotlinx.coroutines.flow.first
 import neth.iecal.curbox.blockers.FocusModeBlocker
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.FocusStatsEntity
+import neth.iecal.curbox.data.models.isFocusRunning
 import neth.iecal.curbox.data.models.lockedFocusGroup
 import neth.iecal.curbox.services.FeatureFailures
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 
 /**
  * Turns an NFC tag into a focus-mode change.
@@ -103,7 +105,7 @@ object NfcFocusHandler {
                 "stop" -> stop(app, dataStore)
                 "start" -> start(app, dataStore, settings, request.groupId, request.minutes)
                 "toggle" ->
-                    if (isFocusActive(settings)) stop(app, dataStore)
+                    if (settings.isFocusRunning(EnforcementClock.nowMs())) stop(app, dataStore)
                     else start(app, dataStore, settings, request.groupId, request.minutes)
                 else -> Result.Invalid
             }
@@ -116,11 +118,6 @@ object NfcFocusHandler {
         }
     }
 
-    private fun isFocusActive(settings: neth.iecal.curbox.data.models.Settings): Boolean {
-        val (id, endTime) = settings.activeManualFocusGroupId
-        return id != null && endTime > System.currentTimeMillis()
-    }
-
     private suspend fun start(
         context: Context,
         dataStore: DataStoreManager,
@@ -129,7 +126,7 @@ object NfcFocusHandler {
         minutes: Int?
     ): Result {
         // Asked first so that a locked session is named even when the tag's group does not resolve.
-        if (settings.lockedFocusGroup(System.currentTimeMillis()) != null) return Result.NotExitable
+        if (settings.lockedFocusGroup(EnforcementClock.nowMs()) != null) return Result.NotExitable
 
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 

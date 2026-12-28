@@ -22,10 +22,12 @@ import kotlinx.coroutines.withContext
 import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.data.models.ManualFocusGroup
+import neth.iecal.curbox.data.models.isFocusRunning
 import neth.iecal.curbox.services.AppBlockerService
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.AppSuspendHelper
 import neth.iecal.curbox.utils.DndRequest
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimerNotification
 import neth.iecal.curbox.utils.getCurrentKeyboardPackageName
 import neth.iecal.curbox.utils.getDefaultLauncherPackageName
@@ -163,7 +165,7 @@ class FocusModeBlocker : BaseBlocker() {
     /** True when no time is left. Then the session is ended here. */
     private fun endFocusModeIfOver(): Boolean {
         val focus = focusModeData ?: return false
-        if (focus.endTimeInMillis > System.currentTimeMillis()) return false
+        if (focus.endTimeInMillis > EnforcementClock.nowMs()) return false
         turnOffFocusMode()
         return true
     }
@@ -216,7 +218,7 @@ class FocusModeBlocker : BaseBlocker() {
             checkWebsitesAgain()
             return
         }
-        if (focus.endTimeInMillis < System.currentTimeMillis()) return
+        if (focus.endTimeInMillis < EnforcementClock.nowMs()) return
 
         val now = SystemClock.uptimeMillis()
         if (!service.isDelayOver(HOME_GATE_MS) || now - lastBlockTime <= BACK_INTERVAL_MS) {
@@ -369,7 +371,7 @@ class FocusModeBlocker : BaseBlocker() {
     private suspend fun applySettings(settings: neth.iecal.curbox.data.models.Settings) {
         if (settings.activeManualFocusGroupId.first != null) {
             val currentFocusingGroup = settings.manualFocusGroups.find { it.groupId == settings.activeManualFocusGroupId.first }
-            if (currentFocusingGroup != null && settings.activeManualFocusGroupId.second > System.currentTimeMillis()) {
+            if (currentFocusingGroup != null && settings.isFocusRunning(EnforcementClock.nowMs())) {
                 // Fix: copy the packages set instead of mutating the original data object
                 val effectiveGroup = if (currentFocusingGroup.blockMode == FocusBlockMode.BLOCK_ALL_EXCEPT_SELECTED) {
                     val packagesCopy = HashSet(currentFocusingGroup.packages)
@@ -392,7 +394,7 @@ class FocusModeBlocker : BaseBlocker() {
                 withContext(Dispatchers.Main) {
                     val endTime = focusModeData!!.endTimeInMillis
                     notificationManager.startTimer(
-                        endTime - System.currentTimeMillis(),
+                        endTime - EnforcementClock.nowMs(),
                         // A session with another end needs its own timer.
                         timerId = "focus_mode:$endTime",
                         title = service.getString(R.string.notification_title_focus_mode_on),

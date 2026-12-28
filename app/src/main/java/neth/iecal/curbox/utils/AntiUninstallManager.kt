@@ -47,7 +47,7 @@ object AntiUninstallManager {
         else -> COOLDOWN_DURATION_MS
     }
 
-    /** Real time millis when a pending unlock finishes, or null if no unlock is pending. */
+    /** The [EnforcementClock] time when a pending unlock finishes, or null if no unlock is pending. */
     fun unlockCompletesAt(config: AntiUninstallConfig): Long? {
         if (config.unlockRequestedAtMs <= 0L) return null
         return config.unlockRequestedAtMs + unlockDurationMs(config)
@@ -55,6 +55,6 @@ object AntiUninstallManager {
 
     fun isUnlockComplete(config: AntiUninstallConfig): Boolean {
         val completesAt = unlockCompletesAt(config) ?: return false
-        return System.currentTimeMillis() >= completesAt
+        return EnforcementClock.nowMs() >= completesAt
     }
 }

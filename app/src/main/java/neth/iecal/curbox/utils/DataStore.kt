@@ -827,7 +827,7 @@ class DataStoreManager(private val context: Context) {
 
     /** Saves the focus groups. The group of a locked focus session stays as stored. */
     suspend fun updateManualFocusGroups(newGroup: List<ManualFocusGroup>){
-        settingsDataStore.updateData { it.withManualFocusGroups(newGroup, System.currentTimeMillis()) }
+        settingsDataStore.updateData { it.withManualFocusGroups(newGroup, EnforcementClock.nowMs()) }
     }
 
     /**
@@ -932,7 +932,7 @@ class DataStoreManager(private val context: Context) {
     private suspend fun updateFocusSession(session: (nowMs: Long) -> Pair<String?, Long>): Boolean {
         var accepted = false
         settingsDataStore.updateData { current ->
-            val now = System.currentTimeMillis()
+            val now = EnforcementClock.nowMs()
             accepted = current.lockedFocusGroup(now) == null
             current.withFocusSession(session(now), now)
         }

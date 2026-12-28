@@ -13,7 +13,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.blockers.FocusModeBlocker
 import neth.iecal.curbox.data.models.ManualFocusGroup
+import neth.iecal.curbox.data.models.isFocusRunning
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 
 class FocusViewModel(application: Application) : AndroidViewModel(application) {
     var newGroupSelectedApps = hashSetOf<String>()
@@ -64,7 +66,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 if(settings.activeManualFocusGroupId.first != null) {
-                    if (settings.activeManualFocusGroupId.second < System.currentTimeMillis()) {
+                    if (!settings.isFocusRunning(EnforcementClock.nowMs())) {
                         forceStopFocus(wasMidwayExit = false)
                     } else {
                         requestFocusBlockerRefresh()
@@ -153,8 +155,8 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
 
         timerJob = viewModelScope.launch {
 
-            while (System.currentTimeMillis() < endTime) {
-                val remaining = endTime - System.currentTimeMillis()
+            while (EnforcementClock.nowMs() < endTime) {
+                val remaining = endTime - EnforcementClock.nowMs()
 
                 _currentRunningTimer.value = remaining
 
