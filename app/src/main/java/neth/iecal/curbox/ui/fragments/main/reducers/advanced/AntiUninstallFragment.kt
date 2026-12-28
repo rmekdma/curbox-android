@@ -30,8 +30,9 @@ import neth.iecal.curbox.data.models.AntiUninstallConfig
 import neth.iecal.curbox.data.models.AntiUninstallMode
 import neth.iecal.curbox.utils.AntiUninstallManager
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.GuardianOwnedDialog
-import neth.iecal.curbox.utils.GuardianSessionRegistry
+import neth.iecal.curbox.ui.activity.runInGuardianSession
 import neth.iecal.curbox.utils.ViewUtils
 import java.util.concurrent.TimeUnit
 
@@ -86,11 +87,12 @@ class AntiUninstallFragment : Fragment() {
     private val adminLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        GuardianSessionRegistry.completeOneShotSystemResult()
-        if (AntiUninstallManager.isAdminActive(requireContext())) {
-            enableProtection()
-        } else {
-            Toast.makeText(requireContext(), R.string.anti_uninstall_admin_needed, Toast.LENGTH_LONG).show()
+        runInGuardianSession {
+            if (AntiUninstallManager.isAdminActive(requireContext())) {
+                enableProtection()
+            } else {
+                Toast.makeText(requireContext(), R.string.anti_uninstall_admin_needed, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -204,7 +206,7 @@ class AntiUninstallFragment : Fragment() {
         }
 
         val completesAt = AntiUninstallManager.unlockCompletesAt(config)
-        if (completesAt != null && System.currentTimeMillis() >= completesAt) {
+        if (AntiUninstallManager.isUnlockComplete(config)) {
             finishProtection()
             return
         }
@@ -227,7 +229,7 @@ class AntiUninstallFragment : Fragment() {
             statusTitle.text = getString(R.string.anti_uninstall_status_unlocking_title)
             statusBody.text = getString(
                 R.string.anti_uninstall_status_unlocking_body,
-                formatRemaining(completesAt - System.currentTimeMillis())
+                formatRemaining(completesAt - EnforcementClock.nowMs())
             )
         }
     }
@@ -281,7 +283,6 @@ class AntiUninstallFragment : Fragment() {
         requireActivity().window.addFlags(
             android.view.WindowManager.LayoutParams.FLAG_SECURE
         )
-        GuardianSessionRegistry.markOneShotSystemResult()
         adminLauncher.launch(intent)
     }
 
@@ -354,7 +355,7 @@ class AntiUninstallFragment : Fragment() {
 
     private fun startUnlockRequest() {
         viewLifecycleOwner.lifecycleScope.launch {
-            dataStore.updateAntiUninstallConfig { it.copy(unlockRequestedAtMs = System.currentTimeMillis()) }
+            dataStore.updateAntiUninstallConfig { it.copy(unlockRequestedAtMs = EnforcementClock.nowMs()) }
         }
     }
 

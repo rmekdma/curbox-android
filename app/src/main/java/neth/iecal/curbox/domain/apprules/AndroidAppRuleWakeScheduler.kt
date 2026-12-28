@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import neth.iecal.curbox.CrashLogger
+import neth.iecal.curbox.utils.EnforcementClock
 
 /**
  * Abstraction for platform AlarmManager operations to enable deterministic unit testing.
@@ -50,7 +51,7 @@ class AndroidAppRuleWakeScheduler internal constructor(
         context: Context,
         alarmManager: AlarmManager? = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager,
         handler: Handler = Handler(Looper.getMainLooper()),
-        wallClockMs: () -> Long = { System.currentTimeMillis() },
+        wallClockMs: () -> Long = { EnforcementClock.nowMs() },
         elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
         onNonFatalError: (Throwable) -> Unit = { error ->
             CrashLogger(context).logNonFatalError(

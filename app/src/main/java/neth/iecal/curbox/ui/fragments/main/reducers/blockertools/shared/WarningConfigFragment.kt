@@ -12,8 +12,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
 import neth.iecal.curbox.databinding.FragmentWarningConfigBinding
+import neth.iecal.curbox.ui.activity.isGuardianSessionValid
 import neth.iecal.curbox.utils.DataStoreManager
-import neth.iecal.curbox.utils.GuardianSessionRegistry
 
 class WarningConfigFragment : Fragment() {
     private var _binding: FragmentWarningConfigBinding? = null
@@ -25,8 +25,8 @@ class WarningConfigFragment : Fragment() {
     private var nfcController: WarningConfigNfcController? = null
 
     private val barcodeLauncher = registerForActivityResult(ScanContract()) { result ->
-        GuardianSessionRegistry.completeOneShotSystemResult()
-        qrController?.onBarcodeResult(result.contents)
+        // A scanner left on screen outlives the session, and anyone could finish that scan.
+        qrController?.onBarcodeResult(result.contents.takeIf { isGuardianSessionValid() })
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

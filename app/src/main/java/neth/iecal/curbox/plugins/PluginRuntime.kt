@@ -13,6 +13,7 @@ import neth.iecal.curbox.data.models.AppRuleRolloverState
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.GuardianExtraTimeGrantWrite
 import neth.iecal.plugin.AdditionalTimeOffer
 import neth.iecal.plugin.AdditionalTimeOfferResult
@@ -227,7 +228,7 @@ internal class PluginRuntime(context: Context) {
                 continue
             }
             val data = plugin.timeProvider?.recordRollover(
-                PluginTimeProjection.from(current, id, System.currentTimeMillis()), previous, settled
+                PluginTimeProjection.from(current, id, EnforcementClock.nowMs()), previous, settled
             ) ?: continue
             states = states + (id to state.copy(data = data, revision = UUID.randomUUID().toString()))
         }

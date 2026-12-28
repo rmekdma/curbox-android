@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.room.InvalidationTracker
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.gson.Gson
@@ -21,13 +22,20 @@ import neth.iecal.curbox.data.models.KeywordGroup
 import neth.iecal.curbox.data.models.ScheduledUsageConfig
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.testing.AwakeScreenRule
+import neth.iecal.curbox.testing.FakeBrowserWindow
+import neth.iecal.curbox.testing.FakeBrowserWindow.Companion.BRAVE
+import neth.iecal.curbox.testing.FakeBrowserWindow.Companion.CHROME
+import neth.iecal.curbox.testing.ShiftedEnforcementClock
+import neth.iecal.curbox.testing.ShiftedEnforcementClock.DAY_MS
 import neth.iecal.curbox.trackers.WebsiteUsageTracker
 import neth.iecal.curbox.ui.activity.WarningActivity
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -56,6 +64,7 @@ class SiteLimitTest {
     private val database = AppDatabase.getInstance(context)
     private val browser = "neth.iecal.curbox.sitelimit.browser"
     private val site = "sitelimit-${UUID.randomUUID()}.invalid"
+    private val otherSite = "sitelimit-other-${UUID.randomUUID()}.invalid"
 
     @Before
     fun skipNearMidnight() {
@@ -65,6 +74,71 @@ class SiteLimitTest {
         )
         // Stored time counts up to the minutes the hour has had, so 61 seconds need more than one.
         assumeTrue("skipped just after the hour: the stored time would not count yet", LocalTime.now().minute >= 2)
+    }
+
+    @After
+    fun restoreTheClock() = ShiftedEnforcementClock.restore(context)
+
+    /** The child moved the device clock a day ahead to get a new day. */
+    @Test
+    fun aLimitUsedUpOnTheEnforcementDayStillBlocksWithTheDeviceClockADayAhead() {
+        ShiftedEnforcementClock.install(-DAY_MS)
+        onOpenSite(limitMinutes = 1, usedMs = 61_000L, seedEnforcementDay = true) { service ->
+            assertTrue(
+                "the moved device clock gave the used time back",
+                waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.warnings.isNotEmpty() }
+            )
+        }
+    }
+
+    /** The last seconds reach the limit only when they are stored under the day the limit reads. */
+    @Test
+    fun anOpenPageIsBlockedWhenItsLimitIsUsedUpWithTheDeviceClockADayAhead() {
+        ShiftedEnforcementClock.install(-DAY_MS)
+        onOpenSite(limitMinutes = 1, usedMs = 57_000L, seedEnforcementDay = true) { service ->
+            assertTrue(
+                "no block screen although 3 seconds were left",
+                waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.warnings.isNotEmpty() }
+            )
+        }
+    }
+
+    /** The check is asked for at an enforcement time, so it must be waited for by that clock too. */
+    @Test
+    fun anOpenPageIsBlockedWhenItsLimitIsUsedUpWithTheDeviceClockADayBehind() {
+        onOpenSite(
+            limitMinutes = 1,
+            usedMs = 57_000L,
+            seedEnforcementDay = true,
+            // Not before the settings are written, or the device's waiting changes would count as due.
+            afterSettings = { ShiftedEnforcementClock.install(DAY_MS) }
+        ) { service ->
+            assertTrue(
+                "no block screen although 3 seconds were left",
+                waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.warnings.isNotEmpty() }
+            )
+        }
+    }
+
+    /** The child moved the device clock back, so only enforcement time passes the end. */
+    @Test
+    fun extraTimeEndsByEnforcementTimeWhileTheDeviceClockStandsBack() {
+        ShiftedEnforcementClock.install(0L)
+        onOpenSite(limitMinutes = 0, extraTimeMs = 2 * 60_000L) { service ->
+            SystemClock.sleep(1_000L)
+            assertTrue("blocked during the extra time", service.warnings.isEmpty())
+
+            ShiftedEnforcementClock.install(10 * 60_000L)
+            // The open page is looked at again, as after any settings refresh.
+            context.sendBroadcast(
+                Intent(KeywordBlocker.INTENT_ACTION_REFRESH_CONFIG).setPackage(context.packageName)
+            )
+
+            assertTrue(
+                "no block screen although the extra time ended",
+                waitFor(BEFORE_THE_NEXT_REGULAR_SAVE_MS) { service.warnings.isNotEmpty() }
+            )
+        }
     }
 
     @Test
@@ -111,6 +185,146 @@ class SiteLimitTest {
         assertEquals("Back would reach the other app", 0, service.backs.get())
     }
 
+    @Test
+    fun aSiteBesideAnAppThatIsNoBrowserUsesUpItsLimit() {
+        val beside = FakeBrowserWindow(2, CHROME, site)
+        onOpenSite(
+            limitMinutes = 1,
+            usedMs = 57_000L,
+            frontPackage = "neth.iecal.curbox.sitelimit.calculator",
+            windows = listOf(beside),
+            focusedWindow = null,
+            onTracker = { beside.sendChange(it) }
+        ) { service ->
+            assertTrue("Home was not pressed", waitFor(PAST_A_REGULAR_SAVE_MS) { service.homes.get() > 0 })
+        }
+    }
+
+    @Test
+    fun aSiteBesideAnotherBrowserUsesUpItsLimit() = usesUpTheLimitBeside(BRAVE)
+
+    @Test
+    fun aSiteInTheOtherWindowOfTheFocusedBrowserUsesUpItsLimit() = usesUpTheLimitBeside(CHROME)
+
+    private fun usesUpTheLimitBeside(besidePackage: String) = onOpenSite(
+        limitMinutes = 1,
+        usedMs = 50_000L,
+        frontPackage = CHROME,
+        windows = listOf(FakeBrowserWindow(1, CHROME, otherSite), FakeBrowserWindow(2, besidePackage, site)),
+        onTracker = { tracker -> FakeBrowserWindow(2, besidePackage, site).sendChange(tracker) }
+    ) { service ->
+        SystemClock.sleep(5_000L)
+        assertEquals("closed with time left", 0, service.homes.get())
+        assertTrue("Home was not pressed", waitFor(2 * PAST_A_REGULAR_SAVE_MS) { service.homes.get() > 0 })
+        assertEquals("Back would reach the focused window", 0, service.backs.get())
+    }
+
+    /** The limit is for the group, so its pages in two windows use it up no faster than one page. */
+    @Test
+    fun twoPagesOfOneGroupSideBySideAreCountedOnce() {
+        val windows = listOf(FakeBrowserWindow(1, CHROME, "$site/a"), FakeBrowserWindow(2, BRAVE, "$site/b"))
+        val startMs = SystemClock.elapsedRealtime()
+        onOpenSite(
+            limitMinutes = 5,
+            frontPackage = CHROME,
+            windows = windows,
+            onTracker = { tracker -> windows.forEach { it.sendChange(tracker) } }
+        ) {
+            SystemClock.sleep(2 * PAST_A_REGULAR_SAVE_MS)
+            val passedMs = SystemClock.elapsedRealtime() - startMs
+            val countedMs = groupTimeMs()
+            assertTrue("counted ${countedMs}ms of ${passedMs}ms", countedMs in PAST_A_REGULAR_SAVE_MS..passedMs)
+        }
+    }
+
+    /** A chat or a video can report many changes a second, and each write also makes the limits read the day again. */
+    @Test
+    fun aBusyPageBesideDoesNotKeepWritingItsTime() {
+        val beside = FakeBrowserWindow(2, BRAVE, site)
+        lateinit var opened: WebsiteUsageTracker
+        onOpenSite(
+            limitMinutes = 5,
+            frontPackage = CHROME,
+            windows = listOf(FakeBrowserWindow(1, CHROME, otherSite), beside),
+            onTracker = { opened = it }
+        ) {
+            beside.sendChange(opened)
+            SystemClock.sleep(1_000L)
+            val writes = AtomicInteger()
+            val observer = object : InvalidationTracker.Observer("website_stats") {
+                override fun onInvalidated(tables: Set<String>) {
+                    writes.incrementAndGet()
+                }
+            }
+            database.invalidationTracker.addObserver(observer)
+            try {
+                repeat(30) {
+                    beside.sendChange(opened)
+                    SystemClock.sleep(100L)
+                }
+            } finally {
+                database.invalidationTracker.removeObserver(observer)
+            }
+
+            assertTrue("the stored time changed ${writes.get()} times in 3 seconds", writes.get() <= 4)
+        }
+    }
+
+    /** A used up limit closes the page beside at once, before any more of its time is stored. */
+    @Test
+    fun aSiteBesideAnotherBrowserIsClosedWithHomeAndNoBack() = closesTheSiteBeside(BRAVE, BEFORE_THE_NEXT_REGULAR_SAVE_MS) { tracker, beside -> beside.sendChange(tracker) }
+
+    @Test
+    fun aSiteInTheOtherWindowOfTheFocusedBrowserIsClosedWithHomeAndNoBack() =
+        closesTheSiteBeside(CHROME, BEFORE_THE_NEXT_REGULAR_SAVE_MS) { tracker, beside -> beside.sendChange(tracker) }
+
+    /** As when the extra time of a page that stays still ends. */
+    @Test
+    fun aStillPageBesideAnotherBrowserIsClosedToo() = closesTheSiteBeside(BRAVE, PAST_A_REGULAR_SAVE_MS) { _, _ -> }
+
+    /** A tap on the address bar empties it and leaves the page visible, also after the other window is tapped. */
+    @Test
+    fun aPageBesideWhoseAddressBarWasTappedIsClosedWhenItsExtraTimeEnds() {
+        val focused = FakeBrowserWindow(1, CHROME, otherSite)
+        val beside = FakeBrowserWindow(2, CHROME, site)
+        lateinit var opened: RecordingService
+        onOpenSite(
+            limitMinutes = 1,
+            usedMs = 61_000L,
+            extraTimeMs = 6_000L,
+            frontPackage = CHROME,
+            windows = listOf(focused, beside),
+            onService = { opened = it },
+            onTracker = {
+                beside.sendChange(it)
+                val tapped = FakeBrowserWindow(beside.id, CHROME, "Search Google or type URL", barFocused = true)
+                opened.browserWindows = listOf(focused, tapped)
+            }
+        ) { service ->
+            assertEquals("closed during the extra time", 0, service.homes.get())
+            assertTrue("Home was not pressed", waitFor(PAST_A_REGULAR_SAVE_MS) { service.homes.get() > 0 })
+        }
+    }
+
+    /** The focused Chrome shows another site and [besidePackage] the used up one. */
+    private fun closesTheSiteBeside(
+        besidePackage: String,
+        withinMs: Long,
+        change: (WebsiteUsageTracker, FakeBrowserWindow) -> Unit
+    ) {
+        val beside = FakeBrowserWindow(2, besidePackage, site)
+        onOpenSite(
+            limitMinutes = 1,
+            usedMs = 61_000L,
+            frontPackage = CHROME,
+            windows = listOf(FakeBrowserWindow(1, CHROME, otherSite), beside),
+            onTracker = { change(it, beside) }
+        ) { service ->
+            assertTrue("Home was not pressed", waitFor(withinMs) { service.homes.get() > 0 })
+            assertEquals("Back would reach the focused window", 0, service.backs.get())
+        }
+    }
+
     /** Home does not close picture in picture, it would only close the app in use. */
     @Test
     fun aSiteOnlyInPictureInPictureIsClosedThereWithoutHome() = onOpenSite(
@@ -150,7 +364,14 @@ class SiteLimitTest {
         trackingOn: Boolean = true,
         frontPackage: String = browser,
         pictureInPictureSites: () -> Map<Int, String> = { emptyMap() },
+        // With windows the site is open where they show it, and only [onTracker] reports it.
+        windows: List<FakeBrowserWindow> = emptyList(),
+        focusedWindow: FakeBrowserWindow? = windows.firstOrNull(),
+        onTracker: (WebsiteUsageTracker) -> Unit = {},
         onService: (RecordingService) -> Unit = {},
+        // Seeds the stored time under the enforcement day, whatever day the code under test reads.
+        seedEnforcementDay: Boolean = false,
+        afterSettings: () -> Unit = {},
         test: (RecordingService) -> Unit
     ) {
         val before = runBlocking { store.data.first() }
@@ -166,9 +387,16 @@ class SiteLimitTest {
             dataStore.updateKeywordBlockerConfig {
                 it.copy(isActive = true, keywordGroups = it.keywordGroups + group)
             }
-            if (usedMs > 0L) storeUsed(usedMs)
+            afterSettings()
+            if (usedMs > 0L) {
+                if (seedEnforcementDay) {
+                    storeUsed(usedMs, EnforcementClock.today().toString(), EnforcementClock.nowMs())
+                } else {
+                    storeUsed(usedMs)
+                }
+            }
         }
-        val service = RecordingService(frontPackage).also(onService)
+        val service = RecordingService(frontPackage, windows, focusedWindow).also(onService)
         val tracker = WebsiteUsageTracker()
         val blocker = KeywordBlocker()
         val observations = CoroutineScope(Dispatchers.IO)
@@ -189,9 +417,16 @@ class SiteLimitTest {
                 SystemClock.sleep(1_000L)
             }
             onMain {
-                tracker.setup(service) { observations.launch { blocker.onWebsiteObserved(it) } }
-                tracker.observeWebsite(browser, WebsiteUsageTracker.SiteInfo(site, site))
+                tracker.setup(
+                    service,
+                    onWebsiteSeen = { packageName, seen, hasFocus ->
+                        if (!hasFocus) observations.launch { blocker.onWebsiteBeside(packageName, seen) }
+                    },
+                    limitGroupsOf = blocker::limitGroupsOf
+                ) { observations.launch { blocker.onWebsiteObserved(it) } }
+                if (windows.isEmpty()) tracker.observeWebsite(browser, WebsiteUsageTracker.SiteInfo(site, site))
             }
+            onTracker(tracker)
             test(service)
         } finally {
             onMain {
@@ -200,8 +435,14 @@ class SiteLimitTest {
             }
             SystemClock.sleep(1_000L)
             observations.cancel()
+            // Settings are put back by the real clock, so a shifted one ends nothing early.
+            ShiftedEnforcementClock.restore(context)
+            context.getSharedPreferences("keyword_blocker_prefs", Context.MODE_PRIVATE).let { prefs ->
+                val keys = prefs.getStringSet("cooldown_keys", emptySet()).orEmpty() - group.id
+                prefs.edit().remove("cooldown_${group.id}").putStringSet("cooldown_keys", keys).apply()
+            }
             database.openHelper.writableDatabase
-                .execSQL("DELETE FROM website_stats WHERE urlIdentifier = ?", arrayOf(site))
+                .execSQL("DELETE FROM website_stats WHERE domain IN (?, ?)", arrayOf(site, otherSite))
             runBlocking {
                 dataStore.updateKeywordBlockerConfig { before.keywordBlockerConfig }
                 store.updateData { it.copy(isWebsiteUsageTrackingEnabled = before.isWebsiteUsageTrackingEnabled) }
@@ -209,10 +450,19 @@ class SiteLimitTest {
         }
     }
 
-    private suspend fun storeUsed(usedMs: Long) {
+    private fun groupTimeMs(): Long = database.openHelper.readableDatabase
+        .query("SELECT COALESCE(SUM(totalTime), 0) FROM website_stats WHERE domain = ?", arrayOf(site))
+        .use {
+            it.moveToFirst()
+            it.getLong(0)
+        }
+
+    private suspend fun storeUsed(
+        usedMs: Long,
+        date: String = TimeTools.getCurrentDate(),
+        now: Long = System.currentTimeMillis()
+    ) {
         val dao = database.websiteStatsDao()
-        val now = System.currentTimeMillis()
-        val date = TimeTools.getCurrentDate()
         dao.insertIfAbsent(
             WebsiteStatsEntity(
                 date = date,
@@ -237,8 +487,14 @@ class SiteLimitTest {
         return condition()
     }
 
-    /** A service that is not connected, with [frontPackage] in front. It records the block screens and opens none. */
-    private class RecordingService(private val frontPackage: String) : BaseBlockingService() {
+    /**
+     * A service that is not connected, with [focusedWindow] in front, or else [frontPackage]. It records the block screens and opens none.
+     */
+    private class RecordingService(
+        private val frontPackage: String,
+        @Volatile var browserWindows: List<FakeBrowserWindow>,
+        private val focusedWindow: FakeBrowserWindow?
+    ) : BaseBlockingService() {
         val warnings = CopyOnWriteArrayList<Intent>()
         val homes = AtomicInteger()
         val backs = AtomicInteger()
@@ -267,13 +523,21 @@ class SiteLimitTest {
         // No window list, so the active window decides what is on screen.
         override fun getWindows() = mutableListOf<AccessibilityWindowInfo>()
 
+        override fun readAppsOnScreen(visit: (packageName: String, root: AccessibilityNodeInfo) -> Unit) =
+            FakeBrowserWindow.read(browserWindows, visit)
+
         @Suppress("DEPRECATION")
         override fun getRootInActiveWindow(): AccessibilityNodeInfo? =
-            AccessibilityNodeInfo.obtain().apply { packageName = frontPackage }
+            focusedWindow?.root() ?: object : AccessibilityNodeInfo() {
+                // Fake events have no window id either, and would pass for events of this window.
+                override fun getWindowId() = OTHER_APP_WINDOW_ID
+            }.apply { packageName = frontPackage }
     }
 
     private companion object {
         /** The tracker saves every 15 seconds on its own. A block before that comes from the limit's own check. */
         const val BEFORE_THE_NEXT_REGULAR_SAVE_MS = 12_000L
+        const val PAST_A_REGULAR_SAVE_MS = 18_000L
+        const val OTHER_APP_WINDOW_ID = 99
     }
 }

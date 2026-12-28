@@ -302,6 +302,11 @@ if (-not (Test-Path $EvidenceOutputDir)) {
     [System.IO.File]::WriteAllText((Join-Path $runEvidenceDir "post_dumpsys_acc.txt"), $postDumpsysAcc, $utf8NoBom)
     Write-Success "Evidence saved to $runEvidenceDir"
 
+    # Thrown after the evidence is saved, so a failed run keeps it and still exits with an error.
+    if (-not $isBound -or -not $denialFlow.Success) {
+        throw "Deep sleep check failed. Service bound: $([bool]$isBound). Denial shown: $($denialFlow.Success)."
+    }
+
 } finally {
     # 9. Clean up and restore original settings
     Write-Step "9. Restoring original settings and cleaning up..."

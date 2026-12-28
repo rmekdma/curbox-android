@@ -8,10 +8,12 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
+import androidx.annotation.WorkerThread
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.room.InvalidationTracker
@@ -38,6 +40,7 @@ import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.trackers.WebsiteObservation
 import neth.iecal.curbox.ui.activity.WarningActivity
 import neth.iecal.curbox.utils.ActiveTimeGroupWindow
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.KeywordMatcher
 import neth.iecal.curbox.utils.TimerNotification
 import neth.iecal.curbox.utils.TimeTools
@@ -45,7 +48,6 @@ import neth.iecal.curbox.utils.WebsiteUsageWindow
 import neth.iecal.curbox.utils.activeWindow
 import neth.iecal.curbox.utils.nextChangeAfter
 import java.time.Instant
-import java.time.ZoneId
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 
@@ -56,6 +58,7 @@ class KeywordBlocker : BaseBlocker() {
         private const val TARGET_EVENTS_MASK =
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         private const val BLOCK_SUPPRESSION_MS = 5_000L
+        private const val BESIDE_CHECK_INTERVAL_MS = 1_000L
         private const val COOLDOWN_NOTIFICATION_ID = 1004
     }
 
@@ -80,6 +83,9 @@ class KeywordBlocker : BaseBlocker() {
     private val blockGuard = Any()
     private var lastBlockedTarget = ""
     private var blockSuppressedUntil = 0L
+    // Only the worker of [onWebsiteBeside] uses these two.
+    private var lastSiteBeside = ""
+    private var lastBesideCheckMs = 0L
     @Volatile private var lastWebsiteObservation: WebsiteObservation? = null
     @Volatile private var scheduleRecheck: (timeMs: Long) -> Unit = {}
     @Volatile private var sitesInPictureInPicture: () -> Map<Int, String> = { emptyMap() }
@@ -136,9 +142,16 @@ class KeywordBlocker : BaseBlocker() {
                 // A failed round loses one evaluation, not the observation.
                 containFeatureStep {
                     val date = TimeTools.getCurrentDate()
-                    val latest = dao.getStatsForDate(date).maxByOrNull { it.lastVisited }
+                    // A site beside the observed one stores time too. It goes through [onWebsiteBeside].
+                    val observed = lastWebsiteObservation
+                    val latest = dao.getStatsForDate(date)
+                        .filter {
+                            observed == null ||
+                                it.packageName == observed.packageName && it.urlIdentifier == observed.urlIdentifier
+                        }
+                        .maxByOrNull { it.lastVisited }
                     if (latest != null &&
-                        latest.lastVisited > (System.currentTimeMillis() - 2500) &&
+                        latest.lastVisited > (EnforcementClock.nowMs() - 2500) &&
                         markSnapshotAsObserved(latest)
                     ) {
                         evaluateAndBlock(latest.packageName, latest.urlIdentifier)
@@ -174,28 +187,32 @@ class KeywordBlocker : BaseBlocker() {
         evaluateAndBlock(observation.packageName, observation.urlIdentifier)
     }
 
-    private fun evaluateAndBlock(packageName: String, urlIdentifier: String) {
+    /**
+     * [packageName] shows [urlIdentifier] in a window beside the focused one. Closes it when its limit
+     * is used up, and asks for no later check, which would replace the one of the focused site.
+     * Can wait more than a second.
+     */
+    @WorkerThread
+    fun onWebsiteBeside(packageName: String, urlIdentifier: String) {
+        if (!isTurnedOn) return
         val matched = findMatchingGroups(urlIdentifier)
         if (matched.isEmpty()) return
-        val now = System.currentTimeMillis()
+        // A page can report many changes a second, and each check reads the stored time.
+        val now = SystemClock.uptimeMillis()
+        if (urlIdentifier == lastSiteBeside && now - lastBesideCheckMs < BESIDE_CHECK_INTERVAL_MS) return
+        lastSiteBeside = urlIdentifier
+        lastBesideCheckMs = now
+        blockIfUsedUp(matched, packageName, urlIdentifier, isBeside = true)
+    }
 
-        val eligible = matched.filter { group ->
-            val cooldownEnd = cooldownGroupsList[group.id]
-            if (cooldownEnd != null) {
-                if (cooldownEnd > now) return@filter false
-                else removeCooldownFrom(group.id)
-            }
-            true
-        }
+    /** The ids of the active groups with [urlIdentifier] in them. */
+    fun limitGroupsOf(urlIdentifier: String): Set<String> =
+        findMatchingGroups(urlIdentifier).mapTo(HashSet()) { it.id }
 
-        for (group in eligible) {
-            val window = group.config?.schedule?.activeWindow(now) ?: continue
-            if (isUsageLimitExceeded(group, window)) {
-                if (!claimBlock(packageName, urlIdentifier, group.id)) return
-                handleBlocking(group, packageName)
-                return
-            }
-        }
+    private fun evaluateAndBlock(packageName: String, urlIdentifier: String) {
+        val matched = findMatchingGroups(urlIdentifier)
+        if (matched.isEmpty() || blockIfUsedUp(matched, packageName, urlIdentifier)) return
+        val now = EnforcementClock.nowMs()
 
         // None blocked → schedule the soonest re-check across the matched groups
         var soonest = 0L
@@ -209,12 +226,40 @@ class KeywordBlocker : BaseBlocker() {
         }
     }
 
+    /** Whether the limit of one of [matched] is used up, also when its page was closed just before. */
+    private fun blockIfUsedUp(
+        matched: List<KeywordGroup>,
+        packageName: String,
+        urlIdentifier: String,
+        isBeside: Boolean = false
+    ): Boolean {
+        val now = EnforcementClock.nowMs()
+
+        val eligible = matched.filter { group ->
+            val cooldownEnd = cooldownGroupsList[group.id]
+            if (cooldownEnd != null) {
+                if (cooldownEnd > now) return@filter false
+                else removeCooldownFrom(group.id)
+            }
+            true
+        }
+
+        for (group in eligible) {
+            val window = group.config?.schedule?.activeWindow(now) ?: continue
+            if (isUsageLimitExceeded(group, window)) {
+                if (claimBlock(packageName, urlIdentifier, group.id)) handleBlocking(group, packageName, isBeside)
+                return true
+            }
+        }
+        return false
+    }
+
     private fun claimBlock(
         packageName: String,
         urlIdentifier: String,
         groupId: String
     ): Boolean = synchronized(blockGuard) {
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         val target = blockTarget(packageName, urlIdentifier, groupId)
         if (target == lastBlockedTarget && now < blockSuppressedUntil) {
             false
@@ -228,14 +273,14 @@ class KeywordBlocker : BaseBlocker() {
     private fun blockTarget(packageName: String, urlIdentifier: String, groupId: String): String =
         "$groupId\u0000$packageName\u0000$urlIdentifier"
 
-    private fun handleBlocking(group: KeywordGroup, packageName: String) {
+    private fun handleBlocking(group: KeywordGroup, packageName: String, isBeside: Boolean) {
         Thread.sleep(250)
         // Home does not close picture in picture. It would only close the app in use.
         val onlyInPictureInPicture =
             !service.isOnScreen(packageName) && pictureInPictureWindowsOf(group).isNotEmpty()
         if (!onlyInPictureInPicture) {
-            // Back goes to the focused app, so beside another app it would act there.
-            if (service.isInFront(packageName)) service.pressBack()
+            // Back goes to the focused window, so beside it Back would act there.
+            if (!isBeside && service.isInFront(packageName)) service.pressBack()
             service.pressHome()
             Thread.sleep(1000)
         }
@@ -276,8 +321,8 @@ class KeywordBlocker : BaseBlocker() {
     ): Long {
         return runBlocking(Dispatchers.IO) {
             val dao = AppDatabase.getInstance(service).websiteStatsDao()
-            val usageEndMs = minOf(System.currentTimeMillis(), window.endMs)
-            val zone = ZoneId.systemDefault()
+            val usageEndMs = minOf(EnforcementClock.nowMs(), window.endMs)
+            val zone = EnforcementClock.zone()
             val startDate = Instant.ofEpochMilli(window.startMs).atZone(zone).toLocalDate()
             val endDate = Instant.ofEpochMilli(usageEndMs).atZone(zone).toLocalDate()
             val dates = buildList {
@@ -295,7 +340,7 @@ class KeywordBlocker : BaseBlocker() {
 
     // Returns when this group should next be re-checked (0 if no re-check is needed).
     private fun computeNextRecheck(group: KeywordGroup): Long {
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         val config = group.config ?: return 0L
         var nextRecheck = config.schedule.nextChangeAfter(now) ?: 0L
 
@@ -304,8 +349,10 @@ class KeywordBlocker : BaseBlocker() {
             val limit = limitForToday(config.usage) * 60_000L
             if (limit > 0) {
                 val remaining = limit - groupUsage(group, window)
-                if (remaining > 0) {
-                    val usageLimitAt = now + remaining + 1_000L
+                // Time saved just after the limit check can use the limit up here. Without a check
+                // soon the open page would stay. Extra time has its own check, at its end.
+                if (remaining > 0 || cooldownGroupsList[group.id] == null) {
+                    val usageLimitAt = now + remaining.coerceAtLeast(0L) + 1_000L
                     if (nextRecheck == 0L || usageLimitAt < nextRecheck) {
                         nextRecheck = usageLimitAt
                     }
@@ -322,12 +369,12 @@ class KeywordBlocker : BaseBlocker() {
     }
 
     private fun limitForToday(config: AppUsageConfig): Long =
-        config.keywordLimitOn(Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1)
+        config.keywordLimitOn(EnforcementClock.calendar().get(Calendar.DAY_OF_WEEK) - 1)
 
     private var configJob: Job? = null
 
     /**
-     * [scheduleRecheck] asks for the open website to reach [onWebsiteObserved] again at that wall clock time.
+     * [scheduleRecheck] asks for the open website to reach [onWebsiteObserved] again at that [EnforcementClock] time.
      * [sitesInPictureInPicture] gives the address of the site in each such window, by window id.
      */
     fun setupBlocker(
@@ -412,7 +459,7 @@ class KeywordBlocker : BaseBlocker() {
         val keys = prefs.getStringSet("cooldown_keys", setOf()) ?: setOf()
         keys.forEach { id ->
             val end = prefs.getLong("cooldown_$id", 0L)
-            if (end > System.currentTimeMillis()) cooldownGroupsList[id] = end
+            if (end > EnforcementClock.nowMs()) cooldownGroupsList[id] = end
         }
     }
 
@@ -444,7 +491,7 @@ class KeywordBlocker : BaseBlocker() {
         val duration = intent.getLongExtra("selected_time", 120000L)
         if (duration <= 0L) return
 
-        val cooldownEnd = System.currentTimeMillis() + duration
+        val cooldownEnd = EnforcementClock.nowMs() + duration
         cooldownGroupsList[groupId] = cooldownEnd
         persistCooldownData()
         showCooldownNotification(groupId, cooldownEnd)
@@ -453,7 +500,7 @@ class KeywordBlocker : BaseBlocker() {
         scope.launch {
             val latest = AppDatabase.getInstance(service).websiteStatsDao()
                 .getStatsForDate(date).maxByOrNull { it.lastVisited }
-            if (latest != null && latest.lastVisited > (System.currentTimeMillis() - 5000)) {
+            if (latest != null && latest.lastVisited > (EnforcementClock.nowMs() - 5000)) {
                 evaluateAndBlock(latest.packageName, latest.urlIdentifier)
             }
         }
@@ -462,7 +509,7 @@ class KeywordBlocker : BaseBlocker() {
     private fun showNextCooldownNotification() {
         if (!isTurnedOn || !::notificationManager.isInitialized) return
 
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         val nextCooldown = cooldownGroupsList
             .filterValues { it > now }
             .minByOrNull { it.value }
@@ -479,7 +526,7 @@ class KeywordBlocker : BaseBlocker() {
     private fun showCooldownNotification(groupId: String, cooldownEnd: Long) {
         if (!::notificationManager.isInitialized) return
 
-        val remaining = cooldownEnd - System.currentTimeMillis()
+        val remaining = cooldownEnd - EnforcementClock.nowMs()
         if (remaining <= 0L) {
             removeCooldownFrom(groupId)
             return

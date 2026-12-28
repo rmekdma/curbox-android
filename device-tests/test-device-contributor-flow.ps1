@@ -83,6 +83,13 @@ try {
         $passedAll = $false
     }
 
+    if ($uiDump -match "• [0-9]+m/[0-9]+m" -or $uiDump -match "부족" -or $uiDump -match "needed") {
+        Write-Success "Lock Screen displays progress / shortfall details!"
+    } else {
+        Write-Fail "Lock Screen does not display progress / shortfall details."
+        $passedAll = $false
+    }
+
     Write-Step "2. Launching Contributor App ($ContributorPackage) and holding foreground for ${UsageWaitSeconds}s..."
     adb shell "am force-stop $TargetPackage" | Out-Null
     adb shell "am force-stop $ContributorPackage" | Out-Null

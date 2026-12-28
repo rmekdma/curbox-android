@@ -13,7 +13,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.blockers.FocusModeBlocker
 import neth.iecal.curbox.data.models.ManualFocusGroup
+import neth.iecal.curbox.data.models.isFocusRunning
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 
 class FocusViewModel(application: Application) : AndroidViewModel(application) {
     var newGroupSelectedApps = hashSetOf<String>()
@@ -64,7 +66,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 if(settings.activeManualFocusGroupId.first != null) {
-                    if (settings.activeManualFocusGroupId.second < System.currentTimeMillis()) {
+                    if (!settings.isFocusRunning(EnforcementClock.nowMs())) {
                         forceStopFocus(wasMidwayExit = false)
                     } else {
                         requestFocusBlockerRefresh()
@@ -90,7 +92,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             if (!dataStoreManager.setManualFocusStateToInactive()) return@launch
             val runningSessions = statsDao.getRunningSessions()
-            val now = System.currentTimeMillis()
+            val now = EnforcementClock.nowMs()
             for (session in runningSessions) {
                 if (wasMidwayExit) {
                     statsDao.update(session.copy(status = 2, actualEndTimeInMillis = now))
@@ -110,7 +112,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
             .apply()
         
         val durationMs = selectedMins * 60_000L
-        val startTime = System.currentTimeMillis()
+        val startTime = EnforcementClock.nowMs()
         val endTime = startTime + durationMs
         viewModelScope.launch {
             val groupId = selectedGroup!!.groupId
@@ -153,8 +155,8 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
 
         timerJob = viewModelScope.launch {
 
-            while (System.currentTimeMillis() < endTime) {
-                val remaining = endTime - System.currentTimeMillis()
+            while (EnforcementClock.nowMs() < endTime) {
+                val remaining = endTime - EnforcementClock.nowMs()
 
                 _currentRunningTimer.value = remaining
 

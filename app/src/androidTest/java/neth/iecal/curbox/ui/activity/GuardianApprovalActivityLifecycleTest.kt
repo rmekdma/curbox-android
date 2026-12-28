@@ -1,5 +1,6 @@
 package neth.iecal.curbox.ui.activity
 
+import android.accessibilityservice.AccessibilityService
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -18,6 +19,7 @@ import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
+import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.Visibility
 import androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility
@@ -69,6 +71,7 @@ import org.hamcrest.Matchers.containsString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -738,12 +741,9 @@ class GuardianApprovalActivityLifecycleTest {
                 val failure = completePicker(destroyedActivity)
                 instrumentation.waitForIdleSync()
                 assertEquals("a completed picker must end without an exception", null, failure)
-                val lookup = runCatching {
-                    onView(withId(R.id.rule_picker)).inRoot(isDialog()).check(matches(isDisplayed()))
-                }.exceptionOrNull()
-                assertTrue(
-                    "a completed picker must not show a grant form for a destroyed activity: $lookup",
-                    lookup is NoMatchingRootException || lookup is NoMatchingViewException
+                assertNull(
+                    "a completed picker must not show a grant form for a destroyed activity",
+                    dialogViewShown(R.id.rule_picker)
                 )
             }
         } finally {
@@ -2672,27 +2672,18 @@ class GuardianApprovalActivityLifecycleTest {
         )
         try {
             ActivityScenario.launch<GuardianApprovalActivity>(approvalIntent()).use { scenario ->
-                if (scenario.state != Lifecycle.State.DESTROYED) {
-                    try {
-                        scenario.moveToState(Lifecycle.State.CREATED)
-                    } catch (error: IllegalStateException) {
-                        if (scenario.state != Lifecycle.State.DESTROYED) throw error
-                    } catch (error: AssertionError) {
-                        val destroyedDuringStop = scenario.state == Lifecycle.State.DESTROYED &&
-                            error.message?.contains("last lifecycle transition = \"DESTROYED\"") == true
-                        if (!destroyedDuringStop) throw error
-                    }
+                InstrumentationRegistry.getInstrumentation().uiAutomation
+                    .performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                assertTrue("leaving the foreground must close the current approval", closed.await(5, TimeUnit.SECONDS))
+                val deadline = SystemClock.uptimeMillis() + 5_000L
+                while (scenario.state != Lifecycle.State.DESTROYED && SystemClock.uptimeMillis() < deadline) {
+                    SystemClock.sleep(50L)
                 }
-
-                if (scenario.state != Lifecycle.State.DESTROYED) {
-                    scenario.onActivity { approval ->
-                        assertTrue(
-                            "A backgrounded guardian approval can reappear after its restriction has ended",
-                            approval.isFinishing
-                        )
-                    }
-                }
-                assertTrue("leaving the foreground must close the current approval", closed.await(2, TimeUnit.SECONDS))
+                assertEquals(
+                    "A backgrounded guardian approval can reappear after its restriction has ended",
+                    Lifecycle.State.DESTROYED,
+                    scenario.state
+                )
             }
         } finally {
             context.unregisterReceiver(closedReceiver)
@@ -3085,25 +3076,30 @@ class GuardianApprovalActivityLifecycleTest {
         throw AssertionError("The activity did not answer the state request, so earlier broadcasts may be undelivered")
     }
 
+    /**
+     * The failure when a dialog with [viewId] is open, or null when none is.
+     *
+     * Espresso looks in an open dialog before the activity behind it, so this names no root.
+     * inRoot(isDialog()) would wait 60 seconds for a dialog that is rightly gone.
+     */
+    private fun dialogViewShown(viewId: Int): AssertionError? = try {
+        onView(withId(viewId)).check(doesNotExist())
+        null
+    } catch (error: AssertionError) {
+        error
+    }
+
     private fun awaitDialogViewDismissed(viewId: Int, timeoutMs: Long = 5_000L) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val deadline = SystemClock.uptimeMillis() + timeoutMs
+        var lastFailure: AssertionError
         do {
             instrumentation.waitForIdleSync()
-            try {
-                onView(withId(viewId))
-                    .inRoot(isDialog())
-                    .check(matches(isDisplayed()))
-            } catch (_: NoMatchingViewException) {
-                return
-            } catch (_: NoMatchingRootException) {
-                return
-            } catch (_: AssertionError) {
-                return
-            }
+            val stillShown = dialogViewShown(viewId) ?: return
+            lastFailure = stillShown
             SystemClock.sleep(50L)
         } while (SystemClock.uptimeMillis() < deadline)
-        throw AssertionError("Dialog view $viewId did not disappear")
+        throw AssertionError("Dialog view $viewId did not disappear", lastFailure)
     }
 
     private fun awaitOverrideState(

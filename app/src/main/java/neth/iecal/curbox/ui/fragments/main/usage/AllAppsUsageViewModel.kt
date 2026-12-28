@@ -14,13 +14,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import neth.iecal.curbox.ui.views.WeeklyBarGraphView
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.UsageStatsHelper
 import neth.iecal.curbox.utils.UseDayCalculator
 import neth.iecal.curbox.utils.getDefaultLauncherPackageName
 import java.util.concurrent.ConcurrentHashMap
 import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
@@ -183,7 +183,7 @@ class AllAppsUsageViewModel(application: Application) : AndroidViewModel(applica
     fun resettableUseDayWindow(): LongRange? {
         val loaded = _loadedStatsDate.value ?: return null
         val window = useDayCalculator?.windowFor(loaded.toString()) ?: return null
-        return window.takeIf { System.currentTimeMillis() in it }
+        return window.takeIf { EnforcementClock.nowMs() in it }
     }
 
     // A user asked refresh: drop the cached day stats so the system's freshest
@@ -267,7 +267,7 @@ class AllAppsUsageViewModel(application: Application) : AndroidViewModel(applica
             }
 
             val hours = totalTimeMs / (1000f * 60f * 60f)
-            val dateMillis = date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val dateMillis = date.atStartOfDay(EnforcementClock.zone()).toInstant().toEpochMilli()
 
             dayDataList.add(WeeklyBarGraphView.DayData(dayLabels[i], hours, dateMillis))
 
@@ -404,7 +404,7 @@ class AllAppsUsageViewModel(application: Application) : AndroidViewModel(applica
     private suspend fun currentUseDay(): LocalDate {
         val calculator = usageStatsHelper.useDayCalculator()
         useDayCalculator = calculator
-        return LocalDate.parse(calculator.idAt(System.currentTimeMillis()))
+        return LocalDate.parse(calculator.idAt(EnforcementClock.nowMs()))
     }
 
     private fun getWeekStart(today: LocalDate, offset: Int): LocalDate {

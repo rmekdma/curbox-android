@@ -3,13 +3,11 @@
     [string]$DeviceId = "",
     [Parameter(Mandatory = $true)][string]$LearningApkPath,
     [Parameter(Mandatory = $true)][string]$ExpectedApkSha256,
-    [Parameter(Mandatory = $true)][string]$BuildToolsDirectory,
-    [ValidateSet('Daily', 'Weekend')][string]$Scenario = 'Daily'
+    [Parameter(Mandatory = $true)][string]$BuildToolsDirectory
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../../device-tests/lib/device-test-common.ps1"
 . "$PSScriptRoot/lib/learning-device-test-common.ps1"
-if ($Scenario -eq 'Weekend' -and $DeviceId -notmatch '^emulator-[0-9]+$') { throw 'Weekend requires an explicitly selected disposable emulator serial.' }
 if ($DeviceId) { $env:ANDROID_SERIAL = $DeviceId }
 Assert-AdbDevice
 Assert-LearningFakeApk $LearningApkPath $ExpectedApkSha256 $BuildToolsDirectory
@@ -51,7 +49,7 @@ function Initialize-TodoSyntheticChild($State, [string]$ReportDate) {
     }
     throw 'Synthetic registration did not complete.'
 }
-function Connect-TodoSyntheticChild([bool]$RolloverEnabled = $true) {
+function Connect-TodoSyntheticChild {
     $ui = Start-TodoSyntheticLearning
     if (-not (Tap-Node $ui 'resource-id="neth.iecal.curbox.debug:id/intervalSettings"' 'Learning settings')) { throw 'Cannot open learning settings.' }
     $ui = Wait-For-UI 'id/todo_connection_button' 15
@@ -59,8 +57,7 @@ function Connect-TodoSyntheticChild([bool]$RolloverEnabled = $true) {
     $ui = Wait-For-UI 'TodoTestRule' 15
     [xml]$dialog = $ui
     $automatic = $dialog.SelectSingleNode('//node[@class="android.widget.CheckBox"]')
-    $expected = $RolloverEnabled.ToString().ToLowerInvariant()
-    if (-not $automatic -or $automatic.enabled -ne $expected -or $automatic.checked -ne $expected) { throw 'Automatic settlement did not match the rule rollover setting.' }
+    if (-not $automatic -or $automatic.enabled -ne 'false' -or $automatic.checked -ne 'false') { throw 'Automatic settlement must be off for a rule without rollover.' }
     if (-not (Tap-Node $ui 'resource-id="android:id/button1"' 'Confirm test rule')) { throw 'Cannot confirm test rule.' }
     $summary = 'text="(?:Connected|연결됨): Child1, TodoTestRule"'
     $ui = Wait-For-UI $summary 20
@@ -151,198 +148,6 @@ function Submit-TestPin {
     if (-not (Tap-Node $ui 'resource-id="android:id/button1"' 'Continue')) { throw 'Cannot submit PIN.' }
 }
 
-function Invoke-TodoWeekendScenario {
-    if ($DeviceId -notmatch '^emulator-[0-9]+$') { throw 'Weekend requires an explicitly selected disposable emulator serial.' }
-    $env:ANDROID_SERIAL = $DeviceId
-    Assert-AdbDevice
-    Assert-LearningFakeApk $LearningApkPath $ExpectedApkSha256 $BuildToolsDirectory
-    if ($TargetPackage -ne 'neth.iecal.curbox.apitester') { throw 'Weekend requires the API tester.' }
-    if ((Get-TestDeviceShellOutput -Command 'getprop ro.kernel.qemu').Trim() -ne '1' -or (Get-TestDeviceShellOutput -Command 'id -u').Trim() -ne '0') { throw 'Weekend requires a rooted Android emulator.' }
-    if ((Get-LearningRegistrationCount) -ne 0) { throw 'Remove existing fake learning registrations before running.' }
-    $existingFixture = Get-TestDeviceShellOutput -Command "run-as neth.iecal.curbox.debug sh -c 'if [ -e files/synthetic-learning-fixture.json ]; then echo PRESENT; else echo ABSENT; fi'"
-    if ($existingFixture.Trim() -ne 'ABSENT') { throw 'Remove the existing synthetic fixture before running.' }
-    $trust = Get-TestDeviceShellOutput -Command 'dumpsys trust'
-    if ($trust -notmatch '(?m)^\s*User [^\r\n]*\(current\):[^\r\n]*deviceLocked=0(?:,|\s|$)') { throw 'Unlock the emulator first.' }
-    $original = Get-DeviceSettings -AsObject
-    if (-not $original) { throw 'Cannot read settings.' }
-    $originalEpoch = [long](Get-TestDeviceEpochTimeMs)
-    $offset = (Get-TestDeviceShellOutput -Command 'date +%z').Trim()
-    if ($originalEpoch -le 0 -or $offset -notmatch '^([+-])(\d{2})(\d{2})$') { throw 'Cannot read clock or UTC offset.' }
-    $offsetMinutes = ([int]$Matches[2] * 60 + [int]$Matches[3]) * $(if ($Matches[1] -eq '-') { -1 } else { 1 })
-    $autoTime = Get-DeviceGlobalSetting 'auto_time'
-    $autoZone = Get-DeviceGlobalSetting 'auto_time_zone'
-    if ($autoTime -notin @('0','1','null') -or $autoZone -notin @('0','1','null')) { throw 'Cannot preserve automatic clock settings.' }
-    $local = (Get-TestDeviceShellOutput -Command 'date +%Y-%m-%d').Trim()
-    $day = [datetime]::ParseExact($local, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
-    $friday = $day.AddDays((([int][DayOfWeek]::Friday - [int]$day.DayOfWeek + 7) % 7))
-    $resetMinutes = [int]$original.useDayResetHour * 60 + [int]$original.useDayResetMinute
-    $boundary = $friday.AddDays(1).AddMinutes($resetMinutes)
-    $fridayLocal = $boundary.AddMinutes(-4)
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    $backup = Join-Path $env:TEMP ('curbox_weekend_' + [guid]::NewGuid().ToString('N') + '.json')
-    $accessibility = Backup-DeviceAccessibilitySettings
-    $backupReady = $false; $fixtureWritten = $false; $clockTouched = $false
-    $childState = New-TodoSyntheticChildState
-    $fakeBackup = $null
-    $awakeSetting = Get-DeviceGlobalSetting 'stay_on_while_plugged_in'
-    $seedPath = "$backup.seed"
-    function Set-WeekendClock([datetime]$LocalTime) {
-        $utc = [DateTimeOffset]::new($LocalTime, [TimeSpan]::FromMinutes($offsetMinutes)).ToUnixTimeSeconds()
-        Invoke-TestDeviceShell -Command "date -s @$utc" | Out-Null
-        $readback = [long](Get-TestDeviceEpochTimeMs)
-        $actualLocal = (Get-TestDeviceShellOutput -Command 'date +%Y-%m-%d').Trim()
-        if ([math]::Abs($readback - $utc * 1000) -gt 10000 -or $actualLocal -ne $LocalTime.ToString('yyyy-MM-dd') -or (Get-TestDeviceShellOutput -Command 'date +%z').Trim() -ne $offset) { throw 'Clock setting or local offset verification failed.' }
-    }
-    function Wait-WeekendState([scriptblock]$Condition, [string]$Description) {
-        $watch = [Diagnostics.Stopwatch]::StartNew()
-        while ($watch.Elapsed.TotalSeconds -lt 45) {
-            $state = Get-DeviceSettings -AsObject
-            if (& $Condition $state) { return $state }
-            Start-Sleep -Seconds 1
-        }
-        throw "Timed out waiting for $Description."
-    }
-    function Get-WeekendServicePid {
-        $watch = [Diagnostics.Stopwatch]::StartNew()
-        while ($watch.Elapsed.TotalSeconds -lt 20) {
-            $id = Get-DeviceProcessPid -ProcessName 'neth.iecal.curbox.debug:app_blocker_service'
-            if ($id) { return [int]$id }
-            Start-Sleep -Milliseconds 500
-        }
-        throw 'Debug blocker service process did not start.'
-    }
-    function Restart-WeekendService {
-        $oldProcess = Get-WeekendServicePid
-        Disable-AccessibilityService | Out-Null
-        Invoke-TestDeviceShell -Command 'am force-stop neth.iecal.curbox.debug' | Out-Null
-        Start-TestApp -PackageName 'neth.iecal.curbox.debug' -ActivityName 'neth.iecal.curbox.ui.activity.FragmentActivity' -IntentArguments '-f 0x10008000 --es fragment learning' | Out-Null
-        Enable-AccessibilityService | Out-Null
-        $watch = [Diagnostics.Stopwatch]::StartNew()
-        while ($watch.Elapsed.TotalSeconds -lt 20) {
-            $newProcess = Get-DeviceProcessPid -ProcessName 'neth.iecal.curbox.debug:app_blocker_service'
-            if ($newProcess -and [int]$newProcess -ne $oldProcess) { return }
-            Start-Sleep -Milliseconds 500
-        }
-        throw 'Debug blocker service PID did not change after restart.'
-    }
-    try {
-        Backup-DeviceSettings -DestinationPath $backup | Out-Null; $backupReady = $true
-        Disable-AccessibilityService | Out-Null
-        Invoke-TestDeviceShell -Command 'am force-stop neth.iecal.curbox.debug' | Out-Null
-        $fakeBackup = Backup-FakeLearningFiles
-        Set-DeviceAwake $true
-        $clockTouched = $true
-        Set-DeviceGlobalSetting 'auto_time' '0'
-        Set-DeviceGlobalSetting 'auto_time_zone' '0'
-        Set-WeekendClock $fridayLocal
-        $epoch = [long](Get-TestDeviceEpochTimeMs)
-        $dayId = $friday.ToString('yyyy-MM-dd'); $reportDay = $friday.ToString('yyyyMMdd')
-        if (@((Get-TodoAwardState $original).ledger | Where-Object { $_.childName -eq 'Child1' -and $_.useDayId -eq $dayId }).Count) { throw 'Synthetic child already has an award for Friday.' }
-        $failure = "{`"revision`":`"weekendfail`",`"children`": [{`"name`":`"Child1`",`"users`":{`"MATH`":`"user1`"}}],`"reports`": [{`"user`":`"user1`",`"subject`":`"MATH`",`"date`":`"$reportDay`",`"failure`":`"NETWORK`"}]}"
-        $success = "{`"revision`":`"weekendok`",`"children`": [{`"name`":`"Child1`",`"users`":{`"MATH`":`"user1`"}}],`"reports`": [{`"user`":`"user1`",`"subject`":`"MATH`",`"date`":`"$reportDay`",`"count`":2,`"learningSecondsByCategory`":{`"study`":180}}]}"
-        $ruleId = 'test-todo-weekend'
-        $snapshot = New-RolloverAppRuleConfig -TargetPackage $TargetPackage -RuleId $ruleId -AllowedMinutes 0
-        $snapshot.appRules[0].name = 'TodoTestRule'
-        $original | Add-Member -Force -NotePropertyName guardianAuthConfig -NotePropertyValue (New-GuardianPinAuthConfig -Pin '1234')
-        $original | Add-Member -Force -NotePropertyName appRuleSnapshot -NotePropertyValue $snapshot
-        $original | Add-Member -Force -NotePropertyName useDayGenerationStartedAtMs -NotePropertyValue $epoch
-        Clear-TodoAwardState $original
-        $original | Add-Member -Force -NotePropertyName appRuleOverrideState -NotePropertyValue ([pscustomobject]@{ useDayId = $dayId; useDayGenerationStartedAtMs = $epoch; skips = @(); grants = @([pscustomobject]@{ ruleId = $ruleId; useDayId = $dayId; grantedAtMs = $epoch; grantedMillis = 120000; isFromAccumulatedPool = $false; contributedMillisByPlugin = @{} }) })
-        $original | Add-Member -Force -NotePropertyName appRuleRolloverState -NotePropertyValue ([pscustomobject]@{ pools = [pscustomobject]@{} })
-        [IO.File]::WriteAllText($seedPath, ($original | ConvertTo-Json -Depth 30 -Compress), [Text.UTF8Encoding]::new($false))
-        Restore-DeviceSettings -BackupPath $seedPath | Out-Null
-        Start-TestApp -PackageName 'neth.iecal.curbox.debug' -ActivityName 'neth.iecal.curbox.ui.activity.FragmentActivity' -IntentArguments '-f 0x10008000 --es fragment learning' | Out-Null
-        Enable-AccessibilityService | Out-Null
-        $null = Get-WeekendServicePid
-        Initialize-TodoSyntheticChild $childState $reportDay
-        $fixtureWritten = $true
-        Set-LearningFixture $failure
-        Connect-TodoSyntheticChild
-        $linked = Wait-WeekendState { param($s) (Get-TodoAwardState $s).connection.ruleId -eq $ruleId -and (Get-TodoAwardState $s).connection.childName -eq 'Child1' -and (Get-TodoAwardState $s).connection.connectedUseDayId -eq $dayId } 'connection'
-        # The service starts before the boundary so its elapsed-realtime alarm stays valid.
-        $liveProcess = Get-WeekendServicePid
-        $failedBefore = Get-TodoSettlementFailureCount
-        $boundaryEpoch = [DateTimeOffset]::new($boundary, [TimeSpan]::FromMinutes($offsetMinutes)).ToUnixTimeMilliseconds()
-        $deadline = [Diagnostics.Stopwatch]::StartNew()
-        while ([long](Get-TestDeviceEpochTimeMs) -lt $boundaryEpoch -and $deadline.Elapsed.TotalSeconds -lt 300) { Start-Sleep -Seconds 2 }
-        if ([long](Get-TestDeviceEpochTimeMs) -lt $boundaryEpoch) { throw 'Device clock did not cross the reset boundary.' }
-        $saturday = $friday.AddDays(1).ToString('yyyy-MM-dd')
-        $state = Wait-WeekendState { param($s) $p = Get-RuleRolloverPool $s $ruleId; $p.lastSettledUseDayId -eq $saturday -and @((Get-TodoAwardState $s).pending | Where-Object { $_.useDayId -eq $dayId }).Count -eq 1 } 'ordinary reset and failed pending report'
-        $failureWait = [Diagnostics.Stopwatch]::StartNew()
-        while ((Get-TodoSettlementFailureCount) -le $failedBefore -and $failureWait.Elapsed.TotalSeconds -lt 45) { Start-Sleep -Seconds 1 }
-        if ((Get-TodoSettlementFailureCount) -le $failedBefore) { throw 'Failed Todo report lookup was not observed.' }
-        if ((Get-WeekendServicePid) -ne $liveProcess) { throw 'Service restarted before the live reset was observed.' }
-        $base = [long](Get-RuleRolloverPool $state $ruleId).accumulatedMinutes
-        if ($base -ne 2 -or @((Get-TodoAwardState $state).ledger | Where-Object { $_.useDayId -eq $dayId -and $_.settled }).Count) { throw 'Friday reset or failed report state incorrect.' }
-        Restart-WeekendService
-        $state = Wait-WeekendState { param($s) @((Get-TodoAwardState $s).pending | Where-Object { $_.useDayId -eq $dayId }).Count -eq 1 } 'pending after service restart'
-        if ([long](Get-RuleRolloverPool $state $ruleId).accumulatedMinutes -ne $base) { throw 'Unexpected credit while report fails.' }
-        Set-LearningFixture $success
-        Restart-WeekendService
-        $state = Wait-WeekendState { param($s) $p = Get-RuleRolloverPool $s $ruleId; [long]$p.accumulatedMinutes -eq ($base + 3) -and @((Get-TodoAwardState $s).pending | Where-Object { $_.useDayId -eq $dayId }).Count -eq 0 -and @((Get-TodoAwardState $s).ledger | Where-Object { $_.useDayId -eq $dayId -and $_.settled }).Count -eq 1 } 'one Todo credit'
-        Restart-WeekendService
-        Start-Sleep -Seconds 3
-        if ([long](Get-RuleRolloverPool (Get-DeviceSettings -AsObject) $ruleId).accumulatedMinutes -ne ($base + 3)) { throw 'Report was credited more than once.' }
-        Start-TestApp -PackageName $TargetPackage
-        if (-not (Wait-ForWindowFocus -ExpectedActivity 'GuardianApprovalActivity' -TimeoutSeconds 15).Success) { throw 'Saturday blocker missing.' }
-        $ui = Wait-For-UI 'approval_use_accumulated_time' 15
-        if (-not (Tap-Node $ui 'resource-id="neth.iecal.curbox.debug:id/approval_use_accumulated_time"' 'Use pool')) { throw 'Pool action missing.' }
-        $ui = Wait-For-UI 'accumulated_minutes_input' 15
-        $bounds = Get-NodeBounds $ui 'resource-id="neth.iecal.curbox.debug:id/accumulated_minutes_input"'
-        Invoke-TestDeviceShell -Command "input tap $($bounds.X) $($bounds.Y)" | Out-Null
-        Invoke-TestDeviceShell -Command 'input keyevent 67 67 67 67 67' | Out-Null
-        Invoke-TestDeviceShell -Command 'input text 1' | Out-Null
-        Invoke-TestDeviceShell -Command 'input keyevent 4' | Out-Null
-        $ui = Dump-UI
-        if (-not (Tap-Node $ui 'resource-id="android:id/button1"' 'Apply pool')) { throw 'Cannot apply pool grant.' }
-        Submit-TestPin
-        $null = Wait-WeekendState { param($s) [long](Get-RuleRolloverPool $s $ruleId).accumulatedMinutes -eq ($base + 2) -and @($s.appRuleOverrideState.grants | Where-Object { $_.ruleId -eq $ruleId -and $_.isFromAccumulatedPool -and [long]$_.grantedMillis -eq 60000 }).Count -eq 1 } 'pool debit and grant'
-        Invoke-TestDeviceShell -Command 'input keyevent 3' | Out-Null
-        Set-WeekendClock ($boundary.AddDays(2).AddMinutes(1))
-        Restart-WeekendService
-        $monday = $friday.AddDays(3).ToString('yyyy-MM-dd')
-        $null = Wait-WeekendState { param($s) $p = Get-RuleRolloverPool $s $ruleId; $p.lastSettledUseDayId -eq $monday -and [long]$p.accumulatedMinutes -eq 0 } 'Monday pool expiry'
-        Write-Success 'Weekend failed report, recovery, pool approval, and expiry verified.'
-    } finally {
-        # Attempt each cleanup independently, including clock restoration even if app cleanup fails.
-        $cleanupErrors = @()
-        try { Remove-TodoSyntheticChild $childState } catch { $cleanupErrors += $_.Exception.Message }
-        if ($backupReady) {
-            try { Clear-TestAppRules | Out-Null } catch { $cleanupErrors += $_.Exception.Message }
-        }
-        if ($clockTouched) {
-            try {
-                $restore = [long][math]::Floor(($originalEpoch + $clock.ElapsedMilliseconds) / 1000)
-                Invoke-TestDeviceShell -Command "date -s @$restore" | Out-Null
-                $actual = [long](Get-TestDeviceEpochTimeMs)
-                if ([math]::Abs($actual - $restore * 1000) -gt 10000) { throw 'Clock restore verification failed.' }
-            } catch { $cleanupErrors += $_ }
-            foreach ($item in @(@('auto_time', $autoTime), @('auto_time_zone', $autoZone))) {
-                try {
-                    Set-DeviceGlobalSetting $item[0] $item[1]
-                } catch { $cleanupErrors += $_ }
-            }
-        }
-        if ($fixtureWritten -or $childState.FixtureWritten) { try { Reset-LearningFixture } catch { $cleanupErrors += $_.Exception.Message } }
-        $cold = $false
-        try { Disable-AccessibilityService | Out-Null; Invoke-TestDeviceShell -Command 'am force-stop neth.iecal.curbox.debug' | Out-Null; $cold = $true } catch { $cleanupErrors += $_.Exception.Message }
-        if ($fakeBackup -and $cold) { try { Restore-FakeLearningFiles $fakeBackup } catch { $cleanupErrors += $_.Exception.Message } }
-        if ($backupReady -and $cold) { try { Restore-DeviceSettings -BackupPath $backup | Out-Null } catch { $cleanupErrors += $_ } }
-        if ($backupReady -and -not $cold) { $cleanupErrors += 'Settings restoration skipped because Debug was not stopped.' }
-        try { Set-DeviceGlobalSetting 'stay_on_while_plugged_in' $awakeSetting } catch { $cleanupErrors += $_.Exception.Message }
-        if ($cold -and @(([string]$accessibility.EnabledServices -split ':') | Where-Object { $_ -ceq 'neth.iecal.curbox.debug/neth.iecal.curbox.services.AppBlockerService' }).Count -eq 1) {
-            try { Start-TestApp -PackageName 'neth.iecal.curbox.debug' | Out-Null } catch { $cleanupErrors += $_.Exception.Message }
-        }
-        try { Restore-DeviceAccessibilitySettings -AccessibilitySettings $accessibility } catch { $cleanupErrors += $_ }
-        try { Invoke-TestDeviceShell -Command "am force-stop $TargetPackage" | Out-Null; Invoke-TestDeviceShell -Command 'input keyevent 3' | Out-Null } catch { $cleanupErrors += $_ }
-        if ($backupReady -and $cleanupErrors.Count -eq 0) { Remove-Item -LiteralPath $backup -Force }
-        if (Test-Path -LiteralPath $seedPath) { Remove-Item -LiteralPath $seedPath -Force }
-        if ($cleanupErrors.Count) { throw "Weekend cleanup failed; settings backup: $backup; private fake backup ID: $fakeBackup. $($cleanupErrors -join '; ')" }
-    }
-}
-
-if ($Scenario -eq 'Weekend') { Invoke-TodoWeekendScenario; return }
-
 # This precondition avoids touching an unrelated learning registration.
 if ((Get-LearningRegistrationCount) -ne 0) { throw 'Remove existing fake learning registrations before running.' }
 $existingFixture = Get-TestDeviceShellOutput -Command "run-as neth.iecal.curbox.debug sh -c 'if [ -e files/synthetic-learning-fixture.json ]; then echo PRESENT; else echo ABSENT; fi'"
@@ -408,7 +213,7 @@ try {
     Initialize-TodoSyntheticChild $childState $reportDay
     $fixtureWritten = $true
     Set-LearningFixture $fixture
-    Connect-TodoSyntheticChild $false
+    Connect-TodoSyntheticChild
     Start-Sleep -Seconds 2
     $linked = Get-DeviceSettings -AsObject
     if ((Get-TodoAwardState $linked).connection.ruleId -ne $ruleId -or (Get-TodoAwardState $linked).connection.childName -ne 'Child1') { throw 'Synthetic connection was not saved.' }

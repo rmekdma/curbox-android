@@ -64,7 +64,7 @@ class GuardianPasswordTest {
     }
 
     @Test
-    fun authenticatedSessionSurvivesInternalDialogsAndOneShotSystemResultOnly() {
+    fun authenticatedSessionSurvivesInternalDialogsOnly() {
         val config = GuardianPassword.createCredential("x", iterations = 1)
         val session = GuardianAuthSession()
 
@@ -76,11 +76,6 @@ class GuardianPasswordTest {
         assertFalse(
             session.transition(GuardianFocusSurface.CURBOX_CONTENT, hasPassword = true)
         )
-        session.markOneShotSystemResult()
-        assertFalse(
-            session.transition(GuardianFocusSurface.CURBOX_CONTENT, hasPassword = true)
-        )
-        assertTrue(session.isAuthenticated(hasPassword = true))
         assertTrue(
             session.transition(GuardianFocusSurface.EXTERNAL_APP, hasPassword = true)
         )

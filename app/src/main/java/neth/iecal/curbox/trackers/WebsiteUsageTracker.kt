@@ -11,6 +11,8 @@ import android.util.LruCache
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.collectFeatureSettings
 import neth.iecal.curbox.services.containFeatureStep
@@ -21,9 +23,10 @@ import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.hardcoded.URL_BAR_ID_LIST
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.AccessibilityHelper
+import neth.iecal.curbox.utils.KeywordMatcher
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import java.time.Instant
-import java.time.ZoneId
 import kotlin.text.endsWith
 import kotlin.text.substring
 
@@ -58,6 +61,10 @@ class WebsiteUsageTracker {
     @Volatile private var currentWindowId = NO_WINDOW
     private var domainStartTimeMs: Long = 0L
 
+    /** The sites in windows beside the current site whose time also counts, all since [besideStartTimeMs]. */
+    private var sitesBeside = emptyList<OpenSite>()
+    private var besideStartTimeMs = 0L
+
     /**
      * The last site of each browser window, by window id. A video in full screen or in picture in
      * picture hides the address bar but keeps the window. Kept after the site is left, because the
@@ -65,14 +72,19 @@ class WebsiteUsageTracker {
      */
     private val siteOfWindow = LruCache<Int, OpenSite>(REMEMBERED_WINDOWS)
     private var onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
-    private var onWebsiteSeen: (packageName: String, urlIdentifier: String) -> Unit = { _, _ -> }
+    private var onWebsiteSeen: (packageName: String, urlIdentifier: String, hasFocus: Boolean) -> Unit = { _, _, _ -> }
+    private var limitGroupsOf: (urlIdentifier: String) -> Set<String> = { emptySet() }
 
     @Volatile private var trackingEnabled = true
 
     private val heartbeat = object : Runnable {
         override fun run() {
-            saveSession()
-            scope.launch { containFeatureStep { endSiteIfLeft(); startSiteOnScreen() } }
+            val saved = saveSession()
+            scope.launch {
+                // A site beside is checked against its limit when it is seen, so its time comes first.
+                saved.joinAll()
+                containFeatureStep { endSiteIfLeft(); startSiteOnScreen() }
+            }
             mainHandler.postDelayed(this, HEARTBEAT_MS)
         }
     }
@@ -80,16 +92,22 @@ class WebsiteUsageTracker {
     /**
      * [onWebsiteSeen] gets every read of the address in a browser on screen, on the reading thread,
      * also when the address did not change or usage tracking is off, but not while the user types it.
-     * The browser can be beside the focused app.
+     * In a split screen it gets the site of each browser window, and hasFocus tells whether Back
+     * reaches that window. A page that stays still is reported again within [HEARTBEAT_MS].
      * [onWebsiteObserved] gets changes only.
+     *
+     * [limitGroupsOf] names the groups whose time limit covers an address. With two browser windows
+     * the focused site is timed, and one beside it only for a group that is not timed already.
      */
     fun setup(
         service: BaseBlockingService,
-        onWebsiteSeen: (packageName: String, urlIdentifier: String) -> Unit = { _, _ -> },
+        onWebsiteSeen: (packageName: String, urlIdentifier: String, hasFocus: Boolean) -> Unit = { _, _, _ -> },
+        limitGroupsOf: (urlIdentifier: String) -> Set<String> = { emptySet() },
         onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
     ) {
         this.service = service
         this.onWebsiteSeen = onWebsiteSeen
+        this.limitGroupsOf = limitGroupsOf
         this.onWebsiteObserved = onWebsiteObserved
         val db = AppDatabase.getInstance(service)
         this.websiteStatsDao = db.websiteStatsDao()
@@ -119,10 +137,10 @@ class WebsiteUsageTracker {
         emitCurrentObservation()
     }
 
-    /** Saves the time of the open site and reports the site again at [timeMs], in place of an earlier request. */
+    /** Saves the time of the open site and reports the site again at [EnforcementClock] time [timeMs], in place of an earlier request. */
     fun recheckAt(timeMs: Long) {
         mainHandler.removeCallbacks(recheck)
-        mainHandler.postDelayed(recheck, timeMs - System.currentTimeMillis())
+        mainHandler.postDelayed(recheck, timeMs - EnforcementClock.nowMs())
     }
 
     private fun filterOutUrlFromPlainText(inputText: String?): String? {
@@ -146,7 +164,7 @@ class WebsiteUsageTracker {
             val host = uri.host ?: continue
             if (!host.contains('.')) continue
 
-            val normalizedHost = host.removePrefix("www.")
+            val normalizedHost = KeywordMatcher.siteHost(host)
             val path = uri.rawPath.orEmpty().let { if (it == "/") "" else it }
             val query = uri.rawQuery?.let { "?$it" }.orEmpty()
             val fragment = uri.rawFragment?.let { "#$it" }.orEmpty()
@@ -162,7 +180,10 @@ class WebsiteUsageTracker {
         val packageName = event.packageName?.toString()
 
         if (packageName == null || !URL_BAR_ID_LIST.containsKey(packageName)) {
+            val hadSite = currentPackage != null
             endSiteIfLeft()
+            // The focus moved to the other window, or one of two windows was closed.
+            if (hadSite && event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) startSiteOnScreen()
             return
         }
 
@@ -175,19 +196,19 @@ class WebsiteUsageTracker {
         }
 
         val frontNode = service.rootInActiveWindow
-        val frontPackage = frontNode?.packageName?.toString()
-
-        AppLog.d("w source node",event.source.toString())
-        val siteInfo = when {
-            frontPackage == packageName -> readSite(packageName, frontNode, event)
-            // The focused browser wins. Two sites on screen would otherwise take turns.
-            frontPackage != null && URL_BAR_ID_LIST.containsKey(frontPackage) -> null
-            else -> service.readWindowOf(packageName) { readSite(packageName, it, event) }
-        } ?: return
+        val sites = readSitesOnScreen(frontNode, event)
         // While the app in front is unknown, as when an app opens, the listener could not tell Back from Home.
-        if (frontPackage != null) reportSeen(packageName, siteInfo)
-        mainHandler.post { observeWebsite(packageName, siteInfo) }
+        if (frontNode?.packageName != null) sites.forEach(::reportSeen)
+        val timed = siteToTime(sites, frontNode, packageName)?.takeIf { it.packageName == packageName }
+        val readEveryWindow = !isFromFocusedWindow(event, frontNode)
+        mainHandler.post {
+            timed?.let { observeWebsite(packageName, it.siteInfo) }
+            if (readEveryWindow) containFeatureStep { timeSitesBeside(sites.besideFocus()) }
+        }
     }
+
+    private fun isFromFocusedWindow(event: AccessibilityEvent?, frontNode: AccessibilityNodeInfo?): Boolean =
+        event != null && event.windowId == frontNode?.windowId
 
     /**
      * A keyboard, a notification or the clock also send events, so an event from another app alone
@@ -201,14 +222,38 @@ class WebsiteUsageTracker {
 
     /** Coming back to a page that stays still sends no browser event that would start its time again. */
     private fun startSiteOnScreen() {
-        val onScreen = readSiteOnScreen()?.takeUnless { (packageName, _) -> service.hasLeft(packageName) }
-        val (packageName, siteInfo) = onScreen ?: siteWatchedInPictureInPicture() ?: return
-        mainHandler.post { observeWebsite(packageName, siteInfo) }
+        val frontNode = service.rootInActiveWindow
+        val sites = readSitesOnScreen(frontNode, event = null).filterNot { service.hasLeft(it.packageName) }
+        if (frontNode?.packageName != null) sites.forEach(::reportSeen)
+        val timed = siteToTime(sites, frontNode, currentPackage)
+            ?.let { OpenSite(it.packageName, it.siteInfo) } ?: siteWatchedInPictureInPicture()
+        mainHandler.post {
+            timed?.let { observeWebsite(it.packageName, it.siteInfo) }
+            containFeatureStep { timeSitesBeside(sites.besideFocus()) }
+        }
     }
 
-    private fun siteWatchedInPictureInPicture(): Pair<String, SiteInfo>? = windowsWatchedInPictureInPicture()
+    private fun List<SiteOnScreen>.besideFocus(): List<OpenSite> =
+        filterNot { it.hasFocus || it.siteInfo.isBeingTyped }.map { OpenSite(it.packageName, it.siteInfo) }
+
+    /** [sites] are all sites on screen without the focus. Main thread only. */
+    private fun timeSitesBeside(sites: List<OpenSite>) {
+        // The stored time has no start and end, so time counted twice could not be told apart later.
+        val timedGroups = currentUrlIdentifier?.let(limitGroupsOf).orEmpty().toMutableSet()
+        val timed = sites.filter { site ->
+            val isCurrent = site.packageName == currentPackage && site.siteInfo.urlIdentifier == currentUrlIdentifier
+            !isCurrent && timedGroups.addAll(limitGroupsOf(site.siteInfo.urlIdentifier))
+        }
+        val isTiming = besideStartTimeMs > 0L || !trackingEnabled
+        // A page can report many changes a second, and each save writes to the database.
+        if (timed == sitesBeside && isTiming) return
+        saveSitesBeside()
+        sitesBeside = timed
+        besideStartTimeMs = if (trackingEnabled) SystemClock.uptimeMillis() else 0L
+    }
+
+    private fun siteWatchedInPictureInPicture(): OpenSite? = windowsWatchedInPictureInPicture()
         .firstNotNullOfOrNull { siteOfWindow[it] }
-        ?.let { it.packageName to it.siteInfo }
 
     private fun windowsWatchedInPictureInPicture(): Set<Int> =
         if (service.getSystemService(PowerManager::class.java).isInteractive) {
@@ -228,41 +273,63 @@ class WebsiteUsageTracker {
             .toMap()
     }
 
-    /** The site in the focused browser, or else in a browser beside the focused app. */
-    private fun readSiteOnScreen(): Pair<String, SiteInfo>? {
-        val frontNode = service.rootInActiveWindow
-        val frontPackage = frontNode?.packageName?.toString()
-        var site: Pair<String, SiteInfo>? = null
-        if (frontPackage != null && URL_BAR_ID_LIST.containsKey(frontPackage)) {
-            site = readSite(frontPackage, frontNode, event = null)?.let { frontPackage to it }
-        } else {
-            val timedPackage = currentPackage
-            service.readAppsOnScreen { packageName, root ->
-                // With two browsers beside another app, the one already timed stays.
-                if (site == null || packageName == timedPackage) {
-                    readSite(packageName, root, event = null)?.let { site = packageName to it }
-                }
+    /**
+     * The site of each browser window on screen, the focused one first. For an [event] of the focused
+     * window that is only this window, because pages send many events and each window costs a read.
+     */
+    private fun readSitesOnScreen(frontNode: AccessibilityNodeInfo?, event: AccessibilityEvent?): List<SiteOnScreen> {
+        val sites = ArrayList<SiteOnScreen>(2)
+        frontNode?.packageName?.toString()?.let { packageName ->
+            readSite(packageName, frontNode, event)?.let { sites += SiteOnScreen(packageName, it, hasFocus = true) }
+        }
+        if (isFromFocusedWindow(event, frontNode)) return sites
+        service.readAppsOnScreen { packageName, root ->
+            if (root.windowId == frontNode?.windowId) return@readAppsOnScreen
+            readSite(packageName, root, event)?.let { read ->
+                rememberSite(packageName, read)
+                // Nobody types in a window without the focus. A tapped address bar there stays empty over the page.
+                val shown = siteOfWindow[root.windowId]?.takeIf { read.isBeingTyped && it.packageName == packageName }
+                sites += SiteOnScreen(packageName, shown?.siteInfo ?: read, hasFocus = false)
             }
         }
-        return site
+        return sites
     }
 
     /**
-     * Reads the site of the browser on screen again and reports it to onWebsiteSeen only. Without an
-     * address bar, as in a full screen video, that is the last site of the same window.
+     * The one of [sites] that time is counted for. The focused browser wins, because two sites on
+     * screen would otherwise take turns. Beside another app it is the one of [preferredPackage].
+     */
+    private fun siteToTime(
+        sites: List<SiteOnScreen>,
+        frontNode: AccessibilityNodeInfo?,
+        preferredPackage: String?
+    ): SiteOnScreen? = if (URL_BAR_ID_LIST.containsKey(frontNode?.packageName?.toString())) {
+        sites.firstOrNull { it.hasFocus }
+    } else {
+        sites.firstOrNull { it.packageName == preferredPackage } ?: sites.firstOrNull()
+    }
+
+    /**
+     * Reads the sites of the browsers on screen again and reports them to onWebsiteSeen only. Without
+     * an address bar, as in a full screen video, that is the last site of the same window.
      * Does nothing before [setup] or when no supported browser is on screen. Returns at once.
      */
     fun rereadWebsiteOnScreen() {
         if (!::service.isInitialized) return
         scope.launch {
-            val (packageName, siteInfo) = readSiteOnScreen() ?: return@launch
-            reportSeen(packageName, siteInfo)
+            readSitesOnScreen(service.rootInActiveWindow, event = null).forEach(::reportSeen)
         }
     }
 
-    private fun reportSeen(packageName: String, siteInfo: SiteInfo) {
+    private fun reportSeen(site: SiteOnScreen) {
         // Half of an allowed address looks like another site, so leaving it would stop the typing.
-        if (!siteInfo.isBeingTyped) onWebsiteSeen(packageName, siteInfo.urlIdentifier)
+        if (!site.siteInfo.isBeingTyped) onWebsiteSeen(site.packageName, site.siteInfo.urlIdentifier, site.hasFocus)
+    }
+
+    private fun rememberSite(packageName: String, siteInfo: SiteInfo) {
+        if (siteInfo.windowId != NO_WINDOW && !siteInfo.isBeingTyped) {
+            siteOfWindow.put(siteInfo.windowId, OpenSite(packageName, siteInfo))
+        }
     }
 
     private fun readSite(
@@ -276,7 +343,7 @@ class WebsiteUsageTracker {
                 rootNode,
                 urlBarInfo.displayUrlBarId
             ) ?: AccessibilityHelper.findElementById(
-                event?.source,
+                event?.takeIf { it.windowId == rootNode.windowId }?.source,
                 urlBarInfo.displayUrlBarId
             ) ?: return siteOfFullScreenPage(packageName, rootNode)
             AppLog.d("found node",nodes.toString())
@@ -321,13 +388,12 @@ class WebsiteUsageTracker {
         val windowId: Int = NO_WINDOW
     )
     private data class OpenSite(val packageName: String, val siteInfo: SiteInfo)
+    private class SiteOnScreen(val packageName: String, val siteInfo: SiteInfo, val hasFocus: Boolean)
     private data class HourSlice(val date: String, val hour: Int, val durationMs: Long)
 
     /** A browser of [packageName] shows [siteInfo]. Main thread only. */
     internal fun observeWebsite(packageName: String, siteInfo: SiteInfo) {
-        if (siteInfo.windowId != NO_WINDOW && !siteInfo.isBeingTyped) {
-            siteOfWindow.put(siteInfo.windowId, OpenSite(packageName, siteInfo))
-        }
+        rememberSite(packageName, siteInfo)
         currentWindowId = siteInfo.windowId
         if (siteInfo.urlIdentifier == currentUrlIdentifier && packageName == currentPackage) return
 
@@ -337,6 +403,8 @@ class WebsiteUsageTracker {
         currentUrlIdentifier = siteInfo.urlIdentifier
         currentPackage = packageName
         domainStartTimeMs = if (trackingEnabled) SystemClock.uptimeMillis() else 0L
+        // The new site can be one of those beside, or of their group.
+        containFeatureStep { timeSitesBeside(sitesBeside) }
         emitCurrentObservation()
         saveInitialSession()
     }
@@ -356,11 +424,13 @@ class WebsiteUsageTracker {
         currentUrlIdentifier = null
         currentWindowId = NO_WINDOW
         domainStartTimeMs = 0L
+        sitesBeside = emptyList()
         onWebsiteObserved(null)
     }
 
     private fun pauseUsageSession() {
         domainStartTimeMs = 0L
+        besideStartTimeMs = 0L
     }
 
     private fun resumeUsageSession() {
@@ -371,7 +441,7 @@ class WebsiteUsageTracker {
 
     private fun splitByLocalHour(startMs: Long, endMs: Long): List<HourSlice> {
         if (endMs <= startMs) return emptyList()
-        val zone = ZoneId.systemDefault()
+        val zone = EnforcementClock.zone()
         val slices = ArrayList<HourSlice>(2)
         var cursor = startMs
         while (cursor < endMs) {
@@ -396,7 +466,9 @@ class WebsiteUsageTracker {
                 url = "https://$url"
             }
             val uri = java.net.URI(url)
-            val domain = (uri.host ?: urlText).lowercase().removePrefix("www.")
+            // Text without a host is not an address, so its last dot stays.
+            val domain = uri.host?.let(KeywordMatcher::siteHost)
+                ?: urlText.lowercase().removePrefix("www.")
 
             // Keep the complete URL identifier because keyword rules can target
             // nested paths, query values, or fragments. Usage limits aggregate
@@ -421,7 +493,7 @@ class WebsiteUsageTracker {
 
         if (domain != null && identifier != null && packageName != null) {
             val date = TimeTools.getCurrentDate()
-            val wallNow = System.currentTimeMillis()
+            val wallNow = EnforcementClock.nowMs()
             scope.launch {
                 if (!trackingEnabled) return@launch
                 try {
@@ -445,29 +517,43 @@ class WebsiteUsageTracker {
         }
     }
 
-    private fun saveSession() {
-        if (!trackingEnabled) return
+    /** Stores the time of every timed site up to now. The result ends when it is stored. */
+    private fun saveSession(): List<Job> {
+        val saved = saveSitesBeside()
+        if (!trackingEnabled) return saved
         val domain = currentDomain
         val identifier = currentUrlIdentifier
         val packageName = currentPackage
         val startTime = domainStartTimeMs
 
-        if (domain == null || identifier == null || packageName == null || startTime <= 0) return
+        if (domain == null || identifier == null || packageName == null || startTime <= 0) return saved
 
         val now = SystemClock.uptimeMillis()
-        val durationMs = now - startTime
         // Advance the clock so repeated commits (rechecks, leaving the browser)
         // never double count the same span.
         domainStartTimeMs = now
+        return saved + listOfNotNull(storeTime(packageName, domain, identifier, now - startTime))
+    }
 
+    private fun saveSitesBeside(): List<Job> {
+        val startTime = besideStartTimeMs
+        if (!trackingEnabled || startTime <= 0) return emptyList()
+        val now = SystemClock.uptimeMillis()
+        besideStartTimeMs = now
+        return sitesBeside.mapNotNull { (packageName, siteInfo) ->
+            storeTime(packageName, siteInfo.domain, siteInfo.urlIdentifier, now - startTime)
+        }
+    }
+
+    private fun storeTime(packageName: String, domain: String, identifier: String, durationMs: Long): Job? {
         // Conserve every slice instead of discarding short ones. Browsers like
         // Firefox change the address bar text many times a second, so the elapsed
         // time arrives in sub second pieces that must be accumulated, not dropped.
-        if (durationMs <= 0) return
+        if (durationMs <= 0) return null
 
-        val wallNow = System.currentTimeMillis()
+        val wallNow = EnforcementClock.nowMs()
         val wallStart = (wallNow - durationMs).coerceAtMost(wallNow)
-        scope.launch {
+        return scope.launch {
             if (!trackingEnabled) return@launch
             try {
                 splitByLocalHour(wallStart, wallNow).forEach { slice ->

@@ -17,6 +17,7 @@ import neth.iecal.curbox.R
 import neth.iecal.curbox.databinding.ReelBlockerFragmentBinding
 import neth.iecal.curbox.hardcoded.ReelAppConfig
 import neth.iecal.curbox.ui.activity.SelectAppsActivity
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.SettingsChangeDelayUtils
 import neth.iecal.curbox.utils.TemporaryDisableDialog
 import neth.iecal.curbox.utils.ViewUtils
@@ -120,7 +121,7 @@ class ReelBlockerFragment : Fragment() {
                 if (binding.switchEnableBlocker.isChecked != config.isActive) {
                     binding.switchEnableBlocker.isChecked = config.isActive
                 }
-                val remaining = config.temporarilyDisabledUntilMs - System.currentTimeMillis()
+                val remaining = config.temporarilyDisabledUntilMs - EnforcementClock.nowMs()
                 val untilManuallyEnabled =
                     config.temporarilyDisabledUntilMs ==
                         TemporaryDisableDialog.UNTIL_MANUALLY_ENABLED

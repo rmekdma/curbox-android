@@ -134,13 +134,13 @@ function Start-TestApp(
 }
 
 function Get-DeviceGlobalSetting([string]$Name) {
-    if ($Name -notin @('auto_time', 'auto_time_zone', 'stay_on_while_plugged_in')) { throw 'Unsupported global setting.' }
+    if ($Name -ne 'stay_on_while_plugged_in') { throw 'Unsupported global setting.' }
     $value = (Get-TestDeviceShellOutput -Command "settings get global $Name").Trim()
     if ($value -notmatch '^(null|[0-9]+)$') { throw "Cannot read global setting $Name." }
     return $value
 }
 function Set-DeviceGlobalSetting([string]$Name, [string]$Value) {
-    if ($Name -notin @('auto_time', 'auto_time_zone', 'stay_on_while_plugged_in') -or $Value -notmatch '^(null|[0-9]+)$') { throw 'Invalid global setting or value.' }
+    if ($Name -ne 'stay_on_while_plugged_in' -or $Value -notmatch '^(null|[0-9]+)$') { throw 'Invalid global setting or value.' }
     if ($Value -eq 'null') { Invoke-TestDeviceShell -Command "settings delete global $Name" }
     else { Invoke-TestDeviceShell -Command "settings put global $Name $Value" }
     if ((Get-DeviceGlobalSetting $Name) -ne $Value) { throw "Failed to set global setting $Name." }
@@ -1317,6 +1317,25 @@ function Wait-DeviceMinute([int]$TargetMinute) {
     } else {
         Write-Host "Current minute ($($currentTime.TimeString)) already reached target start minute ($TargetMinute)." -ForegroundColor Yellow
     }
+}
+
+# The enforcement time of app rules (docs/adr/0015) is a saved base plus the time since boot. Moving
+# the base stands in for a changed device clock, which would need root and would disturb the device.
+# Running processes keep the base they read, so restart Curbox after Set-DeviceClockAnchor.
+function Get-ShiftedClockAnchor([string]$Anchor, [long]$ShiftMs) {
+    if ($Anchor -notmatch '^(\d+) (-?\d+) (\d+) (\S+)$') { throw "Unexpected clock base: '$Anchor'" }
+    return "$($Matches[1]) $([long]$Matches[2] + $ShiftMs) $($Matches[3]) $($Matches[4])"
+}
+
+function Get-DeviceClockAnchor([string]$PackageName = "neth.iecal.curbox.debug") {
+    return (Get-TestDeviceShellOutput -Command "run-as $PackageName cat files/enforcement_clock").Trim()
+}
+
+function Set-DeviceClockAnchor([string]$Anchor, [string]$PackageName = "neth.iecal.curbox.debug") {
+    if ($Anchor -notmatch '^\d+ -?\d+ \d+ \S+$') { throw "Unexpected clock base: '$Anchor'" }
+    Invoke-TestDeviceShell -Command "run-as $PackageName sh -c 'printf %s ""$Anchor"" > files/enforcement_clock'"
+    $stored = Get-DeviceClockAnchor -PackageName $PackageName
+    if ($stored -cne $Anchor) { throw "The clock base was not stored. Read back: '$stored'" }
 }
 
 function New-TimeRangeAppRuleConfig(

@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import neth.iecal.curbox.domain.apprules.*
 import neth.iecal.curbox.services.containFeatureStep
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.plugin.*
 
 /** Connection scoped adapter; framework tree reads occur only on its worker. */
@@ -88,7 +89,7 @@ class PluginServiceHost(private val service: AccessibilityService, private val s
     }
     private fun capture(): HostObservation = publication.capture {
         val facts = source.capture(ObservationTrigger(sequencer.nextSourceOrderIdentity(), ObservationKind.REFRESH,
-            requestedAtWallMs = System.currentTimeMillis(), requestedAtElapsedMs = SystemClock.elapsedRealtime()))
+            requestedAtWallMs = EnforcementClock.nowMs(), requestedAtElapsedMs = SystemClock.elapsedRealtime()))
         val name = facts.activeRoot.packageName
         val app = if (name == null) null else runCatching { service.packageManager.getApplicationInfo(name, 0) }.getOrNull()
         val (screen, foreground) = mapForeground(facts, app != null && app.flags and ApplicationInfo.FLAG_SYSTEM == 0)

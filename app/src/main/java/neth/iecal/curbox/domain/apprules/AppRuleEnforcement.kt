@@ -3,6 +3,7 @@ package neth.iecal.curbox.domain.apprules
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.UseDayCalculator
 import kotlinx.coroutines.CancellationException
 import java.time.ZoneId
@@ -19,7 +20,7 @@ sealed interface SafeAppRuleEvaluationResult {
  */
 class AppRuleEnforcement(
     private val sessionRepository: CurrentUseDaySessionRepository,
-    private val zone: ZoneId = ZoneId.systemDefault(),
+    private val zone: ZoneId? = null,
     private val useDayCalculator: UseDayCalculator = ConfigurableUseDayCalculator(zone)
 ) {
     constructor(
@@ -42,7 +43,7 @@ class AppRuleEnforcement(
         useDayId = useDayId,
         sessions = sessionRepository.sessionsForUseDay(useDayId, useDayGenerationStartedAtMs),
         nowMs = nowMs,
-        zone = zone,
+        zone = zone ?: EnforcementClock.zone(),
         useDayCalculator = calculator,
         useDayGenerationStartedAtMs = useDayGenerationStartedAtMs,
         essentialExcludedPackages = essentialExcludedPackages,

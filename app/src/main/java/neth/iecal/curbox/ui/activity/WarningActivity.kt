@@ -33,8 +33,10 @@ import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
 import neth.iecal.curbox.databinding.DialogWarningOverlayBinding
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.FocusGoalProgress
-import neth.iecal.curbox.utils.GuardianSessionRegistry
+import neth.iecal.curbox.utils.grantedUnlockMinutes
+import neth.iecal.curbox.utils.recentProceeds
 import java.util.Calendar
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
@@ -56,6 +58,7 @@ class WarningActivity : AppCompatActivity() {
     private var vibrator: Vibrator? = null
 
     private var isQrScanned = false
+    private var isAwaitingScanResult = false
     private var isNfcScanned = false
     private var nfcReaderActive = false
     private var nfcTapDialog: AlertDialog? = null
@@ -70,7 +73,7 @@ class WarningActivity : AppCompatActivity() {
     private val barcodeLauncher = registerForActivityResult(
         ScanContract()
     ) { result ->
-        GuardianSessionRegistry.completeOneShotSystemResult()
+        isAwaitingScanResult = false
         if (result.contents == null) {
             Toast.makeText(this@WarningActivity, R.string.warning_cancelled, Toast.LENGTH_LONG).show()
         } else {
@@ -115,11 +118,10 @@ class WarningActivity : AppCompatActivity() {
         if (warningScreenConfig.proceedLimitEnabled && targetId.isNotEmpty()) {
             val limitPrefs = getSharedPreferences("proceed_limits", Context.MODE_PRIVATE)
             val historyString = limitPrefs.getString("proceeds_$targetId", "") ?: ""
-            val history = historyString.split(",").mapNotNull { it.toLongOrNull() }.toMutableList()
-
-            val nowTime = System.currentTimeMillis()
+            val recent = recentProceeds(historyString, warningScreenConfig.proceedsTimeWindowMn)
+            val nowTime = recent.now
             val windowMillis = warningScreenConfig.proceedsTimeWindowMn * 60_000L
-            val validHistory = history.filter { nowTime - it < windowMillis }
+            val validHistory = recent.times
 
             if (validHistory.size >= warningScreenConfig.allowedProceeds) {
                 isProceedLimitExceeded = true
@@ -335,7 +337,7 @@ class WarningActivity : AppCompatActivity() {
                 options.setBarcodeImageEnabled(true)
                 options.setCaptureActivity(neth.iecal.curbox.ui.activity.PortraitCaptureActivity::class.java)
                 window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                GuardianSessionRegistry.markOneShotSystemResult()
+                isAwaitingScanResult = true
                 barcodeLauncher.launch(options)
                 return@setOnClickListener
             }
@@ -348,12 +350,8 @@ class WarningActivity : AppCompatActivity() {
             if (warningScreenConfig.proceedLimitEnabled && targetId.isNotEmpty()) {
                 val limitPrefs = getSharedPreferences("proceed_limits", Context.MODE_PRIVATE)
                 val historyString = limitPrefs.getString("proceeds_$targetId", "") ?: ""
-                val history = historyString.split(",").mapNotNull { it.toLongOrNull() }.toMutableList()
-                val nowTime = System.currentTimeMillis()
-                val windowMillis = warningScreenConfig.proceedsTimeWindowMn * 60_000L
-                val validHistory = history.filter { nowTime - it < windowMillis }.toMutableList()
-                
-                validHistory.add(nowTime)
+                val recent = recentProceeds(historyString, warningScreenConfig.proceedsTimeWindowMn)
+                val validHistory = recent.times + recent.now
                 limitPrefs.edit { putString("proceeds_$targetId", validHistory.joinToString(",")) }
             }
 
@@ -389,9 +387,7 @@ class WarningActivity : AppCompatActivity() {
             if (mode == Constants.WARNING_SCREEN_MODE_VIEW_BLOCKER) {
                 intent.getStringExtra("result_id")
                     ?.let { it1 ->
-                        val finalTime = if ((warningScreenConfig.isQrUnlockRequirementEnabled || warningScreenConfig.isNfcUnlockRequirementEnabled) && scannedValidDuration != -1L) {
-                            (scannedValidDuration / 60000).toInt()
-                        } else {
+                        val finalTime = grantedUnlockMinutes(warningScreenConfig, scannedValidDuration) {
                             binding.minsPicker.getValue()
                         }
                         sendRefreshRequest(
@@ -416,9 +412,7 @@ class WarningActivity : AppCompatActivity() {
             if (mode == Constants.WARNING_SCREEN_MODE_KEYWORD_BLOCKER) {
                 intent.getStringExtra("result_id")
                     ?.let { it1 ->
-                        val finalTime = if ((warningScreenConfig.isQrUnlockRequirementEnabled || warningScreenConfig.isNfcUnlockRequirementEnabled) && scannedValidDuration != -1L) {
-                            (scannedValidDuration / 60000).toInt()
-                        } else {
+                        val finalTime = grantedUnlockMinutes(warningScreenConfig, scannedValidDuration) {
                             binding.minsPicker.getValue()
                         }
                         sendRefreshRequest(
@@ -519,9 +513,8 @@ class WarningActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                val now = System.currentTimeMillis()
-                val dayStartCalendar = Calendar.getInstance().apply {
-                    timeInMillis = now
+                val now = EnforcementClock.nowMs()
+                val dayStartCalendar = EnforcementClock.calendar(now).apply {
                     set(Calendar.HOUR_OF_DAY, 0)
                     set(Calendar.MINUTE, 0)
                     set(Calendar.SECOND, 0)
@@ -652,8 +645,7 @@ class WarningActivity : AppCompatActivity() {
         super.onStop()
         if (WarningActivityStopPolicy.shouldFinish(
                 isChangingConfigurations = isChangingConfigurations,
-                isAwaitingOneShotSystemResult =
-                    GuardianSessionRegistry.isAwaitingOneShotSystemResult()
+                isAwaitingScanResult = isAwaitingScanResult
             )
         ) {
             finish()

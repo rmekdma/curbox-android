@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.AtomicFile
 import java.io.File
 import java.time.LocalDate
+import neth.iecal.curbox.utils.EnforcementClock
 import org.json.JSONObject
 
 class RemoteUsageStore(context: Context) {
@@ -32,7 +33,7 @@ class RemoteUsageStore(context: Context) {
     }
 
     private fun pruneOld(map: HashMap<String, String>) {
-        val today = LocalDate.now()
+        val today = EnforcementClock.today()
         val cutoff = today.minusDays(28)
         val futureCutoff = today.plusDays(28)
         val stale = map.entries.filter { (_, json) ->

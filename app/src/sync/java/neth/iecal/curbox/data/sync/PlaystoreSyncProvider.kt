@@ -31,11 +31,13 @@ import neth.iecal.curbox.data.db.AppUsageEntity
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import neth.iecal.curbox.data.models.FocusBlockMode
 import neth.iecal.curbox.data.models.Settings
+import neth.iecal.curbox.data.models.isFocusRunning
 import neth.iecal.curbox.data.models.lockedFocusGroup
 import neth.iecal.curbox.data.models.withRemoteFocusGroups
 import neth.iecal.curbox.data.models.withRemoteFocusStarted
 import neth.iecal.curbox.data.models.withRemoteFocusStopped
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import org.json.JSONObject
 
 @OptIn(FlowPreview::class)
@@ -897,7 +899,7 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
 
     private fun focusStateOf(settings: Settings): FocusState {
         val (groupId, endsAt) = settings.activeManualFocusGroupId
-        if (groupId == null || endsAt <= System.currentTimeMillis()) {
+        if (groupId == null || !settings.isFocusRunning(EnforcementClock.nowMs())) {
             val key = focusKey(false, "", 0, emptyList(), emptyList(), "only", true)
             return FocusState(false, "", "", 0, emptyList(), emptyList(), "only", true, key)
         }
@@ -937,7 +939,7 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
         val endsAt = p.optLong("endsAt")
         val groupId = p.optString("groupId")
         require(groupId.length <= 200) { context.getString(neth.iecal.curbox.R.string.account_err_sync_data_invalid) }
-        val active = p.optBoolean("active") && groupId.isNotBlank() && endsAt > System.currentTimeMillis()
+        val active = p.optBoolean("active") && groupId.isNotBlank() && endsAt > EnforcementClock.nowMs()
         val domains = jsonArrToList(p.optJSONArray("domains"))
         val packages = jsonArrToList(p.optJSONArray("packages"))
         val mode = p.optString("mode", "only")
@@ -953,7 +955,7 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
             exitable = exitable,
         )
         dataStore.updateData { local ->
-            val now = System.currentTimeMillis()
+            val now = EnforcementClock.nowMs()
             val next = if (remote != null) {
                 local.withRemoteFocusStarted(remote, endsAt, now)
             } else {
@@ -1062,7 +1064,7 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
             knownFocusGroupIds.add(row.recordKey)
         }
         dataStore.updateData { local ->
-            val now = System.currentTimeMillis()
+            val now = EnforcementClock.nowMs()
             // A locked group borrowed from a session keeps its stand-in values here, so it stays
             // borrowed and is not pushed over the real group.
             injectedGroupIds.removeAll(upserts.keys - setOfNotNull(local.lockedFocusGroup(now)?.groupId))
@@ -1204,7 +1206,7 @@ class PlaystoreSyncProvider(private val context: Context) : SyncProvider {
 
     private fun isRetainedUsageDate(key: String): Boolean {
         val date = neth.iecal.curbox.utils.TimeTools.parseDayKey(key) ?: return false
-        val today = java.time.LocalDate.now()
+        val today = neth.iecal.curbox.utils.EnforcementClock.today()
         return !date.isBefore(today.minusDays(28)) && !date.isAfter(today.plusDays(28))
     }
 }

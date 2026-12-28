@@ -43,13 +43,13 @@ import neth.iecal.curbox.domain.apprules.VisibleApplicationPackages
 import neth.iecal.curbox.domain.apprules.VisibleApplicationWindow
 import neth.iecal.curbox.domain.apprules.VisibleApplicationSessionReconciler
 import neth.iecal.curbox.services.BaseBlockingService
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.UsageResetManager
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.UseDayCalculator
 import neth.iecal.curbox.utils.UseDayResetTime
 import java.time.Instant
-import java.time.ZoneId
 
 /**
  * Records the complete set of visible application packages. Accessibility window enumeration is
@@ -145,7 +145,7 @@ class AppUsageTracker {
             }
             resetTime = safeResetTime(initialSettings.useDayResetHour, initialSettings.useDayResetMinute)
             useDayGenerationStartedAtMs = initialSettings.useDayGenerationStartedAtMs
-            useDayCalculator = ConfigurableUseDayCalculator(ZoneId.systemDefault(), resetTime)
+            useDayCalculator = ConfigurableUseDayCalculator(resetTime = resetTime)
             trackingDecision = AppUsageTrackingPolicy.decide(
                 statisticsTrackingEnabled = initialSettings.isAppUsageTrackingEnabled,
                 hasActiveTimeBasedRules = initialSettings.appRuleSnapshot.appRules.any { it.isActive }
@@ -154,7 +154,7 @@ class AppUsageTracker {
             // heartbeat, discard that uncommitted tail rather than inventing time on restart.
             // Earlier use days are included because their rows now stay until settlement, which
             // would count an open one as used until the end of its day.
-            val currentUseDayId = useDayCalculator.idAt(System.currentTimeMillis())
+            val currentUseDayId = useDayCalculator.idAt(EnforcementClock.nowMs())
             runBlocking(Dispatchers.IO) {
                 sessionRepository.recoverOpenSessionsThrough(currentUseDayId)
             }
@@ -229,13 +229,13 @@ class AppUsageTracker {
         }
         resetTime = nextReset
         useDayGenerationStartedAtMs = settings.useDayGenerationStartedAtMs
-        useDayCalculator = ConfigurableUseDayCalculator(ZoneId.systemDefault(), nextReset)
+        useDayCalculator = ConfigurableUseDayCalculator(resetTime = nextReset)
         trackingDecision = nextDecision
         if (packagesToResume.isNotEmpty() && screenOn && recordingEnabled) {
             packagesToResume.forEach {
                 startSession(
                     packageName = it,
-                    startedAtWallMs = System.currentTimeMillis(),
+                    startedAtWallMs = EnforcementClock.nowMs(),
                     startedAtElapsedMs = SystemClock.elapsedRealtime(),
                     recordLaunch = false
                 )
@@ -309,7 +309,7 @@ class AppUsageTracker {
         // The UI timestamp is only a delivery hint.  All packages in one command share the
         // service-main acceptance time, so a delayed cross-process broadcast cannot replay an old
         // interval or give packages in the same reset different boundaries.
-        val effectiveAtMs = System.currentTimeMillis()
+        val effectiveAtMs = EnforcementClock.nowMs()
         val generationStartedAtMs = useDayGenerationStartedAtMs
         val useDayId = useDayCalculator.idAt(effectiveAtMs)
         val request = UsageResetRequest(
@@ -482,7 +482,7 @@ class AppUsageTracker {
             return
         }
 
-        val nowWall = observedWallMs ?: System.currentTimeMillis()
+        val nowWall = observedWallMs ?: EnforcementClock.nowMs()
         val nowElapsed = observedElapsedMs ?: SystemClock.elapsedRealtime()
         val previousPackages = activeSessions.keys.toSet()
 
@@ -651,7 +651,7 @@ class AppUsageTracker {
     private fun endAllSessions() {
         val ending = activeSessions.keys.filterNot { it in pendingUsageResetPackages }
         if (ending.isEmpty()) return
-        val nowWall = System.currentTimeMillis()
+        val nowWall = EnforcementClock.nowMs()
         val nowElapsed = SystemClock.elapsedRealtime()
         ending.forEach { endSession(it, nowWall, nowElapsed) }
     }
@@ -659,7 +659,7 @@ class AppUsageTracker {
     /** Close active rows before a reset or policy change, then optionally begin fresh rows. */
     private fun rotateActiveSessions(): List<String> {
         if (activeSessions.isEmpty()) return emptyList()
-        val nowWall = System.currentTimeMillis()
+        val nowWall = EnforcementClock.nowMs()
         val nowElapsed = SystemClock.elapsedRealtime()
         val packages = activeSessions.keys.toList()
         val ended = ArrayList<String>(packages.size)
@@ -771,7 +771,7 @@ class AppUsageTracker {
         statisticsTracked: Boolean
     ): Boolean {
         if (snapshot.sessionId == 0L) return false
-        val endWallMs = maxOf(System.currentTimeMillis(), snapshot.lastCommittedWallMs)
+        val endWallMs = maxOf(EnforcementClock.nowMs(), snapshot.lastCommittedWallMs)
         var sessionId = snapshot.sessionId
         var useDayId = snapshot.useDayId
         var cursorWallMs = snapshot.lastCommittedWallMs
@@ -850,7 +850,7 @@ class AppUsageTracker {
         if (!trackingDecision.recordStatistics) return
         // Calendar-keyed rows are derived history consumed by the existing usage UI. The
         // authoritative current-use-day launch event is the session start itself.
-        val date = TimeTools.dayKey(Instant.ofEpochMilli(wall).atZone(ZoneId.systemDefault()).toLocalDate())
+        val date = TimeTools.dayKey(Instant.ofEpochMilli(wall).atZone(EnforcementClock.zone()).toLocalDate())
         try {
             runBlocking(Dispatchers.IO) {
                 val existing = dao.get(date, packageName)
@@ -882,7 +882,7 @@ class AppUsageTracker {
 
     private fun splitIntoHourlySegments(startWall: Long, endWall: Long): List<Segment> {
         if (endWall <= startWall) return emptyList()
-        val zone = ZoneId.systemDefault()
+        val zone = EnforcementClock.zone()
         val segments = ArrayList<Segment>()
         var cursor = startWall
         while (cursor < endWall) {
@@ -907,7 +907,7 @@ class AppUsageTracker {
                 activeSessions.isEmpty() || activeUsageResetCommands > 0
             ) return
             try {
-                val nowWall = System.currentTimeMillis()
+                val nowWall = EnforcementClock.nowMs()
                 val nowElapsed = SystemClock.elapsedRealtime()
                 activeSessions.values.toList().forEach { commitSession(it, nowWall, nowElapsed) }
             } catch (error: Exception) {
@@ -1082,7 +1082,7 @@ class AppUsageTracker {
             // still-running transaction cannot race this cleanup.
             try {
                 val useDayIds = (activeSessions.values.map { it.useDayId } +
-                    useDayCalculator.idAt(System.currentTimeMillis())).toSet()
+                    useDayCalculator.idAt(EnforcementClock.nowMs())).toSet()
                 runBlocking(Dispatchers.IO) {
                     withTimeoutOrNull(2_000L) {
                         useDayIds.forEach { useDayId ->

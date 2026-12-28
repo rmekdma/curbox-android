@@ -239,14 +239,6 @@ Describe "Learning Device Test Helpers" {
         }
     }
 
-    Context "Todo settlement failure count" {
-        It "returns only a validated numeric count" {
-            $script:DeviceTestShellOutputHandler = { param($command) '3' }
-            Get-TodoSettlementFailureCount | Should Be 3
-            $script:DeviceTestShellOutputHandler = { param($command) 'invalid' }
-            $failed = $false; try { Get-TodoSettlementFailureCount } catch { $failed = $true }; $failed | Should Be $true
-        }
-    }
     Context "Private fake learning backup" {
         It "backs up only the two fake files inside the app and restores absent files safely" {
             $script:fakeCommands = @()

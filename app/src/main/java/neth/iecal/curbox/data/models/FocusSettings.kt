@@ -1,13 +1,22 @@
 package neth.iecal.curbox.data.models
 
 /**
+ * True while a focus session runs. [nowMs], like the session's end, is
+ * [neth.iecal.curbox.utils.EnforcementClock] time.
+ */
+fun Settings.isFocusRunning(nowMs: Long): Boolean {
+    val (groupId, endsAt) = activeManualFocusGroupId
+    return groupId != null && endsAt > nowMs
+}
+
+/**
  * The group of the focus session that cannot be ended at [nowMs], or null. Such a session and its
  * group stay as they are until its time is over, whoever asks. A session whose group is gone is not
  * locked, because nothing is blocked for it.
  */
 fun Settings.lockedFocusGroup(nowMs: Long): ManualFocusGroup? {
-    val (groupId, endsAt) = activeManualFocusGroupId
-    if (endsAt <= nowMs) return null
+    if (!isFocusRunning(nowMs)) return null
+    val groupId = activeManualFocusGroupId.first
     return manualFocusGroups.firstOrNull { it.groupId == groupId }?.takeUnless { it.exitable }
 }
 

@@ -20,6 +20,7 @@ import neth.iecal.curbox.data.models.GrayscaleGroup
 import neth.iecal.curbox.data.models.graysAt
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.services.FrontApp
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.GrayscaleControl
 import java.util.Calendar
 
@@ -48,7 +49,7 @@ class GrayScaleFilter : BaseBlocker() {
     }
 
     private fun shouldGrayscale(packageName: String): Boolean {
-        val now = Calendar.getInstance()
+        val now = EnforcementClock.calendar()
         val calDay = now.get(Calendar.DAY_OF_WEEK)
         // Monday=0, ..., Sunday=6 mapping (matches GrayscaleTimeSettingsFragment)
         val currentDay = if (calDay == Calendar.SUNDAY) 6 else calDay - 2

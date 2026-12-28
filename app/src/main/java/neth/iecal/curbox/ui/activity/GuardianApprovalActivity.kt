@@ -52,6 +52,7 @@ import neth.iecal.curbox.domain.apprules.GuardianScreenConfirmation
 import neth.iecal.curbox.domain.apprules.GuardianScreenConfirmation.Phase
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.GuardianOwnedDialog
 import neth.iecal.curbox.utils.GuardianExtraTimeGrantWrite
 import neth.iecal.curbox.plugins.PluginRuntime
@@ -60,7 +61,6 @@ import neth.iecal.curbox.plugins.PluginTimeNotExhausted
 import neth.iecal.curbox.plugins.PluginTimeOffer
 import neth.iecal.curbox.utils.GuardianExtraTimeGrantQueryFactory
 import java.time.Duration
-import java.time.ZoneId
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -416,7 +416,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
                 )
                 if (connectionId == registeredServiceConnectionId &&
                     confirmation?.phase != Phase.CHECKING && grantInProgressRequestId == null &&
-                    System.currentTimeMillis() < validUntilMs
+                    EnforcementClock.nowMs() < validUntilMs
                 ) {
                     closeReason = REASON_AUTO_DISMISSED
                     finish()
@@ -921,7 +921,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
         ruleId: String
     ): GuardianApprovalSelection.AccumulatedTimeButtonState? {
         val settings = readSettings() ?: return null
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         val calculator = ConfigurableUseDayCalculator(resetTime = settings.useDayResetTime)
         val useDayId = calculator.idAt(now)
         val rule = settings.appRuleSnapshot.appRules.find { it.id == ruleId }
@@ -1317,7 +1317,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             val receipt = try {
                 val settings = dataStore.settings.first()
-                val now = System.currentTimeMillis()
+                val now = EnforcementClock.nowMs()
                 val calculator = ConfigurableUseDayCalculator(resetTime = settings.useDayResetTime)
                 val useDayId = calculator.idAt(now)
                 dataStore.approveAccumulatedTimeWithReceipt(
@@ -1352,7 +1352,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             val receipt = try {
                 val settings = dataStore.settings.first()
-                val now = System.currentTimeMillis()
+                val now = EnforcementClock.nowMs()
                 val calculator = ConfigurableUseDayCalculator(resetTime = settings.useDayResetTime)
                 val useDayId = calculator.idAt(now)
                 val nextReset = calculator.windowFor(useDayId).last + 1L
@@ -1680,8 +1680,8 @@ class GuardianApprovalActivity : AppCompatActivity() {
             windowFocused = hasWindowFocus(),
             displayUnlocked = getSystemService(KeyguardManager::class.java)
                 ?.isKeyguardLocked == false,
-            currentZoneId = ZoneId.systemDefault().id,
-            nowWallClockMs = System.currentTimeMillis(),
+            currentZoneId = EnforcementClock.zone().id,
+            nowWallClockMs = EnforcementClock.nowMs(),
             nowElapsedRealtimeMs = SystemClock.elapsedRealtime()
         )
 

@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 
 /** Re-enables app groups after an explicitly chosen temporary break. */
 class TemporaryGroupDisableJob : JobService() {
@@ -49,7 +50,7 @@ class TemporaryGroupDisableJob : JobService() {
             val scheduler = appContext.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
             scheduler.cancel(JOB_ID)
             deadlineMs ?: return
-            val delayMs = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            val delayMs = (deadlineMs - EnforcementClock.nowMs()).coerceAtLeast(0L)
             scheduler.schedule(
                 JobInfo.Builder(JOB_ID, ComponentName(appContext, TemporaryGroupDisableJob::class.java))
                     .setMinimumLatency(delayMs)

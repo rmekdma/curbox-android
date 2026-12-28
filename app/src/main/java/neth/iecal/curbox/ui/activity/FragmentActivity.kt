@@ -53,6 +53,7 @@ import neth.iecal.curbox.data.models.GuardianAuthConfig
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.GuardianActivityGate
 import neth.iecal.curbox.utils.GuardianOwnedDialog
+import neth.iecal.curbox.utils.GuardianPendingAction
 import neth.iecal.curbox.utils.GuardianRoutePolicy
 import neth.iecal.curbox.utils.GuardianSessionRegistry
 import java.io.IOException
@@ -60,6 +61,19 @@ import java.io.IOException
 private const val LEGACY_APP_BLOCKER_GROUPS_FRAGMENT_ID = "app_blocker_groups"
 private const val LEGACY_CREATE_APP_GROUP_FRAGMENT_ID = "create_app_group"
 private const val STATE_SETTINGS_UNREADABLE = "settings_unreadable"
+
+/** Whether the guardian session still covers this screen. Always true without a password. */
+fun Fragment.isGuardianSessionValid(): Boolean =
+    (activity as? FragmentActivity)?.isGuardianSessionValid() == true
+
+/**
+ * Runs [action] for a result from a screen outside Curbox. If the session ended, it waits until the
+ * guardian signs in again. It never runs if they do not, or if this fragment has no view by then.
+ */
+fun Fragment.runInGuardianSession(action: () -> Unit) {
+    val host = activity as? FragmentActivity ?: return
+    host.runInGuardianSession { if (isAdded && view != null) action() }
+}
 
 class FragmentActivity : AppCompatActivity() {
     private var selectedFragmentId: String = AllAppsUsageFragment.FRAGMENT_ID
@@ -69,6 +83,18 @@ class FragmentActivity : AppCompatActivity() {
     private var guardianAuthConfig = GuardianAuthConfig()
     private var guardianActivityGate: GuardianActivityGate? = null
     private var settingsUnreadable = false
+    private val pendingGuardianAction = GuardianPendingAction()
+
+    /** Whether the guardian session still covers this screen. Always true without a password. */
+    fun isGuardianSessionValid(): Boolean =
+        GuardianSessionRegistry.session.isAuthenticated(guardianAuthConfig.isConfigured)
+
+    /** Runs [action] now in a valid session, or once after the guardian signs in again. */
+    fun runInGuardianSession(action: () -> Unit) {
+        // Fragments restored behind the first gate are about to be replaced.
+        if (initialGuardianGate) return
+        pendingGuardianAction.submit(isGuardianSessionValid(), action)
+    }
 
     /** Attach a one-shot handoff to every explicit Curbox child launch from this host. */
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
@@ -370,9 +396,7 @@ class FragmentActivity : AppCompatActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!GuardianSessionRegistry.isAwaitingOneShotSystemResult()) {
-            GuardianSessionRegistry.markExternalSystemScreen()
-        }
+        GuardianSessionRegistry.markExternalSystemScreen()
     }
 
     override fun onStop() {
@@ -474,15 +498,19 @@ class FragmentActivity : AppCompatActivity() {
 
     private fun revealGuardianContent() {
         val config = guardianAuthConfig
-        guardianActivityGate?.revealIfAuthorized(
-            hasPassword = config.isConfigured,
-            sessionAuthenticated = GuardianSessionRegistry.session.isAuthenticated(
-                config.isConfigured
-            )
-        ) ?: findViewById<android.view.View>(R.id.guardian_content_gate)?.apply {
-            visibility = android.view.View.GONE
-            isEnabled = false
+        val gate = guardianActivityGate
+        if (gate == null) {
+            findViewById<android.view.View>(R.id.guardian_content_gate)?.apply {
+                visibility = android.view.View.GONE
+                isEnabled = false
+            }
+            return
         }
+        val revealed = gate.revealIfAuthorized(
+            hasPassword = config.isConfigured,
+            sessionAuthenticated = isGuardianSessionValid()
+        )
+        if (revealed) pendingGuardianAction.onContentRevealed()
     }
 
     private fun maybeShowTermsConsent() {

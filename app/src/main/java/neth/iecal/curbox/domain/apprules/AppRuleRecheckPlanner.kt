@@ -2,6 +2,7 @@ package neth.iecal.curbox.domain.apprules
 
 import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.AppRuleSnapshot
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.UseDayCalculator
 import java.time.ZoneId
 
@@ -27,7 +28,7 @@ object AppRuleRecheckPlanner {
         useDayId: String,
         nowMs: Long,
         useDayGenerationStartedAtMs: Long = 0L,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = EnforcementClock.zone(),
         useDayCalculator: UseDayCalculator? = null
     ): AppRuleRecheckPlan? {
         val nextAllowance = evaluation.evaluations

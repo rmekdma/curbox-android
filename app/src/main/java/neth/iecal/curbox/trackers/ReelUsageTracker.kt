@@ -18,6 +18,7 @@ import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.ReelUsageStatsDao
 import neth.iecal.curbox.hardcoded.ReelAppConfig.Companion.reelData
 import neth.iecal.curbox.services.BaseBlockingService
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 
 /** Records time spent on detected reel screens and confirmed reel transitions per app. */
@@ -83,7 +84,7 @@ class ReelUsageTracker {
                 dao.incrementCount(
                     TimeTools.getCurrentDate(),
                     packageName,
-                    System.currentTimeMillis()
+                    EnforcementClock.nowMs()
                 )
             } catch (error: Exception) {
                 crashLogger.logNonFatalError(error)
@@ -110,7 +111,7 @@ class ReelUsageTracker {
                 TimeTools.getCurrentDate(),
                 packageName,
                 deltaMs,
-                System.currentTimeMillis()
+                EnforcementClock.nowMs()
             )
         } catch (error: CancellationException) {
             throw error

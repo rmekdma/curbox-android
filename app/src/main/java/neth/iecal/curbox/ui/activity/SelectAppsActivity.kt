@@ -392,9 +392,7 @@ class SelectAppsActivity : AppCompatActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!GuardianSessionRegistry.isAwaitingOneShotSystemResult()) {
-            GuardianSessionRegistry.markExternalSystemScreen()
-        }
+        GuardianSessionRegistry.markExternalSystemScreen()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

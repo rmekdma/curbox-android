@@ -2,7 +2,6 @@ package neth.iecal.curbox.domain.apprules
 
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
 import neth.iecal.curbox.utils.UseDayCalculator
-import java.time.ZoneId
 
 /** Handle for a session currently represented in the visible application package set. */
 data class TrackedForegroundSession(
@@ -34,9 +33,7 @@ interface ForegroundSessionBoundaryWriter {
  */
 class VisibleApplicationSessionReconciler(
     private val repository: CurrentUseDaySessionRepository,
-    private val useDayCalculator: UseDayCalculator = ConfigurableUseDayCalculator(
-        zone = ZoneId.systemDefault()
-    ),
+    private val useDayCalculator: UseDayCalculator = ConfigurableUseDayCalculator(),
     private val boundaryWriter: ForegroundSessionBoundaryWriter =
         RepositoryForegroundSessionBoundaryWriter(repository)
 ) {

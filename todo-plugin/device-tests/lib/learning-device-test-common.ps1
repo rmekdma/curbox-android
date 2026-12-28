@@ -95,11 +95,6 @@ function Reset-LearningFixture {
 
 
 # These backups remain private to the Debug app and contain no copied host-side credentials.
-function Get-TodoSettlementFailureCount {
-    $count = (Get-TestDeviceShellOutput -Command "run-as neth.iecal.curbox.debug sh -c 'if [ -f files/crash_log.txt ]; then grep -c `"Todo settlement lookup failed`" files/crash_log.txt || true; else echo 0; fi'").Trim()
-    if ($count -notmatch '^\d+$') { throw 'Cannot read Todo settlement failure count.' }
-    return [long]$count
-}
 function Backup-FakeLearningFiles {
     $id = [guid]::NewGuid().ToString('N')
     $directory = "files/.codex-learning-$id"

@@ -16,10 +16,10 @@ import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.models.ReelCounterOverlayConfig
 import neth.iecal.curbox.ui.views.WeeklyBarGraphView
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 
@@ -108,7 +108,7 @@ class ReelCounterViewModel(application: Application) : AndroidViewModel(applicat
         val offset = _weekOffset.value ?: 0
         val weekStart = getWeekStart(offset)
         val weekEnd = weekStart.plusDays(6)
-        val today = LocalDate.now()
+        val today = EnforcementClock.today()
         val isCurrentWeek = offset == 0
 
         withContext(Dispatchers.Main) {
@@ -134,7 +134,7 @@ class ReelCounterViewModel(application: Application) : AndroidViewModel(applicat
                 dbRecords[dbDateStr]?.count ?: 0
             }
 
-            val dateMillis = date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val dateMillis = date.atStartOfDay(EnforcementClock.zone()).toInstant().toEpochMilli()
             dayDataList.add(WeeklyBarGraphView.DayData(dayLabels[i], count.toFloat(), dateMillis))
         }
 
@@ -150,7 +150,7 @@ class ReelCounterViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private suspend fun loadDayStats(date: LocalDate) = withContext(Dispatchers.IO) {
-        val today = LocalDate.now()
+        val today = EnforcementClock.today()
         val isFuture = date.isAfter(today)
         val isToday = date == today
 
@@ -166,7 +166,7 @@ class ReelCounterViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun getWeekStart(offset: Int): LocalDate {
-        return LocalDate.now()
+        return EnforcementClock.today()
             .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
             .plusWeeks(offset.toLong())
     }

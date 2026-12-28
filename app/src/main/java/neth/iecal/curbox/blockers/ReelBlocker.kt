@@ -27,6 +27,7 @@ import neth.iecal.curbox.data.models.upgradeLegacyConfig
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.ui.activity.WarningActivity
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.TimerNotification
 import java.util.Calendar
@@ -232,7 +233,7 @@ class ReelBlocker : BaseBlocker() {
     }
 
     private fun areReelsAllowedNow(): Boolean {
-        val calendar = Calendar.getInstance()
+        val calendar = EnforcementClock.calendar()
         return reelBlockerConfig.config.allowsReels(
             dayOfWeek = calendar.get(Calendar.DAY_OF_WEEK) - 1,
             minuteOfDay = TimeTools.convertToMinutesFromMidnight(

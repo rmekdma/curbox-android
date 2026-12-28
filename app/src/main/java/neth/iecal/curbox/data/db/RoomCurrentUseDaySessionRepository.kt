@@ -5,10 +5,10 @@ import neth.iecal.curbox.domain.apprules.CurrentUseDaySessionRepository
 import neth.iecal.curbox.domain.apprules.CurrentUseDayUsageRepository
 import neth.iecal.curbox.domain.apprules.ForegroundLaunch
 import neth.iecal.curbox.domain.apprules.ForegroundUsageCheckpoint
+import neth.iecal.curbox.utils.EnforcementClock
 import androidx.room.withTransaction
 import neth.iecal.curbox.utils.TimeTools
 import java.time.Instant
-import java.time.ZoneId
 
 class RoomCurrentUseDaySessionRepository(
     private val dao: ForegroundSessionDao,
@@ -64,7 +64,7 @@ class RoomCurrentUseDaySessionRepository(
         val usageDao = appUsageDao ?: return
         val date = TimeTools.dayKey(
             Instant.ofEpochMilli(launchedAtMs)
-                .atZone(ZoneId.systemDefault())
+                .atZone(EnforcementClock.zone())
                 .toLocalDate()
         )
         val existing = usageDao.get(date, packageName)

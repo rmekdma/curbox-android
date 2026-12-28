@@ -37,7 +37,6 @@ import neth.iecal.curbox.ui.fragments.installation.onboarding.OnboardingViewMode
 import neth.iecal.curbox.ui.fragments.main.usage.AllAppsUsageFragment
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.PermissionUtils
-import neth.iecal.curbox.utils.GuardianSessionRegistry
 
 class OnboardingPermissionsFragment : Fragment() {
 
@@ -48,7 +47,6 @@ class OnboardingPermissionsFragment : Fragment() {
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-            GuardianSessionRegistry.completeOneShotSystemResult()
             updatePermissionsState()
         }
 
@@ -152,7 +150,6 @@ class OnboardingPermissionsFragment : Fragment() {
                     openSourceExplanation = getString(R.string.onboarding_perm_notif_opensource)
                 ) {
                     requireActivity().window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                    GuardianSessionRegistry.markOneShotSystemResult()
                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }

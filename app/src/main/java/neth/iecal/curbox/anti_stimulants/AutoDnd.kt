@@ -12,6 +12,7 @@ import neth.iecal.curbox.services.collectLatestFeatureSettings
 import neth.iecal.curbox.services.containFeatureStep
 import neth.iecal.curbox.services.featureScope
 import neth.iecal.curbox.utils.DndRequest
+import neth.iecal.curbox.utils.EnforcementClock
 import java.util.Calendar
 
 class AutoDnd {
@@ -45,7 +46,7 @@ class AutoDnd {
     }
 
     private fun updateDndRequest() {
-        val now = Calendar.getInstance()
+        val now = EnforcementClock.calendar()
         val calDay = now.get(Calendar.DAY_OF_WEEK)
         // 0=Mon, 1=Tue, ..., 6=Sun
         val currentDay = if (calDay == Calendar.SUNDAY) 6 else calDay - 2

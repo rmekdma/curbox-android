@@ -3,7 +3,6 @@ package neth.iecal.curbox.utils
 import neth.iecal.curbox.data.db.WebsiteHourlyUsageCodec
 import neth.iecal.curbox.data.db.WebsiteStatsEntity
 import java.time.Instant
-import java.time.ZoneId
 
 object WebsiteUsageWindow {
     /**
@@ -13,7 +12,7 @@ object WebsiteUsageWindow {
      */
     fun sum(rows: Collection<WebsiteStatsEntity>, startMs: Long, endMs: Long): Long {
         if (endMs <= startMs) return 0L
-        val zone = ZoneId.systemDefault()
+        val zone = EnforcementClock.zone()
         var total = 0L
         val usedByHour = mutableMapOf<Long, Long>()
         rows.forEach { row ->

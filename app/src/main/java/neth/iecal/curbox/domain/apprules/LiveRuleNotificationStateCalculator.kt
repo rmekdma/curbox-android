@@ -4,6 +4,7 @@ import neth.iecal.curbox.data.models.AppRuleOverrideState
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.ForegroundSession
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.UseDayCalculator
 import java.time.ZoneId
 
@@ -14,7 +15,7 @@ object LiveRuleNotificationStateCalculator {
         sessions: Iterable<ForegroundSession>,
         useDayId: String,
         nowMs: Long,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = EnforcementClock.zone(),
         useDayCalculator: UseDayCalculator = ConfigurableUseDayCalculator(zone),
         useDayGenerationStartedAtMs: Long = 0L,
         essentialExcludedPackages: Set<String> = emptySet(),

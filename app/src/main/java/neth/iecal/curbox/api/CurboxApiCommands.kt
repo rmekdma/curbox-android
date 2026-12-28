@@ -14,9 +14,11 @@ import neth.iecal.curbox.blockers.uihider.UiHider
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.db.FocusStatsEntity
 import neth.iecal.curbox.data.models.LegacyAppRuleMigration
+import neth.iecal.curbox.data.models.isFocusRunning
 import neth.iecal.curbox.hardcoded.allScripts
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.DndHelper
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.UsageStatsHelper
 import neth.iecal.curbox.utils.getDefaultLauncherPackageName
@@ -75,7 +77,7 @@ object CurboxApiCommands {
         val settings = dataStore.settings.first()
         val group = settings.manualFocusGroups.firstOrNull { it.groupId == groupId } ?: return true
         val durationMs = minutes.coerceAtLeast(1) * 60_000L
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         if (!dataStore.setManualFocusStateToActive(group.groupId, durationMs)) return false
 
         val statsDao = AppDatabase.getInstance(context).focusStatsDao()
@@ -96,7 +98,7 @@ object CurboxApiCommands {
     private suspend fun stopFocus(context: Context, dataStore: DataStoreManager): Boolean {
         if (!dataStore.setManualFocusStateToInactive()) return false
         val statsDao = AppDatabase.getInstance(context).focusStatsDao()
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         for (session in statsDao.getRunningSessions()) {
             val actEnd = if (session.estimatedEndTimeInMillis < now) session.estimatedEndTimeInMillis else now
             statsDao.update(session.copy(status = 1, actualEndTimeInMillis = actEnd))
@@ -186,9 +188,10 @@ object CurboxApiCommands {
             ApiState.FOCUS_ACTIVE -> {
                 val settings = dataStore.settings.first()
                 val (groupId, endTime) = settings.activeManualFocusGroupId
-                val active = groupId != null && endTime > System.currentTimeMillis()
+                val now = EnforcementClock.nowMs()
+                val active = settings.isFocusRunning(now)
                 val name = if (active) settings.manualFocusGroups.firstOrNull { it.groupId == groupId }?.groupName ?: "" else ""
-                val remainingMin = if (active) (endTime - System.currentTimeMillis()) / 60_000L else 0L
+                val remainingMin = if (active) (endTime - now) / 60_000L else 0L
                 mapOf(
                     "active" to active.toString(),
                     CurboxApiContract.VAR_FOCUS_GROUP to name,
@@ -290,11 +293,12 @@ object CurboxApiCommands {
 
             ApiList.STATUS -> {
                 val (groupId, endTime) = settings.activeManualFocusGroupId
-                val focusActive = groupId != null && endTime > System.currentTimeMillis()
+                val now = EnforcementClock.nowMs()
+                val focusActive = settings.isFocusRunning(now)
                 val focusName = if (focusActive) {
                     settings.manualFocusGroups.firstOrNull { it.groupId == groupId }?.groupName ?: ""
                 } else ""
-                val remaining = if (focusActive) (endTime - System.currentTimeMillis()) / 60_000L else 0L
+                val remaining = if (focusActive) (endTime - now) / 60_000L else 0L
                 linkedMapOf(
                     "focusActive" to focusActive,
                     "focusGroup" to focusName,

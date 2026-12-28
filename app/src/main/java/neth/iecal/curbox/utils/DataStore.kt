@@ -258,7 +258,7 @@ internal class ScheduledUsageConfigMigration(
     }
 
     override suspend fun migrate(currentData: Settings): Settings {
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         val upgradedGroups = LegacyAppRuleMigration.sanitizeForMigration(
             currentData.blockedAppGroups
         ).upgradeLegacyAppGroupConfigs(gson)
@@ -471,7 +471,7 @@ class DataStoreManager(private val context: Context) {
                     basis = basis,
                     durationMinutes = durationMinutes,
                     grantedAtMs = grantedAtMs,
-                    transactionNowMs = System.currentTimeMillis()
+                    transactionNowMs = EnforcementClock.nowMs()
                 )
             }.also { guardianApprovalWriteCommitObserverForTest?.invoke(it) }
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -485,7 +485,7 @@ class DataStoreManager(private val context: Context) {
             basis = basis,
             durationMinutes = durationMinutes,
             grantedAtMs = grantedAtMs,
-            currentTimeMs = System.currentTimeMillis()
+            currentTimeMs = EnforcementClock.nowMs()
         )
         return if (result == GuardianExtraTimeGrantWrite.Result.Stored) {
             GuardianExtraTimeGrantWrite.Result.StoredWithReceipt(receipt)
@@ -495,14 +495,14 @@ class DataStoreManager(private val context: Context) {
     }
 
     internal suspend fun readPluginTime(id: String): PluginTimeState =
-        PluginTimeProjection.from(settings.first(), id, System.currentTimeMillis())
+        PluginTimeProjection.from(settings.first(), id, EnforcementClock.nowMs())
 
     internal suspend fun updatePluginTime(
         id: String, expected: PluginTimeState, data: String?, linkedRuleId: String?
     ): Boolean {
         val revision = java.util.UUID.randomUUID().toString()
         val updated = settingsDataStore.updateData { current ->
-            val state = PluginTimeProjection.from(current, id, System.currentTimeMillis())
+            val state = PluginTimeProjection.from(current, id, EnforcementClock.nowMs())
             if (state != expected || !GuardianSessionRegistry.session.isAuthenticated(current.guardianAuthConfig.isConfigured) ||
                 linkedRuleId != null && state.rules.none { it.id == linkedRuleId && it.eligibleForContributions }
             ) return@updateData current
@@ -521,7 +521,7 @@ class DataStoreManager(private val context: Context) {
         val revision = java.util.UUID.randomUUID().toString()
         val updated = settingsDataStore.updateData { current ->
             neth.iecal.curbox.plugins.PluginTimeSettlementWrite.next(
-                current, id, expected, minutes, data, revision, System.currentTimeMillis()
+                current, id, expected, minutes, data, revision, EnforcementClock.nowMs()
             )
         }
         return updated.pluginTimes[id]?.revision == revision
@@ -546,7 +546,7 @@ class DataStoreManager(private val context: Context) {
         val revision = java.util.UUID.randomUUID().toString()
         val updated = try {
             settingsDataStore.updateData { current ->
-                val now = System.currentTimeMillis()
+                val now = EnforcementClock.nowMs()
                 val state = PluginTimeProjection.from(current, id, now)
                 if (state != expected || state.data == data ||
                     state.rules.none { it.id == basis.ruleId && it.eligibleForContributions }) {
@@ -567,7 +567,7 @@ class DataStoreManager(private val context: Context) {
             logGuardianApprovalWriteFailure(error)
             return GuardianExtraTimeGrantWrite.Result.Uncertain(receipt)
         }
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         val result = GuardianExtraTimeGrantWrite.resultFor(updated, basis, total, at, now)
         if (result == GuardianExtraTimeGrantWrite.Result.Stored) {
             return GuardianExtraTimeGrantWrite.Result.StoredWithReceipt(receipt)
@@ -602,7 +602,7 @@ class DataStoreManager(private val context: Context) {
                     basis = basis,
                     durationMinutes = durationMinutes,
                     grantedAtMs = grantedAtMs,
-                    transactionNowMs = System.currentTimeMillis(),
+                    transactionNowMs = EnforcementClock.nowMs(),
                     sessionAuthenticated = GuardianSessionRegistry.session.isAuthenticated(
                         current.guardianAuthConfig.isConfigured
                     )
@@ -619,7 +619,7 @@ class DataStoreManager(private val context: Context) {
             basis = basis,
             durationMinutes = durationMinutes,
             grantedAtMs = grantedAtMs,
-            currentTimeMs = System.currentTimeMillis()
+            currentTimeMs = EnforcementClock.nowMs()
         )
         return if (result == GuardianExtraTimeGrantWrite.Result.Stored) {
             GuardianExtraTimeGrantWrite.Result.StoredWithReceipt(receipt)
@@ -639,7 +639,7 @@ class DataStoreManager(private val context: Context) {
         useDayId: String,
         approvedMinutes: Long,
         expectedUseDayGenerationStartedAtMs: Long,
-        grantedAtMs: Long = System.currentTimeMillis()
+        grantedAtMs: Long = EnforcementClock.nowMs()
     ): GuardianApprovalWorkReceipt.Grant? {
         if (approvedMinutes <= 0L ||
             approvedMinutes > Long.MAX_VALUE / 60_000L ||
@@ -668,7 +668,7 @@ class DataStoreManager(private val context: Context) {
                     approvedMinutes = approvedMinutes,
                     expectedUseDayGenerationStartedAtMs = expectedUseDayGenerationStartedAtMs,
                     grantedAtMs = grantedAtMs,
-                    transactionNowMs = System.currentTimeMillis()
+                    transactionNowMs = EnforcementClock.nowMs()
                 )
                 if (next !== current) {
                     expectedRemainingPool = next.appRuleRolloverState.poolFor(ruleId).accumulatedMinutes
@@ -701,7 +701,7 @@ class DataStoreManager(private val context: Context) {
         selectedUntilMs: Long,
         nextResetAtMs: Long,
         expectedUseDayGenerationStartedAtMs: Long,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = EnforcementClock.nowMs()
     ): GuardianApprovalWorkReceipt.RuleSkip? {
         if (ruleId.isBlank() || useDayId.isBlank() || nextResetAtMs <= nowMs) return null
         val skipFromMs = nowMs.coerceAtLeast(0L)
@@ -724,7 +724,7 @@ class DataStoreManager(private val context: Context) {
                     nextResetAtMs = nextResetAtMs,
                     expectedUseDayGenerationStartedAtMs = expectedUseDayGenerationStartedAtMs,
                     nowMs = nowMs,
-                    transactionNowMs = System.currentTimeMillis()
+                    transactionNowMs = EnforcementClock.nowMs()
                 )
             }.also { guardianApprovalWriteCommitObserverForTest?.invoke(it) }
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -827,7 +827,7 @@ class DataStoreManager(private val context: Context) {
 
     /** Saves the focus groups. The group of a locked focus session stays as stored. */
     suspend fun updateManualFocusGroups(newGroup: List<ManualFocusGroup>){
-        settingsDataStore.updateData { it.withManualFocusGroups(newGroup, System.currentTimeMillis()) }
+        settingsDataStore.updateData { it.withManualFocusGroups(newGroup, EnforcementClock.nowMs()) }
     }
 
     /**
@@ -909,7 +909,7 @@ class DataStoreManager(private val context: Context) {
                 updated = gate.decide(
                     base = updated,
                     change = GatedChange(field, newValueJson, proposed),
-                    nowMs = System.currentTimeMillis()
+                    nowMs = EnforcementClock.nowMs()
                 ).settings
             }
             updated
@@ -932,7 +932,7 @@ class DataStoreManager(private val context: Context) {
     private suspend fun updateFocusSession(session: (nowMs: Long) -> Pair<String?, Long>): Boolean {
         var accepted = false
         settingsDataStore.updateData { current ->
-            val now = System.currentTimeMillis()
+            val now = EnforcementClock.nowMs()
             accepted = current.lockedFocusGroup(now) == null
             current.withFocusSession(session(now), now)
         }
@@ -1060,7 +1060,7 @@ class DataStoreManager(private val context: Context) {
     suspend fun restoreDueTemporaryAppGroups() {
         var nextDeadline: Long? = null
         settingsDataStore.updateData { current ->
-            val now = System.currentTimeMillis()
+            val now = EnforcementClock.nowMs()
             val groups = current.blockedAppGroups.map { group ->
                 when {
                     group.temporarilyDisabledUntilMs in 1..now ->
@@ -1098,7 +1098,7 @@ class DataStoreManager(private val context: Context) {
         if (durationMinutes == TemporaryDisableDialog.UNTIL_MANUALLY_ENABLED) {
             TemporaryDisableDialog.UNTIL_MANUALLY_ENABLED
         } else {
-            System.currentTimeMillis() + durationMinutes.coerceIn(1L, 43_200L) * 60_000L
+            EnforcementClock.nowMs() + durationMinutes.coerceIn(1L, 43_200L) * 60_000L
         }
 
     private fun earliestTemporaryDisable(settings: Settings): Long? {
@@ -1111,7 +1111,7 @@ class DataStoreManager(private val context: Context) {
             )
             add(settings.reelBlockerConfig.temporarilyDisabledUntilMs)
         }
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         return deadlines.filter { it > now }.minOrNull()
     }
 
@@ -1133,7 +1133,7 @@ class DataStoreManager(private val context: Context) {
     suspend fun applyDuePendingChanges(): Boolean {
         var appliedAny = false
         settingsDataStore.updateData { current ->
-            val now = System.currentTimeMillis()
+            val now = EnforcementClock.nowMs()
             val delayConfig = current.settingsChangeDelayConfig2
             // Tamper protection being on holds every pending change back, no matter how long
             // its own timer has already run out, until the user turns tamper protection off
@@ -1204,7 +1204,7 @@ class DataStoreManager(private val context: Context) {
             val decision = SettingsChangeGate(current).decide(
                 base = current,
                 change = GatedChange(field, newValueJson, proposed, pendingGroupModes),
-                nowMs = System.currentTimeMillis()
+                nowMs = EnforcementClock.nowMs()
             )
             if (decision is GateDecision.Held) {
                 deferredUntilMs = decision.appliesAtMs
@@ -1399,7 +1399,7 @@ class DataStoreManager(private val context: Context) {
                     val message = if (tamperGated) {
                         appContext.getString(R.string.change_delay_tamper_gated_toast)
                     } else {
-                        val remaining = SettingsChangeDelayUtils.formatRemaining(appContext, appliesAtMs - System.currentTimeMillis())
+                        val remaining = SettingsChangeDelayUtils.formatRemaining(appContext, appliesAtMs - EnforcementClock.nowMs())
                         appContext.getString(R.string.change_delay_deferred_toast, remaining)
                     }
                     Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
@@ -1478,7 +1478,7 @@ internal object GuardianExtraTimeGrantWrite {
     // The timestamp also identifies this appended grant when the committed DataStore value returns.
     private val lastTimestampMs = AtomicLong(0L)
 
-    fun nextGrantTimestamp(nowMs: Long = System.currentTimeMillis()): Long =
+    fun nextGrantTimestamp(nowMs: Long = EnforcementClock.nowMs()): Long =
         lastTimestampMs.updateAndGet { previous ->
             val nextAfterPrevious = if (previous == Long.MAX_VALUE) previous else previous + 1L
             maxOf(nowMs.coerceAtLeast(0L), nextAfterPrevious)

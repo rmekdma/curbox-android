@@ -41,6 +41,22 @@ class TodoAwardRepositoryTest {
         assertEquals("new", store.readSession("ref").token)
     }
 
+    @Test fun `an ended day whose report failed is paid once after the report recovers`() = runBlocking {
+        var offline = true
+        val api = StudyApi(onReport = { if (offline) throw TodoApiException(kind = LearningFailure.NETWORK) })
+        val host = FakeTimeHost(pendingDay = "2026-11-05")
+        val store = signedInStore()
+
+        assertTrue("a failed report asks for another try", repository(host, store, api).settleEnded())
+        assertEquals(emptyList<Pair<String, Long>>(), host.settled)
+
+        offline = false
+        // A new repository, as after a service restart, knows only what the host stored.
+        assertFalse(repository(host, store, api).settleEnded())
+        repository(host, store, api).settleEnded()
+        assertEquals(listOf("2026-11-05" to 20L), host.settled)
+    }
+
     @Test fun `a rejected automatic sign in is stored and not repeated`() = runBlocking {
         val store = signedInStore()
         val api = ExpiredTokenApi(rejectSignIn = true)

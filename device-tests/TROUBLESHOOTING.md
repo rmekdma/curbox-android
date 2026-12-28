@@ -30,3 +30,18 @@ The leftover rules did not break these two scripts. They did hide a mutant in `t
 - Run only one device loop at a time.
 - After an aborted run, reset the baseline before the next run.
 - The reset deletes the guardian password and every app rule. Run it only on a dedicated test device.
+
+## App rules or focus mode start or end hours away from the device clock
+
+**Symptom.** Time range, rollover, and reset scripts fail because the rule does not start at the minute the script waited for. A focus mode script finds that focus mode never starts, or that it lasts hours longer.
+
+**Cause.** App rules and focus mode use the enforcement time, which follows elapsed time since boot, not the device clock ([ADR 0015](../docs/adr/0015-app-rules-ignore-clock-changes-within-one-boot.md)). The two differ after an aborted `test-device-clock-change.ps1`, which moves the saved base by 3 hours and puts it back at the end. They also differ when the device clock changed after boot, for example with `date -s`.
+
+**Fix.** Stop Curbox, delete the saved base, and start it again. It then takes the device clock as the new base. A reboot does the same.
+
+```powershell
+adb shell am force-stop neth.iecal.curbox.debug
+adb shell run-as neth.iecal.curbox.debug rm files/enforcement_clock
+```
+
+Force-stop turns the accessibility service off, so turn it on again after this.

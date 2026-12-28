@@ -66,6 +66,62 @@ class KeywordMatcherTest {
     )
 
     @Test
+    fun aDomainCatchesTheSameSiteWrittenWithADotAtTheEndOrAsTheMobileSite() = assertMatches(
+        "youtube.com",
+        blocked = listOf("youtube.com./watch", "https://www.youtube.com./", "youtube.com.?v=1", "m.youtube.com/watch"),
+        allowed = listOf("music.youtube.com", "m.music.youtube.com", "youtube.com.evil.net")
+    )
+
+    @Test
+    fun aMobileKeywordCatchesTheMainSite() = assertMatches(
+        "https://M.YouTube.com./",
+        blocked = listOf("youtube.com/watch", "www.youtube.com", "m.youtube.com"),
+        allowed = listOf("music.youtube.com")
+    )
+
+    @Test
+    fun aStarDotKeywordCatchesAnAddressWithADotAtTheEnd() = assertMatches(
+        "*.example.com",
+        blocked = listOf("example.com./page", "a.example.com."),
+        allowed = listOf("example.com.evil.net")
+    )
+
+    @Test
+    fun aMobileWildcardCatchesTheMainSite() = assertMatches(
+        "m.site?.com",
+        blocked = listOf("site1.com", "m.site1.com/page"),
+        allowed = listOf("site.com")
+    )
+
+    @Test
+    fun aMobilePrefixBeforeASingleNameIsPartOfTheDomain() = assertMatches(
+        "m.co",
+        blocked = listOf("m.co", "m.co/page"),
+        allowed = listOf("bbc.co.uk", "example.co", "co")
+    )
+
+    @Test
+    fun aKeywordThatNamesTheMobileHostStillCatchesIt() {
+        for (keyword in listOf("r:m\\.youtube\\.com", "m.you*", "m.*.com")) {
+            assertMatches(keyword, blocked = listOf("m.youtube.com/watch"), allowed = listOf("example.org"))
+        }
+        assertMatches("m.*.com", blocked = emptyList(), allowed = listOf("youtube.com"))
+    }
+
+    @Test
+    fun aDotInThePathIsPartOfThePage() = assertMatches(
+        "example.com/page",
+        blocked = listOf("example.com./page"),
+        allowed = listOf("example.com/page.", "example.com/page.html")
+    )
+
+    @Test
+    fun aStoredSiteNameLosesTheDotAtTheEndButKeepsTheMobilePrefix() {
+        assertEquals("youtube.com", KeywordMatcher.siteHost("WWW.YouTube.com."))
+        assertEquals("m.youtube.com", KeywordMatcher.siteHost("m.youtube.com."))
+    }
+
+    @Test
     fun aBrokenOrBlankEntryCatchesNothingAndKeepsTheOtherEntriesWorking() {
         val patterns = KeywordMatcher.compileKeywords(listOf("r:(", "   ", "reddit.com"))
 

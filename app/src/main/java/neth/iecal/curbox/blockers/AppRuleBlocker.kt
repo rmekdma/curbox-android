@@ -110,6 +110,7 @@ import neth.iecal.curbox.services.runAppRuleCheckAtSynchronousServiceBoundary
 import neth.iecal.curbox.ui.activity.GuardianApprovalActivity
 import neth.iecal.curbox.ui.activity.GuardianApprovalTextFormatter
 import neth.iecal.curbox.utils.ConfigurableUseDayCalculator
+import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.UseDayResetTime
 import neth.iecal.curbox.utils.UsageResetManager
 import java.util.concurrent.atomic.AtomicBoolean
@@ -409,7 +410,7 @@ class AppRuleBlocker(
         val readFailed: Boolean = false
     )
 
-    internal var wallClockMsProvider: () -> Long = { System.currentTimeMillis() }
+    internal var wallClockMsProvider: () -> Long = { EnforcementClock.nowMs() }
     internal var elapsedRealtimeMsProvider: () -> Long = { SystemClock.elapsedRealtime() }
     /** Temporary seam for deterministic wake-reconciliation contract tests. */
     internal var visibleApplicationCheckPostDelayed: ((Runnable, Long) -> Boolean)? = null
@@ -1447,7 +1448,7 @@ class AppRuleBlocker(
                     sessions = sessions,
                     useDayId = useDayId,
                     nowMs = now,
-                    zone = java.time.ZoneId.systemDefault(),
+                    zone = EnforcementClock.zone(),
                     useDayCalculator = calculator,
                     useDayGenerationStartedAtMs = runtime.useDayGenerationStartedAtMs,
                     essentialExcludedPackages = evaluationEssentialPackages,
@@ -2665,7 +2666,7 @@ class AppRuleBlocker(
         val nextCheckAtMs = outcome.nextCheckAtMs ?: Long.MAX_VALUE
         val windowCurrent = GuardianApprovalEvaluationWindow.isCurrent(
             evaluationZoneId = outcome.zoneId,
-            currentZoneId = java.time.ZoneId.systemDefault().id,
+            currentZoneId = EnforcementClock.zone().id,
             capturedAtWallClockMs = request.capturedAtWallMs,
             capturedAtElapsedRealtimeMs = request.capturedAtElapsedMs,
             validUntilWallClockMs = nextCheckAtMs,
@@ -2980,7 +2981,7 @@ class AppRuleBlocker(
         outcome: DecisionOutcome.GuardianApprovalEvaluationReady
     ): Boolean = GuardianApprovalEvaluationWindow.isCurrent(
         evaluationZoneId = outcome.evaluationZoneId,
-        currentZoneId = java.time.ZoneId.systemDefault().id,
+        currentZoneId = EnforcementClock.zone().id,
         capturedAtWallClockMs = outcome.request.capturedAtWallMs,
         capturedAtElapsedRealtimeMs = outcome.request.capturedAtElapsedMs,
         validUntilWallClockMs = outcome.validUntilWallClockMs,
@@ -3305,8 +3306,8 @@ class AppRuleBlocker(
         // away. It must not skip the steps below.
         containFeatureStep(report = ::logNonFatal) { cancelScheduledRechecks() }
         containFeatureStep(report = ::logNonFatal) { scheduleNextSettlementAlarm() }
-        // The worker's SCREEN_OFF outcome also clears the cover, but it is skipped when the
-        // session write fails. A cover must never be left on a screen that wakes into keyguard.
+        // The worker's SCREEN_OFF outcome also clears the cover, but it can be dropped with
+        // a replaced worker. A cover must never be left on a screen that wakes into keyguard.
         postToOwner("screen off cover clear") { clearBlockOverlay() }
         submitForegroundDecision(
             event = null,
@@ -3594,7 +3595,7 @@ class AppRuleBlocker(
         throw error
     } catch (error: Throwable) {
         logNonFatal(error)
-        System.currentTimeMillis().coerceAtLeast(0L)
+        EnforcementClock.nowMs().coerceAtLeast(0L)
     }
 
     private fun observationElapsedRealtimeMs(): Long = try {

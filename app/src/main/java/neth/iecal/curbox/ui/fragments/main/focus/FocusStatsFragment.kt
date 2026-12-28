@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import neth.iecal.curbox.R
 import neth.iecal.curbox.databinding.FragmentFocusStatsBinding
 import neth.iecal.curbox.data.db.FocusStatsEntity
+import neth.iecal.curbox.utils.EnforcementClock
 import java.util.Calendar
 
 class FocusStatsFragment : Fragment() {
@@ -145,13 +146,15 @@ class FocusStatsFragment : Fragment() {
     
     private fun updateWeeklyGraph(sessions: List<FocusStatsEntity>) {
         val days = mutableListOf<neth.iecal.curbox.ui.views.WeeklyBarGraphView.DayData>()
-        val cal = Calendar.getInstance()
+        val cal = EnforcementClock.calendar()
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
         cal.set(Calendar.SECOND, 0)
         cal.set(Calendar.MILLISECOND, 0)
 
         val format = java.text.SimpleDateFormat("EEE", java.util.Locale.getDefault())
+        // Name the day of the bar, not the day it is in the device's zone.
+        format.timeZone = cal.timeZone
 
         for (i in 6 downTo 0) {
             val dayStart = cal.timeInMillis - (i * 86400000L)
@@ -166,7 +169,7 @@ class FocusStatsFragment : Fragment() {
             
             val hours = totalMs / 3600000f
             
-            val c = Calendar.getInstance().apply { timeInMillis = dayStart }
+            val c = EnforcementClock.calendar(dayStart)
             days.add(neth.iecal.curbox.ui.views.WeeklyBarGraphView.DayData(
                 label = format.format(c.time),
                 value = hours,
@@ -191,7 +194,7 @@ class FocusStatsFragment : Fragment() {
         val sortedDesc = sessions.sortedByDescending { it.startTimeInMillis }
         
         var currentStreak = 0
-        val cal = Calendar.getInstance()
+        val cal = EnforcementClock.calendar()
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
         cal.set(Calendar.SECOND, 0)
@@ -199,8 +202,7 @@ class FocusStatsFragment : Fragment() {
         var expectedDayStart = cal.timeInMillis
 
         val uniqueDays = sortedDesc.map { 
-            val c = Calendar.getInstance()
-            c.timeInMillis = it.startTimeInMillis
+            val c = EnforcementClock.calendar(it.startTimeInMillis)
             c.set(Calendar.HOUR_OF_DAY, 0)
             c.set(Calendar.MINUTE, 0)
             c.set(Calendar.SECOND, 0)

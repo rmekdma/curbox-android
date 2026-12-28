@@ -550,17 +550,17 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
             $script:globalValue = '0'; $script:globalCommands = @()
             $script:DeviceTestShellOutputHandler = { param($command) $script:globalValue }
             $script:DeviceTestShellHandler = { param($command) $script:globalCommands += $command; if ($command -match 'delete') { $script:globalValue = 'null' } else { $script:globalValue = '1' } }
-            Get-DeviceGlobalSetting 'auto_time' | Should Be '0'
-            Set-DeviceGlobalSetting 'auto_time' '1'
-            Set-DeviceGlobalSetting 'auto_time' 'null'
-            $script:globalCommands[0] | Should Be 'settings put global auto_time 1'
-            $script:globalCommands[1] | Should Be 'settings delete global auto_time'
+            Get-DeviceGlobalSetting 'stay_on_while_plugged_in' | Should Be '0'
+            Set-DeviceGlobalSetting 'stay_on_while_plugged_in' '1'
+            Set-DeviceGlobalSetting 'stay_on_while_plugged_in' 'null'
+            $script:globalCommands[0] | Should Be 'settings put global stay_on_while_plugged_in 1'
+            $script:globalCommands[1] | Should Be 'settings delete global stay_on_while_plugged_in'
         }
         It "rejects unsupported names and failed readback" {
             $script:DeviceTestShellOutputHandler = { param($command) '0' }
             $script:DeviceTestShellHandler = { param($command) }
             $failed = $false; try { Set-DeviceGlobalSetting 'other' '1' } catch { $failed = $true }; $failed | Should Be $true
-            $failed = $false; try { Set-DeviceGlobalSetting 'auto_time' '1' } catch { $failed = $true }; $failed | Should Be $true
+            $failed = $false; try { Set-DeviceGlobalSetting 'stay_on_while_plugged_in' '1' } catch { $failed = $true }; $failed | Should Be $true
         }
     }
 
@@ -963,6 +963,17 @@ mCurrentFocus=Window{af23a46 u0 neth.iecal.curbox.debug/neth.iecal.curbox.ui.act
             $info.NextMinute | Should Be 0
             $info.SecondsUntilNextMinute | Should Be 20
             $info.TimeString | Should Be "23:59:40"
+        }
+    }
+
+    Context "Get-ShiftedClockAnchor" {
+        It "moves only the base, past the 32 bit range" {
+            Get-ShiftedClockAnchor -Anchor "60 1798088097654 294783178 Asia/Seoul" -ShiftMs -10800000 | Should Be "60 1798077297654 294783178 Asia/Seoul"
+        }
+
+        It "rejects a missing or damaged base" {
+            { Get-ShiftedClockAnchor -Anchor "" -ShiftMs 1 } | Should Throw
+            { Get-ShiftedClockAnchor -Anchor "60 1798088097654 294783178" -ShiftMs 1 } | Should Throw
         }
     }
 
