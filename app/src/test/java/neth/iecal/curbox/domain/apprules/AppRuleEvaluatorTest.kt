@@ -279,7 +279,7 @@ class AppRuleEvaluatorTest {
         val rule = rule(allowedMinutes = 10)
         val sessions = listOf(
             session("com.example.reader", 10 * 60_000L),
-            session(secondPackage, 1 * 60_000L)
+            session(secondPackage, 1 * 60_000L, endedMillisAgo = 10 * 60_000L)
         )
 
         val result = AppRuleEvaluator.evaluate(
@@ -293,6 +293,29 @@ class AppRuleEvaluatorTest {
 
         assertFalse(result.isAllowed)
         assertEquals(11 * 60_000L, result.evaluations.single().usedMillis)
+    }
+
+    @Test
+    fun targetAppsShownSideBySideAreChargedOnce() {
+        val secondPackage = "com.example.notes"
+        val twoApps = group.copy(selectedPackages = group.selectedPackages + secondPackage)
+        // 0 to 8 minutes in one app, 5 to 10 in the other: 10 minutes on screen, 3 of them shared.
+        val sessions = listOf(
+            session("com.example.reader", 8 * 60_000L, endedMillisAgo = 2 * 60_000L),
+            session(secondPackage, 5 * 60_000L)
+        )
+
+        val result = AppRuleEvaluator.evaluate(
+            AppRuleSnapshot(listOf(twoApps), listOf(rule(allowedMinutes = 12))),
+            "com.example.reader",
+            useDayId = "2026-08-17",
+            sessions,
+            now,
+            zone
+        ).evaluations.single()
+
+        assertEquals(10 * 60_000L, result.usedMillis)
+        assertEquals(2 * 60_000L, result.remainingMillis)
     }
 
     @Test
@@ -953,11 +976,15 @@ class AppRuleEvaluatorTest {
         allowedMinutes = allowedMinutes
     )
 
-    private fun session(packageName: String, durationMillis: Long): ForegroundSession =
+    private fun session(
+        packageName: String,
+        durationMillis: Long,
+        endedMillisAgo: Long = 0L
+    ): ForegroundSession =
         ForegroundSession(
             useDayId = "2026-08-17",
             packageName = packageName,
-            startedAtMs = now - durationMillis,
-            endedAtMs = now
+            startedAtMs = now - endedMillisAgo - durationMillis,
+            endedAtMs = now - endedMillisAgo
         )
 }

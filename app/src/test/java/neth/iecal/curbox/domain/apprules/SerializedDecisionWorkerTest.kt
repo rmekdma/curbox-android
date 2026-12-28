@@ -1051,7 +1051,7 @@ class SerializedDecisionWorkerTest {
     }
 
     @Test
-    fun persistenceFailureIsLoggedContainedAndNextForegroundDecisionIsProcessed() {
+    fun aDeniedAppStaysDeniedWhileUsageCannotBeSaved() {
         val repository = RecordingRepository()
         repository.startFailure = IllegalStateException("injected persistence failure")
         val outcomes = RecordingOutcomeSink()
@@ -1068,13 +1068,16 @@ class SerializedDecisionWorkerTest {
         try {
             worker.submit(request(1L, TARGET_PACKAGE, capturedAtMs = 1_000L))
             assertTrue(failureLogged.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-            assertTrue(outcomes.values.isEmpty())
+            assertTrue("no decision was made", outcomes.awaitCount(1))
+            val whileFailing = outcomes.enforcementOutcomes.single()
+            assertFalse(whileFailing.packageDecisions.single().isAllowed)
+            assertEquals(CommitStatus.FAILED, whileFailing.commitStatus)
             assertEquals(1, errors.size)
 
             repository.startFailure = null
             worker.submit(request(2L, TARGET_PACKAGE, capturedAtMs = 2_000L))
-            assertTrue(outcomes.awaitCount(1))
-            assertFalse(outcomes.enforcementOutcomes.single().packageDecisions.single().isAllowed)
+            assertTrue(outcomes.awaitCount(2))
+            assertEquals(CommitStatus.COMMITTED, outcomes.enforcementOutcomes.last().commitStatus)
         } finally {
             worker.stop()
         }
