@@ -1255,7 +1255,7 @@ class SerializedDecisionWorker internal constructor(
     }
 
     /**
-     * This worker fails every later decision once a row it still writes is deleted. Open sessions
+     * This worker can never save again once a row it still writes is deleted, so time stops counting. Open sessions
      * therefore move to the current use day before anything older is removed.
      */
     private suspend fun moveOpenSessionsToCurrentUseDay(
