@@ -11,7 +11,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
-import androidx.annotation.WorkerThread
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -197,16 +196,13 @@ class FocusModeBlocker : BaseBlocker() {
     }
 
     /**
-     * The browser [packageName] shows [urlIdentifier] now. Leaves the page when the focus session
-     * blocks that site: with Back, or with Home when another app beside the browser has the focus.
-     * Reads the window in front, so not on the main thread.
+     * A browser window shows [urlIdentifier] now. Leaves the page when the focus session blocks that
+     * site: with Back, or with Home when another window has the focus.
      */
-    @WorkerThread
-    fun onWebsiteSeen(packageName: String, urlIdentifier: String) {
+    fun onWebsiteSeen(urlIdentifier: String, hasFocus: Boolean) {
         val focus = focusModeData ?: return
         if (!focusModeBlocksWebsite(focus.websitePatterns, focus.focusGroupData.blockMode, urlIdentifier)) return
-        // Back goes to the focused app, so beside another app only Home closes the page.
-        val hasFocus = service.isInFront(packageName)
+        // Back goes to the focused window, so beside it only Home closes the page.
         mainHandler.post { containFeatureStep { leaveBlockedWebsite(focus, hasFocus) } }
     }
 

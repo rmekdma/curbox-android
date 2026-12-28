@@ -10,6 +10,7 @@ import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.BuildConfig
@@ -75,6 +76,10 @@ open class AppBlockerService : BaseBlockingService() {
         droppedEvent.recycle()
     }
     private val websiteObservationChannel = Channel<WebsiteObservation?>(Channel.CONFLATED)
+
+    /** Apart from [websiteObservationChannel], where a site beside would replace the one being timed. */
+    private val websiteBesideChannel =
+        Channel<Pair<String, String>>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private lateinit var crashLogger: CrashLogger
 
@@ -203,6 +208,13 @@ open class AppBlockerService : BaseBlockingService() {
                 }
             }
         }
+        serviceScope.launch(Dispatchers.IO) {
+            for ((packageName, urlIdentifier) in websiteBesideChannel) {
+                containFeatureStep {
+                    if (isReady(Feature.KEYWORD_BLOCKER)) keywordBlocker.onWebsiteBeside(packageName, urlIdentifier)
+                }
+            }
+        }
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
@@ -262,11 +274,12 @@ open class AppBlockerService : BaseBlockingService() {
                 add(Feature.WEBSITE_USAGE to {
                     websiteUsageTracker.setup(
                         this@AppBlockerService,
-                        onWebsiteSeen = { packageName, urlIdentifier ->
+                        onWebsiteSeen = { packageName, urlIdentifier, hasFocus ->
                             // A focus mode failure must not stop the tracker or the other features.
                             containFeatureStep {
-                                if (isReady(Feature.FOCUS_MODE)) focusModeBlocker.onWebsiteSeen(packageName, urlIdentifier)
+                                if (isReady(Feature.FOCUS_MODE)) focusModeBlocker.onWebsiteSeen(urlIdentifier, hasFocus)
                             }
+                            if (!hasFocus) websiteBesideChannel.trySend(packageName to urlIdentifier)
                         }
                     ) { observation ->
                         websiteObservationChannel.trySend(observation)
@@ -398,6 +411,7 @@ open class AppBlockerService : BaseBlockingService() {
         }
         cleanupFeature("EventChannel") { eventChannel.close() }
         cleanupFeature("WebsiteObservationChannel") { websiteObservationChannel.close() }
+        cleanupFeature("WebsiteBesideChannel") { websiteBesideChannel.close() }
         cleanupFeature("ServiceScope") { serviceScope.cancel() }
     }
 

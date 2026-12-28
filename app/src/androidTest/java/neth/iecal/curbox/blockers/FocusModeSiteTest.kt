@@ -140,7 +140,7 @@ class FocusModeSiteTest {
             instrumentation.runOnMainSync {
                 service = RecordingService(focusedPackage, windows).apply { attach(context) }
                 blocker = FocusModeBlocker()
-                service.tracker.setup(service, onWebsiteSeen = blocker::onWebsiteSeen)
+                service.tracker.setup(service, onWebsiteSeen = { _, site, hasFocus -> blocker.onWebsiteSeen(site, hasFocus) })
                 blocker.setupFocusMode(service, service.tracker::rereadWebsiteOnScreen) { sitesInPictureInPicture }
                 blocker.setupReceivers()
             }
@@ -149,7 +149,7 @@ class FocusModeSiteTest {
                 afterStart(service, blocker)
                 return sites.map { site ->
                     service.presses.clear()
-                    blocker.onWebsiteSeen(BROWSER, site)
+                    blocker.onWebsiteSeen(site, hasFocus = focusedPackage == BROWSER)
                     instrumentation.waitForIdleSync()
                     "$site: ${service.presses.joinToString()}"
                 }

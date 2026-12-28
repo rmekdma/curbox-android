@@ -66,7 +66,7 @@ class WebsiteUsageTracker {
      */
     private val siteOfWindow = LruCache<Int, OpenSite>(REMEMBERED_WINDOWS)
     private var onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
-    private var onWebsiteSeen: (packageName: String, urlIdentifier: String) -> Unit = { _, _ -> }
+    private var onWebsiteSeen: (packageName: String, urlIdentifier: String, hasFocus: Boolean) -> Unit = { _, _, _ -> }
 
     @Volatile private var trackingEnabled = true
 
@@ -81,12 +81,13 @@ class WebsiteUsageTracker {
     /**
      * [onWebsiteSeen] gets every read of the address in a browser on screen, on the reading thread,
      * also when the address did not change or usage tracking is off, but not while the user types it.
-     * The browser can be beside the focused app.
+     * In a split screen it gets the site of each browser window, and hasFocus tells whether Back
+     * reaches that window. A page that stays still is reported again within [HEARTBEAT_MS].
      * [onWebsiteObserved] gets changes only.
      */
     fun setup(
         service: BaseBlockingService,
-        onWebsiteSeen: (packageName: String, urlIdentifier: String) -> Unit = { _, _ -> },
+        onWebsiteSeen: (packageName: String, urlIdentifier: String, hasFocus: Boolean) -> Unit = { _, _, _ -> },
         onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
     ) {
         this.service = service
@@ -176,17 +177,11 @@ class WebsiteUsageTracker {
         }
 
         val frontNode = service.rootInActiveWindow
-        val frontPackage = frontNode?.packageName?.toString()
-
-        val siteInfo = when {
-            frontPackage == packageName -> readSite(packageName, frontNode, event)
-            // The focused browser wins. Two sites on screen would otherwise take turns.
-            frontPackage != null && URL_BAR_ID_LIST.containsKey(frontPackage) -> null
-            else -> service.readWindowOf(packageName) { readSite(packageName, it, event) }
-        } ?: return
+        val sites = readSitesOnScreen(frontNode, event)
         // While the app in front is unknown, as when an app opens, the listener could not tell Back from Home.
-        if (frontPackage != null) reportSeen(packageName, siteInfo)
-        mainHandler.post { observeWebsite(packageName, siteInfo) }
+        if (frontNode?.packageName != null) sites.forEach(::reportSeen)
+        val timed = siteToTime(sites, frontNode, packageName)?.takeIf { it.packageName == packageName } ?: return
+        mainHandler.post { observeWebsite(packageName, timed.siteInfo) }
     }
 
     /**
@@ -201,14 +196,16 @@ class WebsiteUsageTracker {
 
     /** Coming back to a page that stays still sends no browser event that would start its time again. */
     private fun startSiteOnScreen() {
-        val onScreen = readSiteOnScreen()?.takeUnless { (packageName, _) -> service.hasLeft(packageName) }
-        val (packageName, siteInfo) = onScreen ?: siteWatchedInPictureInPicture() ?: return
+        val frontNode = service.rootInActiveWindow
+        val sites = readSitesOnScreen(frontNode, event = null).filterNot { service.hasLeft(it.packageName) }
+        if (frontNode?.packageName != null) sites.forEach(::reportSeen)
+        val (packageName, siteInfo) = siteToTime(sites, frontNode, currentPackage)
+            ?.let { OpenSite(it.packageName, it.siteInfo) } ?: siteWatchedInPictureInPicture() ?: return
         mainHandler.post { observeWebsite(packageName, siteInfo) }
     }
 
-    private fun siteWatchedInPictureInPicture(): Pair<String, SiteInfo>? = windowsWatchedInPictureInPicture()
+    private fun siteWatchedInPictureInPicture(): OpenSite? = windowsWatchedInPictureInPicture()
         .firstNotNullOfOrNull { siteOfWindow[it] }
-        ?.let { it.packageName to it.siteInfo }
 
     private fun windowsWatchedInPictureInPicture(): Set<Int> =
         if (service.getSystemService(PowerManager::class.java).isInteractive) {
@@ -228,41 +225,61 @@ class WebsiteUsageTracker {
             .toMap()
     }
 
-    /** The site in the focused browser, or else in a browser beside the focused app. */
-    private fun readSiteOnScreen(): Pair<String, SiteInfo>? {
-        val frontNode = service.rootInActiveWindow
-        val frontPackage = frontNode?.packageName?.toString()
-        var site: Pair<String, SiteInfo>? = null
-        if (frontPackage != null && URL_BAR_ID_LIST.containsKey(frontPackage)) {
-            site = readSite(frontPackage, frontNode, event = null)?.let { frontPackage to it }
-        } else {
-            val timedPackage = currentPackage
-            service.readAppsOnScreen { packageName, root ->
-                // With two browsers beside another app, the one already timed stays.
-                if (site == null || packageName == timedPackage) {
-                    readSite(packageName, root, event = null)?.let { site = packageName to it }
-                }
+    /**
+     * The site of each browser window on screen, the focused one first. For an [event] of the focused
+     * window that is only this window, because pages send many events and each window costs a read.
+     */
+    private fun readSitesOnScreen(frontNode: AccessibilityNodeInfo?, event: AccessibilityEvent?): List<SiteOnScreen> {
+        val sites = ArrayList<SiteOnScreen>(2)
+        frontNode?.packageName?.toString()?.let { packageName ->
+            readSite(packageName, frontNode, event)?.let { sites += SiteOnScreen(packageName, it, hasFocus = true) }
+        }
+        if (event != null && event.windowId == frontNode?.windowId) return sites
+        service.readAppsOnScreen { packageName, root ->
+            if (root.windowId == frontNode?.windowId) return@readAppsOnScreen
+            readSite(packageName, root, event)?.let {
+                rememberSite(packageName, it)
+                sites += SiteOnScreen(packageName, it, hasFocus = false)
             }
         }
-        return site
+        return sites
     }
 
     /**
-     * Reads the site of the browser on screen again and reports it to onWebsiteSeen only. Without an
-     * address bar, as in a full screen video, that is the last site of the same window.
+     * The one of [sites] that time is counted for. The focused browser wins, because two sites on
+     * screen would otherwise take turns. Beside another app it is the one of [preferredPackage].
+     */
+    private fun siteToTime(
+        sites: List<SiteOnScreen>,
+        frontNode: AccessibilityNodeInfo?,
+        preferredPackage: String?
+    ): SiteOnScreen? = if (URL_BAR_ID_LIST.containsKey(frontNode?.packageName?.toString())) {
+        sites.firstOrNull { it.hasFocus }
+    } else {
+        sites.firstOrNull { it.packageName == preferredPackage } ?: sites.firstOrNull()
+    }
+
+    /**
+     * Reads the sites of the browsers on screen again and reports them to onWebsiteSeen only. Without
+     * an address bar, as in a full screen video, that is the last site of the same window.
      * Does nothing before [setup] or when no supported browser is on screen. Returns at once.
      */
     fun rereadWebsiteOnScreen() {
         if (!::service.isInitialized) return
         scope.launch {
-            val (packageName, siteInfo) = readSiteOnScreen() ?: return@launch
-            reportSeen(packageName, siteInfo)
+            readSitesOnScreen(service.rootInActiveWindow, event = null).forEach(::reportSeen)
         }
     }
 
-    private fun reportSeen(packageName: String, siteInfo: SiteInfo) {
+    private fun reportSeen(site: SiteOnScreen) {
         // Half of an allowed address looks like another site, so leaving it would stop the typing.
-        if (!siteInfo.isBeingTyped) onWebsiteSeen(packageName, siteInfo.urlIdentifier)
+        if (!site.siteInfo.isBeingTyped) onWebsiteSeen(site.packageName, site.siteInfo.urlIdentifier, site.hasFocus)
+    }
+
+    private fun rememberSite(packageName: String, siteInfo: SiteInfo) {
+        if (siteInfo.windowId != NO_WINDOW && !siteInfo.isBeingTyped) {
+            siteOfWindow.put(siteInfo.windowId, OpenSite(packageName, siteInfo))
+        }
     }
 
     private fun readSite(
@@ -276,7 +293,7 @@ class WebsiteUsageTracker {
                 rootNode,
                 urlBarInfo.displayUrlBarId
             ) ?: AccessibilityHelper.findElementById(
-                event?.source,
+                event?.takeIf { it.windowId == rootNode.windowId }?.source,
                 urlBarInfo.displayUrlBarId
             ) ?: return siteOfFullScreenPage(packageName, rootNode)
             AppLog.d("found node",nodes.toString())
@@ -321,13 +338,12 @@ class WebsiteUsageTracker {
         val windowId: Int = NO_WINDOW
     )
     private data class OpenSite(val packageName: String, val siteInfo: SiteInfo)
+    private class SiteOnScreen(val packageName: String, val siteInfo: SiteInfo, val hasFocus: Boolean)
     private data class HourSlice(val date: String, val hour: Int, val durationMs: Long)
 
     /** A browser of [packageName] shows [siteInfo]. Main thread only. */
     internal fun observeWebsite(packageName: String, siteInfo: SiteInfo) {
-        if (siteInfo.windowId != NO_WINDOW && !siteInfo.isBeingTyped) {
-            siteOfWindow.put(siteInfo.windowId, OpenSite(packageName, siteInfo))
-        }
+        rememberSite(packageName, siteInfo)
         currentWindowId = siteInfo.windowId
         if (siteInfo.urlIdentifier == currentUrlIdentifier && packageName == currentPackage) return
 

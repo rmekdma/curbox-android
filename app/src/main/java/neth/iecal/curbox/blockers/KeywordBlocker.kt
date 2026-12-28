@@ -8,10 +8,12 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
+import androidx.annotation.WorkerThread
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.room.InvalidationTracker
@@ -56,6 +58,7 @@ class KeywordBlocker : BaseBlocker() {
         private const val TARGET_EVENTS_MASK =
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         private const val BLOCK_SUPPRESSION_MS = 5_000L
+        private const val BESIDE_CHECK_INTERVAL_MS = 1_000L
         private const val COOLDOWN_NOTIFICATION_ID = 1004
     }
 
@@ -80,6 +83,9 @@ class KeywordBlocker : BaseBlocker() {
     private val blockGuard = Any()
     private var lastBlockedTarget = ""
     private var blockSuppressedUntil = 0L
+    // Only the worker of [onWebsiteBeside] uses these two.
+    private var lastSiteBeside = ""
+    private var lastBesideCheckMs = 0L
     @Volatile private var lastWebsiteObservation: WebsiteObservation? = null
     @Volatile private var scheduleRecheck: (timeMs: Long) -> Unit = {}
     @Volatile private var sitesInPictureInPicture: () -> Map<Int, String> = { emptyMap() }
@@ -174,9 +180,47 @@ class KeywordBlocker : BaseBlocker() {
         evaluateAndBlock(observation.packageName, observation.urlIdentifier)
     }
 
-    private fun evaluateAndBlock(packageName: String, urlIdentifier: String) {
+    /**
+     * [packageName] shows [urlIdentifier] in a window beside the focused one. No time is counted for
+     * it, so this only closes a page whose limit is already used up. Can wait more than a second.
+     */
+    @WorkerThread
+    fun onWebsiteBeside(packageName: String, urlIdentifier: String) {
+        if (!isTurnedOn) return
         val matched = findMatchingGroups(urlIdentifier)
         if (matched.isEmpty()) return
+        // A page can report many changes a second, and each check reads the stored time.
+        val now = SystemClock.uptimeMillis()
+        if (urlIdentifier == lastSiteBeside && now - lastBesideCheckMs < BESIDE_CHECK_INTERVAL_MS) return
+        lastSiteBeside = urlIdentifier
+        lastBesideCheckMs = now
+        blockIfUsedUp(matched, packageName, urlIdentifier, isBeside = true)
+    }
+
+    private fun evaluateAndBlock(packageName: String, urlIdentifier: String) {
+        val matched = findMatchingGroups(urlIdentifier)
+        if (matched.isEmpty() || blockIfUsedUp(matched, packageName, urlIdentifier)) return
+        val now = EnforcementClock.nowMs()
+
+        // None blocked → schedule the soonest re-check across the matched groups
+        var soonest = 0L
+        // Also the groups in extra time: an open page may send nothing when that time ends.
+        for (group in matched) {
+            val recheck = computeNextRecheck(group)
+            if (recheck > now && (soonest == 0L || recheck < soonest)) soonest = recheck
+        }
+        if (soonest > now) {
+            scheduleRecheck(soonest)
+        }
+    }
+
+    /** Whether the limit of one of [matched] is used up, also when its page was closed just before. */
+    private fun blockIfUsedUp(
+        matched: List<KeywordGroup>,
+        packageName: String,
+        urlIdentifier: String,
+        isBeside: Boolean = false
+    ): Boolean {
         val now = EnforcementClock.nowMs()
 
         val eligible = matched.filter { group ->
@@ -191,22 +235,11 @@ class KeywordBlocker : BaseBlocker() {
         for (group in eligible) {
             val window = group.config?.schedule?.activeWindow(now) ?: continue
             if (isUsageLimitExceeded(group, window)) {
-                if (!claimBlock(packageName, urlIdentifier, group.id)) return
-                handleBlocking(group, packageName)
-                return
+                if (claimBlock(packageName, urlIdentifier, group.id)) handleBlocking(group, packageName, isBeside)
+                return true
             }
         }
-
-        // None blocked → schedule the soonest re-check across the matched groups
-        var soonest = 0L
-        // Also the groups in extra time: an open page may send nothing when that time ends.
-        for (group in matched) {
-            val recheck = computeNextRecheck(group)
-            if (recheck > now && (soonest == 0L || recheck < soonest)) soonest = recheck
-        }
-        if (soonest > now) {
-            scheduleRecheck(soonest)
-        }
+        return false
     }
 
     private fun claimBlock(
@@ -228,14 +261,14 @@ class KeywordBlocker : BaseBlocker() {
     private fun blockTarget(packageName: String, urlIdentifier: String, groupId: String): String =
         "$groupId\u0000$packageName\u0000$urlIdentifier"
 
-    private fun handleBlocking(group: KeywordGroup, packageName: String) {
+    private fun handleBlocking(group: KeywordGroup, packageName: String, isBeside: Boolean) {
         Thread.sleep(250)
         // Home does not close picture in picture. It would only close the app in use.
         val onlyInPictureInPicture =
             !service.isOnScreen(packageName) && pictureInPictureWindowsOf(group).isNotEmpty()
         if (!onlyInPictureInPicture) {
-            // Back goes to the focused app, so beside another app it would act there.
-            if (service.isInFront(packageName)) service.pressBack()
+            // Back goes to the focused window, so beside it Back would act there.
+            if (!isBeside && service.isInFront(packageName)) service.pressBack()
             service.pressHome()
             Thread.sleep(1000)
         }

@@ -306,7 +306,12 @@ class SiteLimitTest {
                 SystemClock.sleep(1_000L)
             }
             onMain {
-                tracker.setup(service) { observations.launch { blocker.onWebsiteObserved(it) } }
+                tracker.setup(
+                    service,
+                    onWebsiteSeen = { packageName, seen, hasFocus ->
+                        if (!hasFocus) observations.launch { blocker.onWebsiteBeside(packageName, seen) }
+                    }
+                ) { observations.launch { blocker.onWebsiteObserved(it) } }
                 if (windows.isEmpty()) tracker.observeWebsite(browser, WebsiteUsageTracker.SiteInfo(site, site))
             }
             onTracker(tracker)
