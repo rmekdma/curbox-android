@@ -35,6 +35,7 @@ import neth.iecal.curbox.databinding.DialogWarningOverlayBinding
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.FocusGoalProgress
 import neth.iecal.curbox.utils.grantedUnlockMinutes
+import neth.iecal.curbox.utils.recentProceeds
 import java.util.Calendar
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
@@ -116,11 +117,10 @@ class WarningActivity : AppCompatActivity() {
         if (warningScreenConfig.proceedLimitEnabled && targetId.isNotEmpty()) {
             val limitPrefs = getSharedPreferences("proceed_limits", Context.MODE_PRIVATE)
             val historyString = limitPrefs.getString("proceeds_$targetId", "") ?: ""
-            val history = historyString.split(",").mapNotNull { it.toLongOrNull() }.toMutableList()
-
-            val nowTime = System.currentTimeMillis()
+            val recent = recentProceeds(historyString, warningScreenConfig.proceedsTimeWindowMn)
+            val nowTime = recent.now
             val windowMillis = warningScreenConfig.proceedsTimeWindowMn * 60_000L
-            val validHistory = history.filter { nowTime - it < windowMillis }
+            val validHistory = recent.times
 
             if (validHistory.size >= warningScreenConfig.allowedProceeds) {
                 isProceedLimitExceeded = true
@@ -349,12 +349,8 @@ class WarningActivity : AppCompatActivity() {
             if (warningScreenConfig.proceedLimitEnabled && targetId.isNotEmpty()) {
                 val limitPrefs = getSharedPreferences("proceed_limits", Context.MODE_PRIVATE)
                 val historyString = limitPrefs.getString("proceeds_$targetId", "") ?: ""
-                val history = historyString.split(",").mapNotNull { it.toLongOrNull() }.toMutableList()
-                val nowTime = System.currentTimeMillis()
-                val windowMillis = warningScreenConfig.proceedsTimeWindowMn * 60_000L
-                val validHistory = history.filter { nowTime - it < windowMillis }.toMutableList()
-                
-                validHistory.add(nowTime)
+                val recent = recentProceeds(historyString, warningScreenConfig.proceedsTimeWindowMn)
+                val validHistory = recent.times + recent.now
                 limitPrefs.edit { putString("proceeds_$targetId", validHistory.joinToString(",")) }
             }
 
