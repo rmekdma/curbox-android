@@ -59,18 +59,20 @@ import neth.iecal.curbox.ui.widgets.ReelsWidgetProvider
 import neth.iecal.curbox.ui.widgets.ScreentimeWidgetProvider
 import neth.iecal.curbox.utils.ColorUtils
 import neth.iecal.curbox.utils.DataStoreManager
-import neth.iecal.curbox.utils.EnforcementClock
 import neth.iecal.curbox.utils.PermissionUtils
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.UsageStatsHelper
 import neth.iecal.curbox.utils.UsageResetManager
-import java.time.Instant
 import java.time.LocalDate
 
 class AllAppsUsageFragment : Fragment() {
 
         companion object {
             const val FRAGMENT_ID = "all_app_usage"
+            private const val STATE_PENDING_EXPORT = "pending_export"
+            private const val EXPORT_FIRST_DAY = "first_day"
+            private const val EXPORT_LAST_DAY = "last_day"
+            private const val EXPORT_MODE = "mode"
         }
 
         private var _binding: FragmentAllAppUsageBinding? = null
@@ -93,17 +95,30 @@ class AllAppsUsageFragment : Fragment() {
                 }
             }
 
-        private var csvDataToExport: String = ""
+        /** Kept as instance state: the screen can be created again while a file is being picked. */
+        private var pendingExport: Bundle? = null
 
         private val createCsvLauncher =
             registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-                uri?.let {
+                val export = pendingExport
+                pendingExport = null
+                if (uri != null && export != null) {
                     runInGuardianSession {
+                        Toast.makeText(
+                            requireContext(),
+                            getString(R.string.generating_analysis_csv),
+                            Toast.LENGTH_SHORT
+                        ).show()
                         lifecycleScope.launch(Dispatchers.IO) {
                             try {
-                                requireContext().contentResolver.openOutputStream(it)?.use { stream ->
-                                    stream.write(csvDataToExport.toByteArray())
-                                }
+                                val csv = generateCsv(
+                                    TimeTools.pickedDay(export.getLong(EXPORT_FIRST_DAY)),
+                                    TimeTools.pickedDay(export.getLong(EXPORT_LAST_DAY)),
+                                    export.getInt(EXPORT_MODE)
+                                )
+                                checkNotNull(requireContext().contentResolver.openOutputStream(uri)) {
+                                    "Unable to open the export file"
+                                }.use { stream -> stream.write(csv.toByteArray()) }
                                 withContext(Dispatchers.Main) {
                                     Toast.makeText(
                                         requireContext(),
@@ -135,6 +150,7 @@ class AllAppsUsageFragment : Fragment() {
 
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
+            pendingExport = savedInstanceState?.getBundle(STATE_PENDING_EXPORT) ?: pendingExport
 
             // Right after install there are no stats to show yet, so greet the user instead.
             if (isFreshInstall()) {
@@ -249,7 +265,7 @@ class AllAppsUsageFragment : Fragment() {
                                 MaterialAlertDialogBuilder(requireContext())
                                     .setTitle(R.string.usage_export_format_title)
                                     .setSingleChoiceItems(options, 0) { dialog, which ->
-                                        generateAndExportCsv(startDateMs, endDateMs, which)
+                                        pickExportFile(startDateMs, endDateMs, which)
                                         dialog.dismiss()
                                     }
                                     .show()
@@ -468,83 +484,79 @@ class AllAppsUsageFragment : Fragment() {
             }
         }
 
-        private fun generateAndExportCsv(startMs: Long, endMs: Long, mode: Int) {
-            Toast.makeText(
-                requireContext(),
-                getString(R.string.generating_analysis_csv),
-                Toast.LENGTH_SHORT
-            ).show()
-
-            lifecycleScope.launch(Dispatchers.IO) {
-                val sb = StringBuilder()
-                val header =
-                    "Date,App Name,Package Name,Category,Duration (ms),Duration (mins),Is System App,Install Date,Last Update,Sessions\n"
-
-                suspend fun processStatsForRange(
-                    first: LocalDate,
-                    last: LocalDate,
-                    dateLabel: String
-                ): String {
-                    val rangeSb = StringBuilder()
-                    val statsMap = usageStatsHelper.getForegroundStatsForUseDays(first, last)
-
-                    statsMap.forEach { it ->
-                        if (it.totalTime > 0) {
-                            val metadata = viewModel.getAppMetadata(it.packageName)
-                            val appName = metadata.label.toString().replace(",", " ")
-                            val category = when (metadata.category) {
-                                "GAME" -> "Game"
-                                "SOCIAL NETWORKING" -> "Social"
-                                "PRODUCTIVITY" -> "Productivity"
-                                "VIDEO" -> "Video"
-                                "AUDIO" -> "Audio"
-                                else -> "Other"
-                            }
-                            val isSystem = if (metadata.isSystemApp) "Yes" else "No"
-                            val installDate = metadata.installDate
-                            val lastUpdate = metadata.lastUpdate
-
-                            val minutes = it.totalTime / 1000 / 60
-
-                            rangeSb.append("$dateLabel,$appName,${it.packageName},$category,${it.totalTime},$minutes,$isSystem,$installDate,$lastUpdate,${it.sessions}\n")
-                        }
-                    }
-                    return rangeSb.toString()
-                }
-
-                val firstDay = Instant.ofEpochMilli(startMs).atZone(EnforcementClock.zone()).toLocalDate()
-                val lastDay = Instant.ofEpochMilli(endMs).atZone(EnforcementClock.zone()).toLocalDate()
-
-                if (mode == 0 || mode == 2) {
-                    sb.append("--- DAILY BREAKDOWN ---\n")
-                    sb.append(header)
-
-                    var current = firstDay
-                    while (!current.isAfter(lastDay)) {
-                        sb.append(processStatsForRange(current, current, current.toString()))
-                        current = current.plusDays(1)
-                    }
-                    sb.append("\n")
-                }
-
-                if (mode == 1 || mode == 2) {
-                    sb.append(
-                        "--- TOTAL SUMMARY ($firstDay to $lastDay) ---\n"
-                    )
-                    sb.append(header)
-                    sb.append(processStatsForRange(firstDay, lastDay, "TOTAL RANGE"))
-                }
-
-                csvDataToExport = sb.toString()
-
-                withContext(Dispatchers.Main) {
-                    val name = "UsageData_$firstDay.csv"
-                    requireActivity().window.addFlags(
-                        android.view.WindowManager.LayoutParams.FLAG_SECURE
-                    )
-                    createCsvLauncher.launch(name)
-                }
+        private fun pickExportFile(firstDayMs: Long, lastDayMs: Long, mode: Int) {
+            pendingExport = Bundle().apply {
+                putLong(EXPORT_FIRST_DAY, firstDayMs)
+                putLong(EXPORT_LAST_DAY, lastDayMs)
+                putInt(EXPORT_MODE, mode)
             }
+            requireActivity().window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            createCsvLauncher.launch("UsageData_${TimeTools.pickedDay(firstDayMs)}.csv")
+        }
+
+        override fun onSaveInstanceState(outState: Bundle) {
+            super.onSaveInstanceState(outState)
+            outState.putBundle(STATE_PENDING_EXPORT, pendingExport)
+        }
+
+        private suspend fun generateCsv(firstDay: LocalDate, lastDay: LocalDate, mode: Int): String {
+            val sb = StringBuilder()
+            val header =
+                "Date,App Name,Package Name,Category,Duration (ms),Duration (mins),Is System App,Install Date,Last Update,Sessions\n"
+
+            suspend fun processStatsForRange(
+                first: LocalDate,
+                last: LocalDate,
+                dateLabel: String
+            ): String {
+                val rangeSb = StringBuilder()
+                val statsMap = usageStatsHelper.getForegroundStatsForUseDays(first, last)
+
+                statsMap.forEach { it ->
+                    if (it.totalTime > 0) {
+                        val metadata = viewModel.getAppMetadata(it.packageName)
+                        val appName = metadata.label.toString().replace(",", " ")
+                        val category = when (metadata.category) {
+                            "GAME" -> "Game"
+                            "SOCIAL NETWORKING" -> "Social"
+                            "PRODUCTIVITY" -> "Productivity"
+                            "VIDEO" -> "Video"
+                            "AUDIO" -> "Audio"
+                            else -> "Other"
+                        }
+                        val isSystem = if (metadata.isSystemApp) "Yes" else "No"
+                        val installDate = metadata.installDate
+                        val lastUpdate = metadata.lastUpdate
+
+                        val minutes = it.totalTime / 1000 / 60
+
+                        rangeSb.append("$dateLabel,$appName,${it.packageName},$category,${it.totalTime},$minutes,$isSystem,$installDate,$lastUpdate,${it.sessions}\n")
+                    }
+                }
+                return rangeSb.toString()
+            }
+
+            if (mode == 0 || mode == 2) {
+                sb.append("--- DAILY BREAKDOWN ---\n")
+                sb.append(header)
+
+                var current = firstDay
+                while (!current.isAfter(lastDay)) {
+                    sb.append(processStatsForRange(current, current, current.toString()))
+                    current = current.plusDays(1)
+                }
+                sb.append("\n")
+            }
+
+            if (mode == 1 || mode == 2) {
+                sb.append(
+                    "--- TOTAL SUMMARY ($firstDay to $lastDay) ---\n"
+                )
+                sb.append(header)
+                sb.append(processStatsForRange(firstDay, lastDay, "TOTAL RANGE"))
+            }
+
+            return sb.toString()
         }
 
         // Softens the top and bottom edges of the background ascii art so tall

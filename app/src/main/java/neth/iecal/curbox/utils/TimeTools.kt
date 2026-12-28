@@ -1,7 +1,10 @@
 package neth.iecal.curbox.utils
 
 import java.text.SimpleDateFormat
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -16,6 +19,15 @@ class TimeTools {
 
         /** The date of a key made by [dayKey], or null when [key] is not one. */
         fun parseDayKey(key: String): LocalDate? = runCatching { LocalDate.parse(key) }.getOrNull()
+
+        /** The day a Material date picker reports as [pickedUtcMs], which is always midnight UTC. */
+        fun pickedDay(pickedUtcMs: Long): LocalDate =
+            Instant.ofEpochMilli(pickedUtcMs).atZone(ZoneOffset.UTC).toLocalDate()
+
+        /** Every moment in [zone] from the first picked day to the end of the last one. */
+        fun pickedDaysIn(zone: ZoneId, firstUtcMs: Long, lastUtcMs: Long): LongRange =
+            pickedDay(firstUtcMs).atStartOfDay(zone).toInstant().toEpochMilli() until
+                pickedDay(lastUtcMs).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
 
         fun convertToMinutesFromMidnight(hour: Int, minute: Int): Int {
             return (hour * 60) + minute

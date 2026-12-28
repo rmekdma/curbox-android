@@ -33,6 +33,7 @@ class EnforcementClockRatchetTest {
         "main/ui/activity/WarningActivity.kt" to Allowed(1, "사용 이유 기록의 시각이다. 남기기만 하고 제한에 쓰지 않는다."),
         "main/ui/fragments/main/InfoFragment.kt" to Allowed(1, "Todo 진단 log를 켜 두는 기간이다."),
         "main/ui/fragments/main/reducers/analytics/IntentsLogAdapter.kt" to Allowed(1, "기기 시계로 적은 기록을 \"몇 분 전\"으로 보여 준다."),
+        "main/ui/fragments/main/reducers/analytics/IntentsLogFragment.kt" to Allowed(1, "기록을 고르는 날짜다. 화면이 기록의 날짜를 기기 시간대로 보여 준다."),
         "main/ui/fragments/main/reducers/blockertools/TimeRangeAdapters.kt" to Allowed(1, "시와 분을 글자로 바꾼다. 오늘 날짜를 쓰지 않는다."),
         "main/ui/fragments/main/reducers/blockertools/appRules/CreateAppRuleFragment.kt" to Allowed(1, "시와 분을 글자로 바꾼다. 오늘 날짜를 쓰지 않는다."),
         "main/ui/fragments/main/reducers/blockertools/shared/WarningConfigQrController.kt" to Allowed(1, "저장하는 file 이름이다."),

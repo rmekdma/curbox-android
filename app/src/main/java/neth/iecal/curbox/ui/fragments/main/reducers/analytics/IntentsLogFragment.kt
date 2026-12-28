@@ -14,6 +14,8 @@ import neth.iecal.curbox.R
 import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.databinding.FragmentIntentsLogBinding
 import com.google.android.material.datepicker.MaterialDatePicker
+import java.time.ZoneId
+import neth.iecal.curbox.utils.TimeTools
 
 class IntentsLogFragment : Fragment() {
     private var _binding: FragmentIntentsLogBinding? = null
@@ -51,7 +53,8 @@ class IntentsLogFragment : Fragment() {
                 .build()
 
             datePicker.addOnPositiveButtonClickListener { selection ->
-                viewModel.setDateRange(selection.first, selection.second + 86399999L)
+                val days = TimeTools.pickedDaysIn(ZoneId.systemDefault(), selection.first, selection.second)
+                viewModel.setDateRange(days.first, days.last)
             }
             datePicker.show(childFragmentManager, "DateRangePicker")
         }
