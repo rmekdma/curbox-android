@@ -74,7 +74,7 @@ object GuardianSessionRegistry {
     @Synchronized
     fun issueInternalNavigationToken(): String {
         val token = UUID.randomUUID().toString()
-        pendingInternalToken = token to (System.currentTimeMillis() + TOKEN_TTL_MS)
+        pendingInternalToken = token to (EnforcementClock.nowMs() + TOKEN_TTL_MS)
         return token
     }
 
@@ -88,7 +88,7 @@ object GuardianSessionRegistry {
     @Synchronized
     fun issueInternalReturnToken(): String {
         val token = UUID.randomUUID().toString()
-        pendingInternalReturnToken = token to (System.currentTimeMillis() + TOKEN_TTL_MS)
+        pendingInternalReturnToken = token to (EnforcementClock.nowMs() + TOKEN_TTL_MS)
         return token
     }
 
@@ -102,7 +102,7 @@ object GuardianSessionRegistry {
     @Synchronized
     fun issueOwnedTransitionToken(): String {
         val token = UUID.randomUUID().toString()
-        pendingOwnedTransitionToken = token to (System.currentTimeMillis() + TOKEN_TTL_MS)
+        pendingOwnedTransitionToken = token to (EnforcementClock.nowMs() + TOKEN_TTL_MS)
         return token
     }
 
@@ -111,8 +111,8 @@ object GuardianSessionRegistry {
         val pending = pendingInternalToken
         val valid = pending != null &&
             pending.first == token &&
-            pending.second >= System.currentTimeMillis()
-        if (valid || pending?.second.orZero() < System.currentTimeMillis()) {
+            pending.second >= EnforcementClock.nowMs()
+        if (valid || pending?.second.orZero() < EnforcementClock.nowMs()) {
             pendingInternalToken = null
         }
         if (valid) {
@@ -137,9 +137,9 @@ object GuardianSessionRegistry {
         isFinishing: Boolean = false
     ): Boolean {
         discardExpiredTokens()
-        if (pendingInternalToken?.second.orZero() >= System.currentTimeMillis()) return true
+        if (pendingInternalToken?.second.orZero() >= EnforcementClock.nowMs()) return true
         if (isInternalActivity && isFinishing &&
-            pendingInternalReturnToken?.second.orZero() >= System.currentTimeMillis()
+            pendingInternalReturnToken?.second.orZero() >= EnforcementClock.nowMs()
         ) return true
         if (isInternalActivity && isFinishing && internalChildActive) {
             issueInternalReturnToken()
@@ -177,7 +177,7 @@ object GuardianSessionRegistry {
         if (startedCurboxActivityCount > 0) return false
         val owned = ownedTransitionToken != null &&
             pendingOwnedTransitionToken?.first == ownedTransitionToken &&
-            pendingOwnedTransitionToken?.second.orZero() >= System.currentTimeMillis()
+            pendingOwnedTransitionToken?.second.orZero() >= EnforcementClock.nowMs()
         if (owned) {
             pendingOwnedTransitionToken = null
             ownedDialogActive = true
@@ -198,7 +198,7 @@ object GuardianSessionRegistry {
         val pending = pendingInternalReturnToken
         val valid = token != null && pending != null &&
             pending.first == token &&
-            pending.second >= System.currentTimeMillis()
+            pending.second >= EnforcementClock.nowMs()
         if (valid) {
             pendingInternalReturnToken = null
             internalChildActive = false
@@ -256,10 +256,10 @@ object GuardianSessionRegistry {
 
     private fun Long?.orZero(): Long = this ?: 0L
 
-    private fun Pair<String, Long>.isStillValid(): Boolean = second >= System.currentTimeMillis()
+    private fun Pair<String, Long>.isStillValid(): Boolean = second >= EnforcementClock.nowMs()
 
     private fun discardExpiredTokens() {
-        val now = System.currentTimeMillis()
+        val now = EnforcementClock.nowMs()
         if (pendingInternalToken?.second.orZero() < now) pendingInternalToken = null
         if (pendingInternalReturnToken?.second.orZero() < now) pendingInternalReturnToken = null
         if (pendingOwnedTransitionToken?.second.orZero() < now) pendingOwnedTransitionToken = null
