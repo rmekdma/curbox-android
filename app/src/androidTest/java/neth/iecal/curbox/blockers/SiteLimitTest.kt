@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.room.InvalidationTracker
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.gson.Gson
@@ -233,6 +234,39 @@ class SiteLimitTest {
             val passedMs = SystemClock.elapsedRealtime() - startMs
             val countedMs = groupTimeMs()
             assertTrue("counted ${countedMs}ms of ${passedMs}ms", countedMs in PAST_A_REGULAR_SAVE_MS..passedMs)
+        }
+    }
+
+    /** A chat or a video can report many changes a second, and each write also makes the limits read the day again. */
+    @Test
+    fun aBusyPageBesideDoesNotKeepWritingItsTime() {
+        val beside = FakeBrowserWindow(2, BRAVE, site)
+        lateinit var opened: WebsiteUsageTracker
+        onOpenSite(
+            limitMinutes = 5,
+            frontPackage = CHROME,
+            windows = listOf(FakeBrowserWindow(1, CHROME, otherSite), beside),
+            onTracker = { opened = it }
+        ) {
+            beside.sendChange(opened)
+            SystemClock.sleep(1_000L)
+            val writes = AtomicInteger()
+            val observer = object : InvalidationTracker.Observer("website_stats") {
+                override fun onInvalidated(tables: Set<String>) {
+                    writes.incrementAndGet()
+                }
+            }
+            database.invalidationTracker.addObserver(observer)
+            try {
+                repeat(30) {
+                    beside.sendChange(opened)
+                    SystemClock.sleep(100L)
+                }
+            } finally {
+                database.invalidationTracker.removeObserver(observer)
+            }
+
+            assertTrue("the stored time changed ${writes.get()} times in 3 seconds", writes.get() <= 4)
         }
     }
 
