@@ -387,7 +387,8 @@ class SiteLimitTest {
                     service,
                     onWebsiteSeen = { packageName, seen, hasFocus ->
                         if (!hasFocus) observations.launch { blocker.onWebsiteBeside(packageName, seen) }
-                    }
+                    },
+                    limitGroupsOf = blocker::limitGroupsOf
                 ) { observations.launch { blocker.onWebsiteObserved(it) } }
                 if (windows.isEmpty()) tracker.observeWebsite(browser, WebsiteUsageTracker.SiteInfo(site, site))
             }

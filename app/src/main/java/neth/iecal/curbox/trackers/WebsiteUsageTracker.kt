@@ -11,6 +11,8 @@ import android.util.LruCache
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.services.collectFeatureSettings
 import neth.iecal.curbox.services.containFeatureStep
@@ -59,6 +61,10 @@ class WebsiteUsageTracker {
     @Volatile private var currentWindowId = NO_WINDOW
     private var domainStartTimeMs: Long = 0L
 
+    /** The sites in windows beside the current site whose time also counts, all since [besideStartTimeMs]. */
+    private var sitesBeside = emptyList<OpenSite>()
+    private var besideStartTimeMs = 0L
+
     /**
      * The last site of each browser window, by window id. A video in full screen or in picture in
      * picture hides the address bar but keeps the window. Kept after the site is left, because the
@@ -67,13 +73,18 @@ class WebsiteUsageTracker {
     private val siteOfWindow = LruCache<Int, OpenSite>(REMEMBERED_WINDOWS)
     private var onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
     private var onWebsiteSeen: (packageName: String, urlIdentifier: String, hasFocus: Boolean) -> Unit = { _, _, _ -> }
+    private var limitGroupsOf: (urlIdentifier: String) -> Set<String> = { emptySet() }
 
     @Volatile private var trackingEnabled = true
 
     private val heartbeat = object : Runnable {
         override fun run() {
-            saveSession()
-            scope.launch { containFeatureStep { endSiteIfLeft(); startSiteOnScreen() } }
+            val saved = saveSession()
+            scope.launch {
+                // A site beside is checked against its limit when it is seen, so its time comes first.
+                saved.joinAll()
+                containFeatureStep { endSiteIfLeft(); startSiteOnScreen() }
+            }
             mainHandler.postDelayed(this, HEARTBEAT_MS)
         }
     }
@@ -84,14 +95,19 @@ class WebsiteUsageTracker {
      * In a split screen it gets the site of each browser window, and hasFocus tells whether Back
      * reaches that window. A page that stays still is reported again within [HEARTBEAT_MS].
      * [onWebsiteObserved] gets changes only.
+     *
+     * [limitGroupsOf] names the groups whose time limit covers an address. With two browser windows
+     * the focused site is timed, and one beside it only for a group that is not timed already.
      */
     fun setup(
         service: BaseBlockingService,
         onWebsiteSeen: (packageName: String, urlIdentifier: String, hasFocus: Boolean) -> Unit = { _, _, _ -> },
+        limitGroupsOf: (urlIdentifier: String) -> Set<String> = { emptySet() },
         onWebsiteObserved: (WebsiteObservation?) -> Unit = {}
     ) {
         this.service = service
         this.onWebsiteSeen = onWebsiteSeen
+        this.limitGroupsOf = limitGroupsOf
         this.onWebsiteObserved = onWebsiteObserved
         val db = AppDatabase.getInstance(service)
         this.websiteStatsDao = db.websiteStatsDao()
@@ -164,7 +180,10 @@ class WebsiteUsageTracker {
         val packageName = event.packageName?.toString()
 
         if (packageName == null || !URL_BAR_ID_LIST.containsKey(packageName)) {
+            val hadSite = currentPackage != null
             endSiteIfLeft()
+            // The focus moved to the other window, or one of two windows was closed.
+            if (hadSite && event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) startSiteOnScreen()
             return
         }
 
@@ -180,9 +199,16 @@ class WebsiteUsageTracker {
         val sites = readSitesOnScreen(frontNode, event)
         // While the app in front is unknown, as when an app opens, the listener could not tell Back from Home.
         if (frontNode?.packageName != null) sites.forEach(::reportSeen)
-        val timed = siteToTime(sites, frontNode, packageName)?.takeIf { it.packageName == packageName } ?: return
-        mainHandler.post { observeWebsite(packageName, timed.siteInfo) }
+        val timed = siteToTime(sites, frontNode, packageName)?.takeIf { it.packageName == packageName }
+        val readEveryWindow = !isFromFocusedWindow(event, frontNode)
+        mainHandler.post {
+            timed?.let { observeWebsite(packageName, it.siteInfo) }
+            if (readEveryWindow) containFeatureStep { timeSitesBeside(sites.besideFocus()) }
+        }
     }
+
+    private fun isFromFocusedWindow(event: AccessibilityEvent?, frontNode: AccessibilityNodeInfo?): Boolean =
+        event != null && event.windowId == frontNode?.windowId
 
     /**
      * A keyboard, a notification or the clock also send events, so an event from another app alone
@@ -199,9 +225,27 @@ class WebsiteUsageTracker {
         val frontNode = service.rootInActiveWindow
         val sites = readSitesOnScreen(frontNode, event = null).filterNot { service.hasLeft(it.packageName) }
         if (frontNode?.packageName != null) sites.forEach(::reportSeen)
-        val (packageName, siteInfo) = siteToTime(sites, frontNode, currentPackage)
-            ?.let { OpenSite(it.packageName, it.siteInfo) } ?: siteWatchedInPictureInPicture() ?: return
-        mainHandler.post { observeWebsite(packageName, siteInfo) }
+        val timed = siteToTime(sites, frontNode, currentPackage)
+            ?.let { OpenSite(it.packageName, it.siteInfo) } ?: siteWatchedInPictureInPicture()
+        mainHandler.post {
+            timed?.let { observeWebsite(it.packageName, it.siteInfo) }
+            containFeatureStep { timeSitesBeside(sites.besideFocus()) }
+        }
+    }
+
+    private fun List<SiteOnScreen>.besideFocus(): List<OpenSite> =
+        filterNot { it.hasFocus || it.siteInfo.isBeingTyped }.map { OpenSite(it.packageName, it.siteInfo) }
+
+    /** [sites] are all sites on screen without the focus. Main thread only. */
+    private fun timeSitesBeside(sites: List<OpenSite>) {
+        saveSitesBeside()
+        // The stored time has no start and end, so time counted twice could not be told apart later.
+        val timedGroups = currentUrlIdentifier?.let(limitGroupsOf).orEmpty().toMutableSet()
+        sitesBeside = sites.filter { site ->
+            val isCurrent = site.packageName == currentPackage && site.siteInfo.urlIdentifier == currentUrlIdentifier
+            !isCurrent && timedGroups.addAll(limitGroupsOf(site.siteInfo.urlIdentifier))
+        }
+        besideStartTimeMs = if (trackingEnabled) SystemClock.uptimeMillis() else 0L
     }
 
     private fun siteWatchedInPictureInPicture(): OpenSite? = windowsWatchedInPictureInPicture()
@@ -234,7 +278,7 @@ class WebsiteUsageTracker {
         frontNode?.packageName?.toString()?.let { packageName ->
             readSite(packageName, frontNode, event)?.let { sites += SiteOnScreen(packageName, it, hasFocus = true) }
         }
-        if (event != null && event.windowId == frontNode?.windowId) return sites
+        if (isFromFocusedWindow(event, frontNode)) return sites
         service.readAppsOnScreen { packageName, root ->
             if (root.windowId == frontNode?.windowId) return@readAppsOnScreen
             readSite(packageName, root, event)?.let { read ->
@@ -355,6 +399,8 @@ class WebsiteUsageTracker {
         currentUrlIdentifier = siteInfo.urlIdentifier
         currentPackage = packageName
         domainStartTimeMs = if (trackingEnabled) SystemClock.uptimeMillis() else 0L
+        // The new site can be one of those beside, or of their group.
+        containFeatureStep { timeSitesBeside(sitesBeside) }
         emitCurrentObservation()
         saveInitialSession()
     }
@@ -374,11 +420,13 @@ class WebsiteUsageTracker {
         currentUrlIdentifier = null
         currentWindowId = NO_WINDOW
         domainStartTimeMs = 0L
+        sitesBeside = emptyList()
         onWebsiteObserved(null)
     }
 
     private fun pauseUsageSession() {
         domainStartTimeMs = 0L
+        besideStartTimeMs = 0L
     }
 
     private fun resumeUsageSession() {
@@ -465,29 +513,43 @@ class WebsiteUsageTracker {
         }
     }
 
-    private fun saveSession() {
-        if (!trackingEnabled) return
+    /** Stores the time of every timed site up to now. The result ends when it is stored. */
+    private fun saveSession(): List<Job> {
+        val saved = saveSitesBeside()
+        if (!trackingEnabled) return saved
         val domain = currentDomain
         val identifier = currentUrlIdentifier
         val packageName = currentPackage
         val startTime = domainStartTimeMs
 
-        if (domain == null || identifier == null || packageName == null || startTime <= 0) return
+        if (domain == null || identifier == null || packageName == null || startTime <= 0) return saved
 
         val now = SystemClock.uptimeMillis()
-        val durationMs = now - startTime
         // Advance the clock so repeated commits (rechecks, leaving the browser)
         // never double count the same span.
         domainStartTimeMs = now
+        return saved + listOfNotNull(storeTime(packageName, domain, identifier, now - startTime))
+    }
 
+    private fun saveSitesBeside(): List<Job> {
+        val startTime = besideStartTimeMs
+        if (!trackingEnabled || startTime <= 0) return emptyList()
+        val now = SystemClock.uptimeMillis()
+        besideStartTimeMs = now
+        return sitesBeside.mapNotNull { (packageName, siteInfo) ->
+            storeTime(packageName, siteInfo.domain, siteInfo.urlIdentifier, now - startTime)
+        }
+    }
+
+    private fun storeTime(packageName: String, domain: String, identifier: String, durationMs: Long): Job? {
         // Conserve every slice instead of discarding short ones. Browsers like
         // Firefox change the address bar text many times a second, so the elapsed
         // time arrives in sub second pieces that must be accumulated, not dropped.
-        if (durationMs <= 0) return
+        if (durationMs <= 0) return null
 
         val wallNow = EnforcementClock.nowMs()
         val wallStart = (wallNow - durationMs).coerceAtMost(wallNow)
-        scope.launch {
+        return scope.launch {
             if (!trackingEnabled) return@launch
             try {
                 splitByLocalHour(wallStart, wallNow).forEach { slice ->

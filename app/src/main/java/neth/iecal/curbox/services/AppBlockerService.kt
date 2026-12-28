@@ -280,6 +280,9 @@ open class AppBlockerService : BaseBlockingService() {
                                 if (isReady(Feature.FOCUS_MODE)) focusModeBlocker.onWebsiteSeen(urlIdentifier, hasFocus)
                             }
                             if (!hasFocus) websiteBesideChannel.trySend(packageName to urlIdentifier)
+                        },
+                        limitGroupsOf = { urlIdentifier ->
+                            if (isReady(Feature.KEYWORD_BLOCKER)) keywordBlocker.limitGroupsOf(urlIdentifier) else emptySet()
                         }
                     ) { observation ->
                         websiteObservationChannel.trySend(observation)

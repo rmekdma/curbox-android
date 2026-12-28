@@ -142,7 +142,14 @@ class KeywordBlocker : BaseBlocker() {
                 // A failed round loses one evaluation, not the observation.
                 containFeatureStep {
                     val date = TimeTools.getCurrentDate()
-                    val latest = dao.getStatsForDate(date).maxByOrNull { it.lastVisited }
+                    // A site beside the observed one stores time too. It goes through [onWebsiteBeside].
+                    val observed = lastWebsiteObservation
+                    val latest = dao.getStatsForDate(date)
+                        .filter {
+                            observed == null ||
+                                it.packageName == observed.packageName && it.urlIdentifier == observed.urlIdentifier
+                        }
+                        .maxByOrNull { it.lastVisited }
                     if (latest != null &&
                         latest.lastVisited > (EnforcementClock.nowMs() - 2500) &&
                         markSnapshotAsObserved(latest)
@@ -181,8 +188,9 @@ class KeywordBlocker : BaseBlocker() {
     }
 
     /**
-     * [packageName] shows [urlIdentifier] in a window beside the focused one. No time is counted for
-     * it, so this only closes a page whose limit is already used up. Can wait more than a second.
+     * [packageName] shows [urlIdentifier] in a window beside the focused one. Closes it when its limit
+     * is used up, and asks for no later check, which would replace the one of the focused site.
+     * Can wait more than a second.
      */
     @WorkerThread
     fun onWebsiteBeside(packageName: String, urlIdentifier: String) {
@@ -196,6 +204,10 @@ class KeywordBlocker : BaseBlocker() {
         lastBesideCheckMs = now
         blockIfUsedUp(matched, packageName, urlIdentifier, isBeside = true)
     }
+
+    /** The ids of the active groups with [urlIdentifier] in them. */
+    fun limitGroupsOf(urlIdentifier: String): Set<String> =
+        findMatchingGroups(urlIdentifier).mapTo(HashSet()) { it.id }
 
     private fun evaluateAndBlock(packageName: String, urlIdentifier: String) {
         val matched = findMatchingGroups(urlIdentifier)
