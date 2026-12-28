@@ -514,8 +514,7 @@ class WarningActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val now = EnforcementClock.nowMs()
-                val dayStartCalendar = Calendar.getInstance().apply {
-                    timeInMillis = now
+                val dayStartCalendar = EnforcementClock.calendar(now).apply {
                     set(Calendar.HOUR_OF_DAY, 0)
                     set(Calendar.MINUTE, 0)
                     set(Calendar.SECOND, 0)

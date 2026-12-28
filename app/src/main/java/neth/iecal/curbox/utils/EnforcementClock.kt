@@ -7,12 +7,18 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.Calendar
+import java.util.TimeZone
 import neth.iecal.curbox.CrashLogger
 
 /**
  * The time that app rules, focus sessions and their records, temporary breaks, the proceed limit and
- * the uninstall protection wait are enforced with, in epoch milliseconds. It does not carry a time
- * zone.
+ * the uninstall protection wait are enforced with, in epoch milliseconds. [nowMs] does not carry a
+ * time zone; [zone] is the one that goes with it.
  *
  * Within one boot it ignores changes to the device clock: it advances with elapsed realtime from
  * the value the clock had when this boot was first seen. After a reboot it follows the device
@@ -46,6 +52,21 @@ object EnforcementClock {
 
     /** Never throws. */
     fun nowMs(): Long = clock?.nowMs() ?: System.currentTimeMillis()
+
+    /** The zone that calendar days and times of day are read in. Never throws. */
+    fun zone(): ZoneId = try {
+        ZoneId.systemDefault()
+    } catch (_: Exception) {
+        // A device zone id that java.time does not know.
+        ZoneOffset.UTC
+    }
+
+    /** The date of [nowMs] in [zone]. Never throws. */
+    fun today(): LocalDate = Instant.ofEpochMilli(nowMs()).atZone(zone()).toLocalDate()
+
+    /** A new [Calendar] set to [atMs] in [zone]. Never throws. */
+    fun calendar(atMs: Long = nowMs()): Calendar =
+        Calendar.getInstance(TimeZone.getTimeZone(zone())).apply { timeInMillis = atMs }
 
     internal fun installForTest(replacement: BootAnchoredClock?) {
         clock = replacement

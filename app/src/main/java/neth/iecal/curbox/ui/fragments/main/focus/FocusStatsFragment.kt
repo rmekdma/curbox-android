@@ -146,7 +146,7 @@ class FocusStatsFragment : Fragment() {
     
     private fun updateWeeklyGraph(sessions: List<FocusStatsEntity>) {
         val days = mutableListOf<neth.iecal.curbox.ui.views.WeeklyBarGraphView.DayData>()
-        val cal = Calendar.getInstance().apply { timeInMillis = EnforcementClock.nowMs() }
+        val cal = EnforcementClock.calendar()
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
         cal.set(Calendar.SECOND, 0)
@@ -167,7 +167,7 @@ class FocusStatsFragment : Fragment() {
             
             val hours = totalMs / 3600000f
             
-            val c = Calendar.getInstance().apply { timeInMillis = dayStart }
+            val c = EnforcementClock.calendar(dayStart)
             days.add(neth.iecal.curbox.ui.views.WeeklyBarGraphView.DayData(
                 label = format.format(c.time),
                 value = hours,
@@ -192,7 +192,7 @@ class FocusStatsFragment : Fragment() {
         val sortedDesc = sessions.sortedByDescending { it.startTimeInMillis }
         
         var currentStreak = 0
-        val cal = Calendar.getInstance().apply { timeInMillis = EnforcementClock.nowMs() }
+        val cal = EnforcementClock.calendar()
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
         cal.set(Calendar.SECOND, 0)
@@ -200,8 +200,7 @@ class FocusStatsFragment : Fragment() {
         var expectedDayStart = cal.timeInMillis
 
         val uniqueDays = sortedDesc.map { 
-            val c = Calendar.getInstance()
-            c.timeInMillis = it.startTimeInMillis
+            val c = EnforcementClock.calendar(it.startTimeInMillis)
             c.set(Calendar.HOUR_OF_DAY, 0)
             c.set(Calendar.MINUTE, 0)
             c.set(Calendar.SECOND, 0)
