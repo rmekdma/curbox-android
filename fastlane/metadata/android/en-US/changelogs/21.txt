@@ -1,0 +1,7 @@
+Changing the clock or time zone no longer resets limits or ends focus mode early, unless the device restarts.
+In split screen, blocked sites close in both windows, and site time counts in both.
+Two apps from one group shown together now count once.
+Apps that are out of time stay blocked even if usage cannot be saved.
+Curbox locks again if you leave it while picking a file or scanning.
+Exported files and the date filter now use the days you picked.
+Turning the screen keeps what you were typing.
