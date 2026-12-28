@@ -4,6 +4,7 @@ import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.domain.apprules.GuardianExtraTimeGrantBasis
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -16,6 +17,42 @@ class GuardianSessionLifecycleTest {
     @Before
     fun setUp() {
         GuardianSessionRegistry.resetForTest()
+    }
+
+    @After
+    fun restoreDeviceClock() {
+        EnforcementClock.installForTest(null)
+        // 시작한 화면 수가 남으면 다음 class의 focus 판정이 달라진다.
+        GuardianSessionRegistry.resetForTest()
+    }
+
+    // 기기 시계는 멈춰 있고 부팅 뒤 흐른 시간만 간다. 시계를 뒤로 옮겨 만료를 미루는 경우다.
+    @Test
+    fun navigationTokenExpiresByEnforcementTimeWhileTheDeviceClockStandsStill() {
+        var elapsed = 60_000L
+        var anchor: ClockAnchor? = null
+        EnforcementClock.installForTest(
+            BootAnchoredClock(
+                { BootAnchoredClock.MIN_TRUSTED_WALL_MS }, { elapsed }, { 1 },
+                object : ClockAnchorStore {
+                    override fun update(decide: (ClockAnchor?) -> ClockAnchor?): ClockAnchor? =
+                        decide(anchor)?.also { anchor = it }
+                }
+            )
+        )
+        val session = GuardianSessionRegistry.session
+        assertTrue(session.authenticate("pwd", GuardianPassword.createCredential("pwd", iterations = 1)))
+        GuardianSessionRegistry.onActivityStarted(isCurboxActivity = true)
+
+        val fresh = GuardianSessionRegistry.issueInternalNavigationToken()
+        elapsed += 9_000L
+        assertTrue(GuardianSessionRegistry.consumeInternalNavigationToken(fresh))
+        assertTrue(session.isAuthenticated(hasPassword = true))
+
+        val stale = GuardianSessionRegistry.issueInternalNavigationToken()
+        elapsed += 11_000L
+        assertFalse(GuardianSessionRegistry.consumeInternalNavigationToken(stale))
+        assertFalse(session.isAuthenticated(hasPassword = true))
     }
 
     @Test
