@@ -184,7 +184,59 @@ class SiteLimitTest {
         assertEquals("Back would reach the other app", 0, service.backs.get())
     }
 
-    /** The time of a page beside the focused browser is not counted, but a used up limit still closes it. */
+    @Test
+    fun aSiteBesideAnAppThatIsNoBrowserUsesUpItsLimit() {
+        val beside = FakeBrowserWindow(2, CHROME, site)
+        onOpenSite(
+            limitMinutes = 1,
+            usedMs = 57_000L,
+            frontPackage = "neth.iecal.curbox.sitelimit.calculator",
+            windows = listOf(beside),
+            focusedWindow = null,
+            onTracker = { beside.sendChange(it) }
+        ) { service ->
+            assertTrue("Home was not pressed", waitFor(PAST_A_REGULAR_SAVE_MS) { service.homes.get() > 0 })
+        }
+    }
+
+    @Test
+    fun aSiteBesideAnotherBrowserUsesUpItsLimit() = usesUpTheLimitBeside(BRAVE)
+
+    @Test
+    fun aSiteInTheOtherWindowOfTheFocusedBrowserUsesUpItsLimit() = usesUpTheLimitBeside(CHROME)
+
+    private fun usesUpTheLimitBeside(besidePackage: String) = onOpenSite(
+        limitMinutes = 1,
+        usedMs = 50_000L,
+        frontPackage = CHROME,
+        windows = listOf(FakeBrowserWindow(1, CHROME, otherSite), FakeBrowserWindow(2, besidePackage, site)),
+        onTracker = { tracker -> FakeBrowserWindow(2, besidePackage, site).sendChange(tracker) }
+    ) { service ->
+        SystemClock.sleep(5_000L)
+        assertEquals("closed with time left", 0, service.homes.get())
+        assertTrue("Home was not pressed", waitFor(2 * PAST_A_REGULAR_SAVE_MS) { service.homes.get() > 0 })
+        assertEquals("Back would reach the focused window", 0, service.backs.get())
+    }
+
+    /** The limit is for the group, so its pages in two windows use it up no faster than one page. */
+    @Test
+    fun twoPagesOfOneGroupSideBySideAreCountedOnce() {
+        val windows = listOf(FakeBrowserWindow(1, CHROME, "$site/a"), FakeBrowserWindow(2, BRAVE, "$site/b"))
+        val startMs = SystemClock.elapsedRealtime()
+        onOpenSite(
+            limitMinutes = 5,
+            frontPackage = CHROME,
+            windows = windows,
+            onTracker = { tracker -> windows.forEach { it.sendChange(tracker) } }
+        ) {
+            SystemClock.sleep(2 * PAST_A_REGULAR_SAVE_MS)
+            val passedMs = SystemClock.elapsedRealtime() - startMs
+            val countedMs = groupTimeMs()
+            assertTrue("counted ${countedMs}ms of ${passedMs}ms", countedMs in PAST_A_REGULAR_SAVE_MS..passedMs)
+        }
+    }
+
+    /** A used up limit closes the page beside at once, before any more of its time is stored. */
     @Test
     fun aSiteBesideAnotherBrowserIsClosedWithHomeAndNoBack() = closesTheSiteBeside(BRAVE, BEFORE_THE_NEXT_REGULAR_SAVE_MS) { tracker, beside -> beside.sendChange(tracker) }
 
@@ -280,6 +332,7 @@ class SiteLimitTest {
         pictureInPictureSites: () -> Map<Int, String> = { emptyMap() },
         // With windows the site is open where they show it, and only [onTracker] reports it.
         windows: List<FakeBrowserWindow> = emptyList(),
+        focusedWindow: FakeBrowserWindow? = windows.firstOrNull(),
         onTracker: (WebsiteUsageTracker) -> Unit = {},
         onService: (RecordingService) -> Unit = {},
         // Seeds the stored time under the enforcement day, whatever day the code under test reads.
@@ -309,7 +362,7 @@ class SiteLimitTest {
                 }
             }
         }
-        val service = RecordingService(frontPackage, windows).also(onService)
+        val service = RecordingService(frontPackage, windows, focusedWindow).also(onService)
         val tracker = WebsiteUsageTracker()
         val blocker = KeywordBlocker()
         val observations = CoroutineScope(Dispatchers.IO)
@@ -354,13 +407,20 @@ class SiteLimitTest {
                 prefs.edit().remove("cooldown_${group.id}").putStringSet("cooldown_keys", keys).apply()
             }
             database.openHelper.writableDatabase
-                .execSQL("DELETE FROM website_stats WHERE urlIdentifier IN (?, ?)", arrayOf(site, otherSite))
+                .execSQL("DELETE FROM website_stats WHERE domain IN (?, ?)", arrayOf(site, otherSite))
             runBlocking {
                 dataStore.updateKeywordBlockerConfig { before.keywordBlockerConfig }
                 store.updateData { it.copy(isWebsiteUsageTrackingEnabled = before.isWebsiteUsageTrackingEnabled) }
             }
         }
     }
+
+    private fun groupTimeMs(): Long = database.openHelper.readableDatabase
+        .query("SELECT COALESCE(SUM(totalTime), 0) FROM website_stats WHERE domain = ?", arrayOf(site))
+        .use {
+            it.moveToFirst()
+            it.getLong(0)
+        }
 
     private suspend fun storeUsed(
         usedMs: Long,
@@ -393,12 +453,12 @@ class SiteLimitTest {
     }
 
     /**
-     * A service that is not connected, with [frontPackage] in front, in the first of [browserWindows]
-     * if any. It records the block screens and opens none.
+     * A service that is not connected, with [focusedWindow] in front, or else [frontPackage]. It records the block screens and opens none.
      */
     private class RecordingService(
         private val frontPackage: String,
-        @Volatile var browserWindows: List<FakeBrowserWindow>
+        @Volatile var browserWindows: List<FakeBrowserWindow>,
+        private val focusedWindow: FakeBrowserWindow?
     ) : BaseBlockingService() {
         val warnings = CopyOnWriteArrayList<Intent>()
         val homes = AtomicInteger()
@@ -433,12 +493,16 @@ class SiteLimitTest {
 
         @Suppress("DEPRECATION")
         override fun getRootInActiveWindow(): AccessibilityNodeInfo? =
-            browserWindows.firstOrNull()?.root() ?: AccessibilityNodeInfo.obtain().apply { packageName = frontPackage }
+            focusedWindow?.root() ?: object : AccessibilityNodeInfo() {
+                // Fake events have no window id either, and would pass for events of this window.
+                override fun getWindowId() = OTHER_APP_WINDOW_ID
+            }.apply { packageName = frontPackage }
     }
 
     private companion object {
         /** The tracker saves every 15 seconds on its own. A block before that comes from the limit's own check. */
         const val BEFORE_THE_NEXT_REGULAR_SAVE_MS = 12_000L
         const val PAST_A_REGULAR_SAVE_MS = 18_000L
+        const val OTHER_APP_WINDOW_ID = 99
     }
 }
