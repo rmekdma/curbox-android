@@ -52,6 +52,15 @@
                     android:layout_height="wrap_content"
                     android:orientation="vertical" />
 
+                <!-- The fixed width is what wraps the 48dp icons at four in a row. -->
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/approval_contributor_apps"
+                    android:layout_width="264dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:visibility="gone"
+                    app:chipSpacing="8dp" />
+
                 <ProgressBar
                     android:id="@+id/approval_confirmation_progress"
                     style="?android:attr/progressBarStyle"

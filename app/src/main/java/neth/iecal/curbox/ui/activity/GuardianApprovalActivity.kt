@@ -28,6 +28,8 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.BuildConfig
 import neth.iecal.curbox.R
@@ -60,9 +62,12 @@ import neth.iecal.curbox.plugins.PluginTimeAnswer
 import neth.iecal.curbox.plugins.PluginTimeNotExhausted
 import neth.iecal.curbox.plugins.PluginTimeOffer
 import neth.iecal.curbox.utils.GuardianExtraTimeGrantQueryFactory
+import neth.iecal.curbox.utils.GuardianContributorApp
+import neth.iecal.curbox.utils.GuardianContributorAppsQueryFactory
 import java.time.Duration
 import java.io.IOException
 import java.util.UUID
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -85,6 +90,14 @@ class GuardianApprovalActivity : AppCompatActivity() {
     private val grantQuery by lazy {
         GuardianExtraTimeGrantQueryFactory.create(applicationContext, dataStore)
     }
+    private val contributorAppsQuery by lazy {
+        GuardianContributorAppsQueryFactory.create(
+            applicationContext,
+            dataStore,
+            contributorAppLookupForTest.takeIf { BuildConfig.DEBUG }
+        )
+    }
+    private var contributorAppsLookup: Job? = null
     private val pluginRuntime by lazy { PluginRuntime(applicationContext) }
     private var offerPrefetchKey: String? = null
     private var offerPrefetch = emptyMap<String, Deferred<Pair<GuardianExtraTimeGrantBasis, PluginTimeAnswer?>?>>()
@@ -827,10 +840,64 @@ class GuardianApprovalActivity : AppCompatActivity() {
         binding.approvalCancel.setOnClickListener { navigateHomeAndFinish() }
         binding.approvalConfirmationRetry.setOnClickListener { retryApprovalConfirmation() }
         binding.approvalCancel.visibility = View.GONE
+        showContributorApps()
         renderConfirmationState()
         updateGuardianGrantButton()
         updateAccumulatedButton(selectedRuleId)
         startOfferPrefetch()
+    }
+
+    /**
+     * Replaces the icons with those of the current denial list. The earlier lookup is cancelled
+     * because a remaining denial keeps the request id, so its result could not be told apart.
+     */
+    private fun showContributorApps() {
+        contributorAppsLookup?.cancel()
+        binding.approvalContributorApps.removeAllViews()
+        val shownDenials = denials
+        contributorAppsLookup = lifecycleScope.launch {
+            val groups = try {
+                withContext(Dispatchers.IO) { contributorAppsQuery.groups(shownDenials) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                CrashLogger(applicationContext).logNonFatalError(error)
+                return@launch
+            }
+            groups.flatMap { it.apps }.forEach(::addContributorAppIcon)
+            updateContributorAppsVisibility()
+        }
+    }
+
+    private fun addContributorAppIcon(app: GuardianContributorApp) {
+        val size = (CONTRIBUTOR_ICON_DP * resources.displayMetrics.density).roundToInt()
+        val icon = ImageView(this).apply {
+            setImageDrawable(app.icon)
+            contentDescription = app.label
+            setOnClickListener { openContributorApp(app) }
+        }
+        binding.approvalContributorApps.addView(icon, ViewGroup.LayoutParams(size, size))
+    }
+
+    /** The screen closes by itself once the opened app is in front. */
+    private fun openContributorApp(app: GuardianContributorApp) {
+        if (!canHandleCallbacks() || isConfirmationUiBlocking() || grantInProgress) return
+        try {
+            startActivity(app.launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (error: Exception) {
+            CrashLogger(applicationContext).logNonFatalError(error)
+            binding.approvalContributorApps.removeAllViews()
+            updateContributorAppsVisibility()
+        }
+    }
+
+    private fun updateContributorAppsVisibility() {
+        val apps = binding.approvalContributorApps
+        apps.visibility = if (apps.childCount == 0 || isConfirmationUiBlocking()) {
+            View.GONE
+        } else {
+            View.VISIBLE
+        }
     }
 
     private fun startOfferPrefetch() {
@@ -1813,6 +1880,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
             View.GONE
         }
         binding.approvalChoices.visibility = if (blocked) View.GONE else View.VISIBLE
+        updateContributorAppsVisibility()
         if (blocked) {
             binding.approvalAddTime.visibility = View.GONE
             binding.approvalUseAccumulatedTime.visibility = View.GONE
@@ -1923,6 +1991,12 @@ class GuardianApprovalActivity : AppCompatActivity() {
 
     companion object {
         @Volatile internal var launchIntentLookupForTest: ((String) -> Intent?)? = null
+
+        /** Replaces the installed app lookup for contributor app icons. Debug builds only. */
+        @Volatile internal var contributorAppLookupForTest:
+            ((String) -> GuardianContributorApp?)? = null
+
+        private const val CONTRIBUTOR_ICON_DP = 48
 
         /** One token for each process, so a recreated screen sends the same one. */
         private val screenProcess = Binder()

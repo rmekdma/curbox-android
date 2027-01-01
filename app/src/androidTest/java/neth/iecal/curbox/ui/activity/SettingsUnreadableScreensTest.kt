@@ -126,7 +126,8 @@ class SettingsUnreadableScreensTest {
                     R.id.approval_add_time,
                     R.id.approval_use_accumulated_time,
                     R.id.approval_skip_rule,
-                    R.id.approval_confirmation_retry
+                    R.id.approval_confirmation_retry,
+                    R.id.approval_contributor_apps
                 ).forEach { id -> assertEquals(View.GONE, it.findViewById<View>(id).visibility) }
             }
             assertArrayEquals(broken, settingsFile.readBytes())
