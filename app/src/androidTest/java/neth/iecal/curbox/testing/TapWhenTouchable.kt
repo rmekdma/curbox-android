@@ -3,6 +3,7 @@ package neth.iecal.curbox.testing
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import androidx.test.espresso.Espresso.closeSoftKeyboard
 import androidx.test.espresso.ViewInteraction
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.platform.app.InstrumentationRegistry
@@ -13,8 +14,12 @@ import androidx.test.platform.app.InstrumentationRegistry
  * Android drops a touch on a window that is still fading in, and Espresso does not wait for that
  * animation. The dropped press then stays down, and the system refuses every injected touch after
  * it, in later tests as well.
+ *
+ * Closes the keyboard first. On a screen lying on its side the keyboard covers the whole screen, so
+ * it would take the touch meant for a button of a dialog that has a text field.
  */
 fun ViewInteraction.tapWhenTouchable() {
+    closeSoftKeyboard()
     val center = IntArray(2)
     check { view, notFound ->
         if (notFound != null) throw notFound
