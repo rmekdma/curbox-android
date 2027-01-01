@@ -1,0 +1,3 @@
+When an app is blocked until you spend time in other apps, the guardian screen now shows the icons of those apps.
+Tap an icon to open that app right away.
+Apps that are locked or cannot be opened are left out.

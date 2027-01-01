@@ -60,8 +60,8 @@ android {
         applicationId = "neth.iecal.curbox"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "v4.4.3"
+        versionCode = 22
+        versionName = "v4.4.4"
         testInstrumentationRunner = "neth.iecal.curbox.testing.CurboxTestRunner"
         resValue("string", "app_name", "Curbox")
         resValue("string", "app_blocker_service_label", "Curbox App Blocker")
