@@ -5,7 +5,7 @@
     1. Backs up original settings.json from device using device-test-common.
     2. Injects test AppRule configuration requiring 1 minute of contributor app usage.
     3. Launches target app and verifies GuardianApprovalActivity blocks it with '사용 조건 미달' (Step 1).
-    4. Launches the selected contributor app and maintains foreground for 70s to accumulate usage (Step 2).
+    4. Taps the contributor app icon on the guardian screen and keeps that app in front for 70s to accumulate usage (Step 2).
     5. Returns to home screen and waits 2s to flush usage session (Step 3).
     6. Relaunches target app and verifies it is unblocked and running in foreground (Step 4).
     7. Restores original settings.json and cleans up (Step 5).
@@ -15,7 +15,6 @@ param(
     [string]$TargetPackage = "com.woodenpharm.choseonggacha",
     [string]$TargetActivity = "",
     [string]$ContributorPackage = "com.initialcoms.ridi",
-    [string]$ContributorActivity = "",
     [int]$UsageWaitSeconds = 70
 )
 
@@ -58,6 +57,8 @@ try {
 
     Write-Step "1-2. Launching Target App ($TargetPackage) - Expecting Block (GuardianApprovalActivity)..."
     adb shell "am force-stop $TargetPackage" | Out-Null
+    # Stopped before the guardian screen opens, so only its icon can bring the app to the front.
+    adb shell "am force-stop $ContributorPackage" | Out-Null
     Start-Sleep -Seconds 1
     $denialSinceMs = Get-TestDeviceEpochTimeMs
     Start-TestApp -PackageName $TargetPackage -ActivityName $TargetActivity
@@ -90,21 +91,39 @@ try {
         $passedAll = $false
     }
 
-    Write-Step "2. Launching Contributor App ($ContributorPackage) and holding foreground for ${UsageWaitSeconds}s..."
-    adb shell "am force-stop $TargetPackage" | Out-Null
-    adb shell "am force-stop $ContributorPackage" | Out-Null
-    Start-Sleep -Milliseconds 500
+    Write-Step "2. Opening Contributor App ($ContributorPackage) from its guardian screen icon and holding foreground for ${UsageWaitSeconds}s..."
+    # The icons load after the screen opens. Never start the app another way: the icon is under test.
+    $iconWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        $icons = @(Get-ContributorAppIcons -Xml (Dump-UI))
+        if ($icons.Count -eq 0) { Start-Sleep -Milliseconds 500 }
+    } while ($icons.Count -eq 0 -and $iconWatch.Elapsed.TotalSeconds -lt 10)
+    if ($icons.Count -ne 1) {
+        throw "Expected one contributor app icon on the guardian screen, found $($icons.Count)."
+    }
+    Write-Success "Guardian screen shows the contributor app icon '$($icons[0].Label)'."
+    Invoke-TestDeviceShell -Command "input tap $($icons[0].X) $($icons[0].Y)"
 
-    Start-TestApp -PackageName $ContributorPackage -ActivityName $ContributorActivity
-    Start-Sleep -Seconds 2
-
-    $contribFocus = Assert-WindowFocus -ExpectedActivity $ContributorPackage -PassThru
+    $contribFocus = Wait-ForWindowFocus -ExpectedActivity ([regex]::Escape("$ContributorPackage/")) -TimeoutSeconds 10
     Write-Host "Contributor Focused Window/App: $($contribFocus.RawFocus)"
-    if ($contribFocus.Success) {
-        Write-Success "Contributor app is running in foreground."
-    } else {
-        Write-Fail "Contributor app is NOT focused."
+    if (-not $contribFocus.Success) {
+        throw "Tapping the icon did not bring $ContributorPackage to the front."
+    }
+    Write-Success "The icon opened the contributor app."
+
+    $closeWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        $guardian = Get-ActivityTaskStateFromDump `
+            -Dump (Get-TestDeviceShellOutput -Command "dumpsys activity activities") `
+            -PackageName "neth.iecal.curbox.debug" `
+            -ActivityName "neth.iecal.curbox.ui.activity.GuardianApprovalActivity"
+        if ($guardian) { Start-Sleep -Milliseconds 250 }
+    } while ($guardian -and $closeWatch.Elapsed.TotalSeconds -lt 10)
+    if ($guardian) {
+        Write-Fail "The guardian screen is still open (state=$($guardian.State))."
         $passedAll = $false
+    } else {
+        Write-Success "The guardian screen closed by itself."
     }
 
     Write-Host "Accumulating usage for $UsageWaitSeconds seconds (monitoring 20s heartbeats)..." -ForegroundColor Cyan

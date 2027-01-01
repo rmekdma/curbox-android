@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.drawable.GradientDrawable
 import android.app.KeyguardManager
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -26,8 +27,12 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Lifecycle
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.google.android.material.chip.ChipGroup
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.BuildConfig
 import neth.iecal.curbox.R
@@ -60,9 +65,12 @@ import neth.iecal.curbox.plugins.PluginTimeAnswer
 import neth.iecal.curbox.plugins.PluginTimeNotExhausted
 import neth.iecal.curbox.plugins.PluginTimeOffer
 import neth.iecal.curbox.utils.GuardianExtraTimeGrantQueryFactory
+import neth.iecal.curbox.utils.GuardianContributorApp
+import neth.iecal.curbox.utils.GuardianContributorAppsQueryFactory
 import java.time.Duration
 import java.io.IOException
 import java.util.UUID
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -85,6 +93,14 @@ class GuardianApprovalActivity : AppCompatActivity() {
     private val grantQuery by lazy {
         GuardianExtraTimeGrantQueryFactory.create(applicationContext, dataStore)
     }
+    private val contributorAppsQuery by lazy {
+        GuardianContributorAppsQueryFactory.create(
+            applicationContext,
+            dataStore,
+            contributorAppLookupForTest.takeIf { BuildConfig.DEBUG }
+        )
+    }
+    private var contributorAppsLookup: Job? = null
     private val pluginRuntime by lazy { PluginRuntime(applicationContext) }
     private var offerPrefetchKey: String? = null
     private var offerPrefetch = emptyMap<String, Deferred<Pair<GuardianExtraTimeGrantBasis, PluginTimeAnswer?>?>>()
@@ -827,10 +843,97 @@ class GuardianApprovalActivity : AppCompatActivity() {
         binding.approvalCancel.setOnClickListener { navigateHomeAndFinish() }
         binding.approvalConfirmationRetry.setOnClickListener { retryApprovalConfirmation() }
         binding.approvalCancel.visibility = View.GONE
+        showContributorApps()
         renderConfirmationState()
         updateGuardianGrantButton()
         updateAccumulatedButton(selectedRuleId)
         startOfferPrefetch()
+    }
+
+    /**
+     * Replaces the icons with those of the current denial list. The earlier lookup is cancelled
+     * because a remaining denial keeps the request id, so its result could not be told apart.
+     */
+    private fun showContributorApps() {
+        contributorAppsLookup?.cancel()
+        binding.approvalContributorAppGroups.removeAllViews()
+        val shownDenials = denials
+        contributorAppsLookup = lifecycleScope.launch {
+            val groups = try {
+                withContext(Dispatchers.IO) { contributorAppsQuery.groups(shownDenials) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                CrashLogger(applicationContext).logNonFatalError(error)
+                return@launch
+            }
+            // A box only tells groups apart, so a single group has none.
+            val boxed = groups.size > 1
+            groups.forEachIndexed { index, group ->
+                addContributorAppGroup(group.apps, index.takeIf { boxed })
+            }
+            updateContributorAppsVisibility()
+        }
+    }
+
+    /** [boxIndex] picks the box colour, and null shows the icons without a box. */
+    private fun addContributorAppGroup(apps: List<GuardianContributorApp>, boxIndex: Int?) {
+        val icons = ChipGroup(this).apply { setChipSpacing(dp(CONTRIBUTOR_SPACING_DP)) }
+        if (boxIndex != null) {
+            val padding = dp(CONTRIBUTOR_BOX_PADDING_DP)
+            icons.setPadding(padding, padding, padding, padding)
+            icons.background = GradientDrawable().apply {
+                cornerRadius = dp(CONTRIBUTOR_BOX_CORNER_DP).toFloat()
+                setColor(
+                    MaterialColors.getColor(
+                        icons,
+                        CONTRIBUTOR_BOX_COLORS[boxIndex % CONTRIBUTOR_BOX_COLORS.size]
+                    )
+                )
+                // The fill alone can look the same as the card or as the box next to it.
+                setStroke(
+                    dp(CONTRIBUTOR_BOX_STROKE_DP),
+                    MaterialColors.getColor(
+                        icons, com.google.android.material.R.attr.colorOutline
+                    )
+                )
+            }
+        }
+        apps.forEach { addContributorAppIcon(icons, it) }
+        binding.approvalContributorAppGroups.addView(icons)
+    }
+
+    private fun addContributorAppIcon(group: ChipGroup, app: GuardianContributorApp) {
+        val size = dp(CONTRIBUTOR_ICON_DP)
+        val icon = ImageView(this).apply {
+            setImageDrawable(app.icon)
+            contentDescription = app.label
+            setOnClickListener { openContributorApp(app) }
+        }
+        group.addView(icon, ViewGroup.LayoutParams(size, size))
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+
+    /** The screen closes by itself once the opened app is in front. */
+    private fun openContributorApp(app: GuardianContributorApp) {
+        if (!canHandleCallbacks() || isConfirmationUiBlocking() || grantInProgress) return
+        try {
+            startActivity(app.launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (error: Exception) {
+            CrashLogger(applicationContext).logNonFatalError(error)
+            binding.approvalContributorAppGroups.removeAllViews()
+            updateContributorAppsVisibility()
+        }
+    }
+
+    private fun updateContributorAppsVisibility() {
+        val empty = binding.approvalContributorAppGroups.childCount == 0
+        binding.approvalContributorApps.visibility = if (empty || isConfirmationUiBlocking()) {
+            View.GONE
+        } else {
+            View.VISIBLE
+        }
     }
 
     private fun startOfferPrefetch() {
@@ -1813,6 +1916,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
             View.GONE
         }
         binding.approvalChoices.visibility = if (blocked) View.GONE else View.VISIBLE
+        updateContributorAppsVisibility()
         if (blocked) {
             binding.approvalAddTime.visibility = View.GONE
             binding.approvalUseAccumulatedTime.visibility = View.GONE
@@ -1923,6 +2027,22 @@ class GuardianApprovalActivity : AppCompatActivity() {
 
     companion object {
         @Volatile internal var launchIntentLookupForTest: ((String) -> Intent?)? = null
+
+        /** Replaces the installed app lookup for contributor app icons. Debug builds only. */
+        @Volatile internal var contributorAppLookupForTest:
+            ((String) -> GuardianContributorApp?)? = null
+
+        // The 264dp width in the layout follows from these three sizes.
+        private const val CONTRIBUTOR_ICON_DP = 48
+        private const val CONTRIBUTOR_SPACING_DP = 8
+        private const val CONTRIBUTOR_BOX_PADDING_DP = 4
+        private const val CONTRIBUTOR_BOX_CORNER_DP = 16
+        private const val CONTRIBUTOR_BOX_STROKE_DP = 1
+        private val CONTRIBUTOR_BOX_COLORS = intArrayOf(
+            com.google.android.material.R.attr.colorPrimaryContainer,
+            com.google.android.material.R.attr.colorSecondaryContainer,
+            com.google.android.material.R.attr.colorTertiaryContainer
+        )
 
         /** One token for each process, so a recreated screen sends the same one. */
         private val screenProcess = Binder()

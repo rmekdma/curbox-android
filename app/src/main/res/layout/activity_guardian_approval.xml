@@ -52,6 +52,29 @@
                     android:layout_height="wrap_content"
                     android:orientation="vertical" />
 
+                <HorizontalScrollView
+                    android:id="@+id/approval_contributor_apps"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:visibility="gone">
+
+                    <!-- A scroll view ignores its child's width, so this frame passes it on. -->
+                    <FrameLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content">
+
+                        <!-- The fixed width is what wraps the 48dp icons at four in a row. -->
+                        <com.google.android.material.chip.ChipGroup
+                            android:id="@+id/approval_contributor_app_groups"
+                            android:layout_width="264dp"
+                            android:layout_height="wrap_content"
+                            app:chipSpacing="8dp" />
+
+                    </FrameLayout>
+
+                </HorizontalScrollView>
+
                 <ProgressBar
                     android:id="@+id/approval_confirmation_progress"
                     style="?android:attr/progressBarStyle"
