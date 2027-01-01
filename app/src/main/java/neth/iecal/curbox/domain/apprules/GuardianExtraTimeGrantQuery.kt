@@ -34,7 +34,7 @@ interface GuardianExtraTimeGrantQuery {
 }
 
 /** [EnforcementClock] as a [Clock]. */
-private class EnforcementJavaClock(private val zone: ZoneId) : Clock() {
+internal class EnforcementJavaClock(private val zone: ZoneId) : Clock() {
     override fun getZone(): ZoneId = zone
     override fun withZone(zone: ZoneId): Clock = EnforcementJavaClock(zone)
     override fun millis(): Long = EnforcementClock.nowMs()

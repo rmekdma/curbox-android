@@ -5,6 +5,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import neth.iecal.curbox.CrashLogger
+import neth.iecal.curbox.data.db.AppDatabase
+import neth.iecal.curbox.data.db.RoomCurrentUseDaySessionRepository
+import neth.iecal.curbox.domain.apprules.AppRulePackageScopeReader
 import neth.iecal.curbox.domain.apprules.GuardianContributorAppsQuery
 
 /** What the guardian screen needs to show and open one contributor app. */
@@ -23,8 +26,13 @@ object GuardianContributorAppsQueryFactory {
         appLookup: ((String) -> GuardianContributorApp?)? = null
     ): GuardianContributorAppsQuery<GuardianContributorApp> {
         val appContext = context.applicationContext
+        val database = AppDatabase.getInstance(appContext)
         return GuardianContributorAppsQuery(
             effectiveSettings = dataStore.settings,
+            sessionRepository = RoomCurrentUseDaySessionRepository(
+                database.foregroundSessionDao()
+            ),
+            packageScopeReader = AppRulePackageScopeReader.fromContext(appContext),
             appLookup = appLookup ?: { packageName -> installedApp(appContext, packageName) }
         )
     }
