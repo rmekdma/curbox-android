@@ -190,17 +190,23 @@ class GuardianContributorAppsQueryTest {
         )
     }
 
+    /** The denying rule itself covers all apps and opens only after ten minutes of math. */
     @Test
-    fun anAllAppsRuleLocksContributorAppsUnlessTheyAreExcluded() {
+    fun anAllAppsRuleLocksItsOwnContributorAppsUnlessTheyAreExcluded() {
         val denial = denial(unmet = listOf("math"))
-        val excluded = ALL_APPS_LOCK.copy(
+        val allApps = RULE.copy(
+            scope = AppRuleScope(includeAllApps = true),
+            contributorGroupConditionMinutes = mapOf("math" to 10L),
+            allowedMinutes = 30L
+        )
+        val excluded = allApps.copy(
             scope = AppRuleScope(includeAllApps = true, excludedGroupIds = setOf("math"))
         )
 
-        assertEquals(NOTHING, shownApps(denial, rules = listOf(RULE, ALL_APPS_LOCK)))
+        assertEquals(NOTHING, shownApps(denial, rule = allApps))
         assertEquals(
             listOf("math" to listOf("math.a", "math.b")),
-            shownApps(denial, rules = listOf(RULE, excluded))
+            shownApps(denial, rule = excluded)
         )
     }
 
