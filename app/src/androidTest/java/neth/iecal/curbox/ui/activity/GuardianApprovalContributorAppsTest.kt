@@ -11,6 +11,7 @@ import android.graphics.drawable.ColorDrawable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.widget.RadioGroup
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -251,6 +252,37 @@ class GuardianApprovalContributorAppsTest {
             assertTrue(heldReturned.await(5, TimeUnit.SECONDS))
 
             assertIconsStay(scenario, listOf(ENGLISH_APP))
+        }
+    }
+
+    @Test
+    fun selectingAnotherDenyingRuleLeavesTheIconsAsTheyAre() {
+        val otherRuleId = "$ruleId-other"
+        val snapshot = runBlocking { dataStore.settings.first() }.appRuleSnapshot
+        val otherRule = snapshot.appRules.single { it.id == ruleId }
+            .copy(id = otherRuleId, contributorGroupIds = linkedSetOf("$ruleId-english"))
+        assertTrue(runBlocking {
+            dataStore.updateAppRuleSnapshot(
+                snapshot.copy(appRules = snapshot.appRules + otherRule).normalized()
+            )
+        })
+        useApps()
+        val intent = AppRuleBlocker.createGuardianApprovalIntent(
+            context = context,
+            packageName = context.packageName,
+            denials = denials("math") + denials("english").map { it.copy(ruleId = otherRuleId) }
+        )
+        ActivityScenario.launch<GuardianApprovalActivity>(intent).use { scenario ->
+            awaitIcons(scenario, MATH_APPS + ENGLISH_APP)
+
+            scenario.onActivity { activity ->
+                val choices = activity.findViewById<RadioGroup>(R.id.approval_choices)
+                val other = choices.getChildAt(1)
+                other.performClick()
+                assertEquals(other.id, choices.checkedRadioButtonId)
+            }
+
+            assertIconsStay(scenario, MATH_APPS + ENGLISH_APP)
         }
     }
 

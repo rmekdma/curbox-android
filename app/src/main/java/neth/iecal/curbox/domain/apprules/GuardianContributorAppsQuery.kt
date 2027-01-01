@@ -25,9 +25,8 @@ class GuardianContributorAppsQuery<A : Any>(
      */
     suspend fun groups(denials: List<AppRuleGuardianDenial>): List<GuardianContributorAppGroup<A>> {
         val snapshot = effectiveSettings.first().appRuleSnapshot
-        // Several rules denying together is not handled yet, so each is a task nothing can do.
-        val tasks = denials.singleOrNull()?.let { tasksFor(it, snapshot) }
-            ?: listOf(emptyList())
+        // Every denying rule has to be lifted, so their tasks are decided together.
+        val tasks = denials.flatMap { tasksFor(it, snapshot) }
         val opened = mutableMapOf<String, GuardianContributorAppGroup<A>>()
         tasks.forEach { task ->
             val openable = task.mapNotNull { openableGroup(it, snapshot) }
@@ -53,11 +52,25 @@ class GuardianContributorAppsQuery<A : Any>(
         // DenialReason calls a missing group an unmet condition, so this has to be checked first.
         if (rule.restConfig != null || !groupIds.containsAll(contributorIds)) return nothingToDo
 
-        val reason = DenialReason.of(denial) as? DenialReason.ConditionsNotMet ?: return nothingToDo
-        val unmetIds = reason.conditions.filterNot { it.isTotalCondition }.map { it.conditionId }
-        return contributorIds.filter { it in unmetIds }
-            .map { listOf(it) }
-            .ifEmpty { nothingToDo }
+        val anyContributor = listOf(contributorIds.toList())
+        return when (val reason = DenialReason.of(denial)) {
+            is DenialReason.ConditionsNotMet -> {
+                val unmetIds = reason.conditions.filterNot { it.isTotalCondition }
+                    .map { it.conditionId }
+                // With only the total condition short, time in any contributor group counts.
+                if (unmetIds.isEmpty()) {
+                    anyContributor
+                } else {
+                    contributorIds.filter { it in unmetIds }
+                        .map { listOf(it) }
+                        .ifEmpty { nothingToDo }
+                }
+            }
+            // Using contributor apps earns more time.
+            is DenialReason.TimeExhausted ->
+                if (denial.earnedAllowanceEnabled) anyContributor else nothingToDo
+            is DenialReason.Other -> nothingToDo
+        }
     }
 
     private fun openableGroup(

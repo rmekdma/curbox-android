@@ -74,29 +74,110 @@ class GuardianContributorAppsQueryTest {
     }
 
     @Test
-    fun reasonsThisDoesNotHandleYetShowNothing() {
-        assertEquals(NOTHING, shownApps(denial(totalUnmet = true, met = listOf("math"))))
-        assertEquals(NOTHING, shownApps(denial(exhausted = true)))
-        assertEquals(NOTHING, shownApps(denial(exhausted = true, unmet = listOf("math"))))
-        assertEquals(NOTHING, shownApps(denial()))
+    fun onlyTheTotalConditionFallingShortShowsEveryContributorGroup() {
+        val shown = shownApps(denial(totalUnmet = true, met = listOf("math")))
+
+        assertEquals(ALL_GROUPS, shown)
     }
 
     @Test
-    fun severalDenyingRulesShowNothingYet() {
-        val denial = denial(unmet = listOf("math"))
+    fun aTotalShortfallSkipsAGroupWithNoAppToOpen() {
+        val shown = shownApps(denial(totalUnmet = true), unopenable = setOf("english.a"))
 
-        assertEquals(NOTHING, shownApps(denial, denial.copy(ruleId = "other")))
+        assertEquals(listOf("math", "science"), shown.map { it.first })
+    }
+
+    @Test
+    fun anExhaustedAllowanceShowsEveryContributorGroupOnlyWhenItCanBeEarned() {
+        assertEquals(ALL_GROUPS, shownApps(denial(exhausted = true, earnedAllowance = true)))
+        assertEquals(NOTHING, shownApps(denial(exhausted = true)))
+        assertEquals(NOTHING, shownApps(denial(exhausted = true, unmet = listOf("math"))))
+    }
+
+    /** The denial text names the short group here, so the icons follow it. */
+    @Test
+    fun anEarnableAllowanceWithAShortGroupShowsThatGroup() {
+        val shown = shownApps(
+            denial(exhausted = true, earnedAllowance = true, unmet = listOf("math"))
+        )
+
+        assertEquals(listOf("math"), shown.map { it.first })
+    }
+
+    @Test
+    fun anyOtherReasonShowsNothing() {
+        assertEquals(NOTHING, shownApps(denial()))
+        assertEquals(NOTHING, shownApps(denial(earnedAllowance = true, met = listOf("math"))))
+    }
+
+    @Test
+    fun nothingIsShownWhenOneDenyingRuleCannotBeLiftedWithApps() {
+        val liftable = denial(unmet = listOf("math"))
+        val stuck = denial(exhausted = true, ruleId = OTHER_RULE.id)
+        val rules = listOf(RULE, OTHER_RULE)
+
+        assertEquals(listOf("math"), shownApps(liftable, rules = rules).map { it.first })
+        assertEquals(NOTHING, shownApps(liftable, stuck, rules = rules))
+        assertEquals(NOTHING, shownApps(stuck, liftable, rules = rules))
+    }
+
+    @Test
+    fun nothingIsShownWhenOneDenyingRuleHasNoAppToOpen() {
+        val math = denial(unmet = listOf("math"))
+        val english = denial(unmet = listOf("english"), ruleId = OTHER_RULE.id)
+        val rules = listOf(RULE, OTHER_RULE)
+
+        assertEquals(
+            listOf("math", "english"),
+            shownApps(math, english, rules = rules).map { it.first }
+        )
+        assertEquals(
+            NOTHING,
+            shownApps(math, english, rules = rules, unopenable = setOf("english.a"))
+        )
+    }
+
+    /** The rules are stored in the other order, so only the denial order can give this result. */
+    @Test
+    fun groupsOfSeveralRulesAppearOnceInDenialThenRuleOrder() {
+        val first = RULE.copy(contributorGroupIds = linkedSetOf("science", "english"))
+        val second = OTHER_RULE.copy(contributorGroupIds = linkedSetOf("english", "math"))
+
+        val shown = shownApps(
+            denial(totalUnmet = true),
+            denial(totalUnmet = true, ruleId = second.id),
+            rules = listOf(second, first)
+        )
+
+        assertEquals(listOf("science", "english", "math"), shown.map { it.first })
+    }
+
+    @Test
+    fun anAppInSeveralGroupsIsShownInEach() {
+        val groups = listOf(
+            AppRuleAppGroup("math", "Math", listOf("shared", "math.a")),
+            AppRuleAppGroup("english", "English", listOf("shared")),
+            AppRuleAppGroup("science", "Science", listOf("science.a"))
+        )
+
+        val shown = shownApps(denial(unmet = listOf("math", "english")), groups = groups)
+
+        assertEquals(
+            listOf("math" to listOf("shared", "math.a"), "english" to listOf("shared")),
+            shown
+        )
     }
 
     /** Groups and apps in the order shown. The app value is just the package name here. */
     private fun shownApps(
         vararg denials: AppRuleGuardianDenial,
         rule: AppRule = RULE,
+        rules: List<AppRule> = listOf(rule),
         groups: List<AppRuleAppGroup> = GROUPS,
         unopenable: Set<String> = emptySet()
     ): List<Pair<String, List<String>>> = runBlocking {
         val settings = Settings(
-            appRuleSnapshot = AppRuleSnapshot(appGroups = groups, appRules = listOf(rule))
+            appRuleSnapshot = AppRuleSnapshot(appGroups = groups, appRules = rules)
         )
         GuardianContributorAppsQuery(MutableStateFlow(settings)) { packageName ->
             packageName.takeUnless { it in unopenable }
@@ -108,11 +189,13 @@ class GuardianContributorAppsQueryTest {
         met: List<String> = emptyList(),
         totalUnmet: Boolean = false,
         ruleId: String = RULE.id,
-        exhausted: Boolean = false
+        exhausted: Boolean = false,
+        earnedAllowance: Boolean = false
     ) = AppRuleGuardianDenial(
         ruleId = ruleId,
         ruleName = "Games",
         isAllowanceExhausted = exhausted,
+        earnedAllowanceEnabled = earnedAllowance,
         conditionProgresses = buildList {
             if (totalUnmet) {
                 add(progress(AppRuleConditionProgress.CONDITION_ID_TOTAL, 0L).copy(isTotalCondition = true))
@@ -131,6 +214,11 @@ class GuardianContributorAppsQueryTest {
     private companion object {
         const val MINUTE = 60_000L
         val NOTHING = emptyList<Pair<String, List<String>>>()
+        val ALL_GROUPS = listOf(
+            "math" to listOf("math.a", "math.b"),
+            "english" to listOf("english.a"),
+            "science" to listOf("science.a")
+        )
         val GROUPS = listOf(
             AppRuleAppGroup("math", "Math", listOf("math.a", "math.b")),
             AppRuleAppGroup("english", "English", listOf("english.a")),
@@ -142,5 +230,6 @@ class GuardianContributorAppsQueryTest {
             contributorGroupIds = linkedSetOf("math", "english", "science"),
             usageConditionEnabled = true
         )
+        val OTHER_RULE = RULE.copy(id = "videos", name = "Videos")
     }
 }
