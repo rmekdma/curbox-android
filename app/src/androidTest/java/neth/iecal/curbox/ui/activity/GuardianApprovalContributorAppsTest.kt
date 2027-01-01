@@ -63,7 +63,8 @@ import org.junit.runner.RunWith
 
 /**
  * The contributor app icons of the guardian screen. The app lookup is replaced, so no test depends
- * on which apps the device has. The test answers for the service itself.
+ * on which apps the device has, except the test of the installed app lookup, which uses Curbox
+ * itself. The test answers for the service itself.
  */
 @RunWith(AndroidJUnit4::class)
 class GuardianApprovalContributorAppsTest {
