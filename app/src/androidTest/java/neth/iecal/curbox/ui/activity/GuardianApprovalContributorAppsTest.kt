@@ -34,6 +34,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.R
@@ -42,11 +43,13 @@ import neth.iecal.curbox.data.models.AppRule
 import neth.iecal.curbox.data.models.AppRuleAppGroup
 import neth.iecal.curbox.data.models.AppRuleConditionProgress
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
+import neth.iecal.curbox.data.models.AppRuleSnapshot
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.testing.AwakeScreenRule
 import neth.iecal.curbox.testing.ScreenWidth
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.GuardianContributorApp
+import neth.iecal.curbox.utils.GuardianContributorAppsQueryFactory
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -75,7 +78,9 @@ class GuardianApprovalContributorAppsTest {
     private val ruleId = "contributor-apps-${UUID.randomUUID()}"
     private val confirmationRequests = LinkedBlockingQueue<Intent>()
     private val heldLookups = mutableListOf<CountDownLatch>()
-    private lateinit var originalSettings: Settings
+    /** Set just before this test first writes settings, so a skipped test writes nothing back. */
+    private var settingsToRestore: Settings? = null
+    private var serviceRegistered = false
 
     private val fakeService = object : BroadcastReceiver() {
         override fun onReceive(received: Context?, intent: Intent?) {
@@ -102,7 +107,7 @@ class GuardianApprovalContributorAppsTest {
 
     @Before
     fun seedRuleAndService() {
-        originalSettings = runBlocking { dataStore.settings.first() }
+        val originalSettings = runBlocking { dataStore.settings.first() }
         assumeTrue(
             "This UI test requires an unset guardian PIN",
             !originalSettings.guardianAuthConfig.isConfigured
@@ -124,15 +129,10 @@ class GuardianApprovalContributorAppsTest {
             contributorGroupIds = groups.mapTo(linkedSetOf()) { it.id },
             usageConditionEnabled = true
         )
-        val snapshot = originalSettings.appRuleSnapshot
-        assertTrue(runBlocking {
-            dataStore.updateAppRuleSnapshot(
-                snapshot.copy(
-                    appGroups = snapshot.appGroups + groups,
-                    appRules = snapshot.appRules + rule
-                ).normalized()
-            )
-        })
+        settingsToRestore = originalSettings
+        updateSnapshot {
+            it.copy(appGroups = it.appGroups + groups, appRules = it.appRules + rule)
+        }
         ContextCompat.registerReceiver(
             context,
             fakeService,
@@ -143,18 +143,38 @@ class GuardianApprovalContributorAppsTest {
             },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+        serviceRegistered = true
     }
 
     @After
     fun restore() {
         heldLookups.forEach { it.countDown() }
         GuardianApprovalActivity.contributorAppLookupForTest = null
-        if (!::originalSettings.isInitialized || originalSettings.guardianAuthConfig.isConfigured) return
-        runCatching { context.unregisterReceiver(fakeService) }
+        if (serviceRegistered) context.unregisterReceiver(fakeService)
+        val original = settingsToRestore ?: return
         runBlocking {
-            assertTrue(dataStore.writeAppRuleOverrideState("", originalSettings.appRuleOverrideState))
-            assertTrue(dataStore.updateAppRuleSnapshot(originalSettings.appRuleSnapshot))
+            assertTrue(dataStore.writeAppRuleOverrideState("", original.appRuleOverrideState))
+            assertTrue(dataStore.updateAppRuleSnapshot(original.appRuleSnapshot))
         }
+    }
+
+    @Test
+    fun theInstalledAppLookupDescribesAnInstalledAppAndSkipsAMissingOne() {
+        setMathApps(listOf(context.packageName, "missing.$ruleId"))
+        val query = GuardianContributorAppsQueryFactory.create(context, dataStore)
+
+        val app = runBlocking { query.groups(denials("math")) }.single().apps.single()
+
+        val packageManager = context.packageManager
+        assertEquals(
+            context.applicationInfo.loadLabel(packageManager).toString(),
+            app.label.toString()
+        )
+        assertTrue(app.icon.intrinsicWidth > 0)
+        assertEquals(
+            context.packageName,
+            app.launchIntent.resolveActivity(packageManager)?.packageName
+        )
     }
 
     @Test
@@ -184,6 +204,31 @@ class GuardianApprovalContributorAppsTest {
     fun oneGroupShowsItsIconsWithoutABox() = withGroups(2) { scenario, _ ->
         scenario.onActivity { activity ->
             assertNull(boxOf(icons(activity).first()).background)
+        }
+    }
+
+    @Test
+    fun aGroupLeftWithoutAppsDoesNotCountForTheBox() {
+        useApps(missing = setOf(ENGLISH_APP))
+        // Any contributor group helps here, so the other group stays when English has no app.
+        val intent = AppRuleBlocker.createGuardianApprovalIntent(
+            context = context,
+            packageName = context.packageName,
+            denials = listOf(
+                AppRuleGuardianDenial(
+                    ruleId = ruleId,
+                    ruleName = "Games",
+                    isAllowanceExhausted = true,
+                    earnedAllowanceEnabled = true
+                )
+            )
+        )
+        ActivityScenario.launch<GuardianApprovalActivity>(intent).use { scenario ->
+            awaitIcons(scenario, MATH_APPS)
+
+            scenario.onActivity { activity ->
+                assertNull(boxOf(icons(activity).first()).background)
+            }
         }
     }
 
@@ -285,22 +330,19 @@ class GuardianApprovalContributorAppsTest {
         vararg appCounts: Int,
         widthDp: Int = WIDE_SCREEN_DP,
         check: (ActivityScenario<GuardianApprovalActivity>, List<String>) -> Unit
-    ) = atScreenWidth(widthDp) {
+    ) = screenWidth.during(widthDp) {
         val groups = appCounts.mapIndexed { group, count ->
             AppRuleAppGroup("$ruleId-$group", "Group $group", (1..count).map { "group$group.$it" })
         }
-        val snapshot = runBlocking { dataStore.settings.first() }.appRuleSnapshot
-        assertTrue(runBlocking {
-            dataStore.updateAppRuleSnapshot(
-                snapshot.copy(
-                    appGroups = snapshot.appGroups + groups,
-                    appRules = snapshot.appRules.map { rule ->
-                        if (rule.id != ruleId) return@map rule
-                        rule.copy(contributorGroupIds = groups.mapTo(linkedSetOf()) { it.id })
-                    }
-                ).normalized()
+        updateSnapshot { snapshot ->
+            snapshot.copy(
+                appGroups = snapshot.appGroups + groups,
+                appRules = snapshot.appRules.map { rule ->
+                    if (rule.id != ruleId) return@map rule
+                    rule.copy(contributorGroupIds = groups.mapTo(linkedSetOf()) { it.id })
+                }
             )
-        })
+        }
         useApps()
         val conditions = groups.map { AppRuleConditionProgress(
                 conditionId = it.id,
@@ -323,8 +365,6 @@ class GuardianApprovalContributorAppsTest {
             check(scenario, apps)
         }
     }
-
-    private fun atScreenWidth(widthDp: Int, block: () -> Unit) = screenWidth.during(widthDp, block)
 
     private fun awaitLaidOutIcons(
         scenario: ActivityScenario<GuardianApprovalActivity>,
@@ -399,12 +439,20 @@ class GuardianApprovalContributorAppsTest {
     @Test
     fun theEarlierLookupOfAReplacedRequestNeverShows() {
         val held = holdLookup()
+        val heldStarted = CountDownLatch(1)
         val heldReturned = CountDownLatch(MATH_APPS.size)
         useApps(
-            before = { if (it in MATH_APPS) held.await() },
+            before = {
+                if (it in MATH_APPS) {
+                    heldStarted.countDown()
+                    held.await()
+                }
+            },
             after = { if (it in MATH_APPS) heldReturned.countDown() }
         )
         ActivityScenario.launch<GuardianApprovalActivity>(approvalIntent("math")).use { scenario ->
+            // A lookup cancelled before it starts would never return.
+            assertTrue(heldStarted.await(5, TimeUnit.SECONDS))
             context.startActivity(approvalIntent("english"))
             awaitIcons(scenario, listOf(ENGLISH_APP))
 
@@ -418,12 +466,20 @@ class GuardianApprovalContributorAppsTest {
     @Test
     fun theEarlierLookupOfTheSameRequestNeverShows() {
         val held = holdLookup()
+        val heldStarted = CountDownLatch(1)
         val heldReturned = CountDownLatch(MATH_APPS.size)
         useApps(
-            before = { if (it in MATH_APPS) held.await() },
+            before = {
+                if (it in MATH_APPS) {
+                    heldStarted.countDown()
+                    held.await()
+                }
+            },
             after = { if (it in MATH_APPS) heldReturned.countDown() }
         )
         ActivityScenario.launch<GuardianApprovalActivity>(approvalIntent("math")).use { scenario ->
+            // A lookup cancelled before it starts would never return.
+            assertTrue(heldStarted.await(5, TimeUnit.SECONDS))
             answerRemaining(skipRule(scenario), "english")
             awaitIcons(scenario, listOf(ENGLISH_APP))
 
@@ -437,14 +493,11 @@ class GuardianApprovalContributorAppsTest {
     @Test
     fun selectingAnotherDenyingRuleLeavesTheIconsAsTheyAre() {
         val otherRuleId = "$ruleId-other"
-        val snapshot = runBlocking { dataStore.settings.first() }.appRuleSnapshot
-        val otherRule = snapshot.appRules.single { it.id == ruleId }
-            .copy(id = otherRuleId, contributorGroupIds = linkedSetOf("$ruleId-english"))
-        assertTrue(runBlocking {
-            dataStore.updateAppRuleSnapshot(
-                snapshot.copy(appRules = snapshot.appRules + otherRule).normalized()
-            )
-        })
+        updateSnapshot { snapshot ->
+            val otherRule = snapshot.appRules.single { it.id == ruleId }
+                .copy(id = otherRuleId, contributorGroupIds = linkedSetOf("$ruleId-english"))
+            snapshot.copy(appRules = snapshot.appRules + otherRule)
+        }
         useApps()
         val intent = AppRuleBlocker.createGuardianApprovalIntent(
             context = context,
@@ -453,6 +506,8 @@ class GuardianApprovalContributorAppsTest {
         )
         ActivityScenario.launch<GuardianApprovalActivity>(intent).use { scenario ->
             awaitIcons(scenario, MATH_APPS + ENGLISH_APP)
+            var shownViews = emptyList<View>()
+            scenario.onActivity { shownViews = icons(it) }
 
             scenario.onActivity { activity ->
                 val choices = activity.findViewById<RadioGroup>(R.id.approval_choices)
@@ -461,7 +516,10 @@ class GuardianApprovalContributorAppsTest {
                 assertEquals(other.id, choices.checkedRadioButtonId)
             }
 
-            assertIconsStay(scenario, MATH_APPS + ENGLISH_APP)
+            assertIconsStay(scenario, MATH_APPS + ENGLISH_APP) {
+                // A View equals only itself, so icons built again do not pass.
+                scenario.onActivity { assertEquals(shownViews, icons(it)) }
+            }
         }
     }
 
@@ -496,7 +554,38 @@ class GuardianApprovalContributorAppsTest {
     }
 
     @Test
-    fun aFailedLookupIsLoggedAndLeavesTheApprovalScreenUsable() {
+    fun tapsAreIgnoredWhileTheApprovalIsSavedAndIconsStay() {
+        val saving = CountDownLatch(1)
+        val finishSaving = CompletableDeferred<Unit>()
+        useApps()
+        val monitor = monitorOpenedApp()
+        DataStoreManager.guardianApprovalWriteCommitObserverForTest = {
+            saving.countDown()
+            finishSaving.await()
+        }
+        try {
+            ActivityScenario.launch<GuardianApprovalActivity>(approvalIntent("math")).use { scenario ->
+                awaitIcons(scenario, MATH_APPS)
+                chooseSkip(scenario)
+                assertTrue("The approval was not saved", saving.await(5, TimeUnit.SECONDS))
+
+                tapIcon(scenario, MATH_APPS.first())
+
+                assertNull(monitor.waitForActivityWithTimeout(1_000L))
+                assertEquals(MATH_APPS, shownIcons(scenario))
+
+                finishSaving.complete(Unit)
+                nextRequest()
+            }
+        } finally {
+            DataStoreManager.guardianApprovalWriteCommitObserverForTest = null
+            finishSaving.complete(Unit)
+            instrumentation.removeMonitor(monitor)
+        }
+    }
+
+    @Test
+    fun aFailedLookupIsLoggedAndLeavesTheGuardianScreenUsable() {
         val failure = "contributor lookup failed $ruleId"
         GuardianApprovalActivity.contributorAppLookupForTest = { error(failure) }
         ActivityScenario.launch<GuardianApprovalActivity>(approvalIntent("math")).use { scenario ->
@@ -508,7 +597,7 @@ class GuardianApprovalContributorAppsTest {
     }
 
     @Test
-    fun aFailedLaunchIsLoggedAndLeavesTheApprovalScreenWithoutIcons() {
+    fun aFailedLaunchIsLoggedAndLeavesTheGuardianScreenWithoutIcons() {
         val missing = "MissingActivity${UUID.randomUUID().toString().replace("-", "")}"
         useApps(launchIntent = Intent().setComponent(ComponentName(context.packageName, missing)))
         ActivityScenario.launch<GuardianApprovalActivity>(approvalIntent("math")).use { scenario ->
@@ -524,18 +613,9 @@ class GuardianApprovalContributorAppsTest {
     }
 
     @Test
-    fun sixIconsWrapIntoFourAndTwo() = atScreenWidth(WIDE_SCREEN_DP) {
+    fun sixIconsWrapIntoFourAndTwo() = screenWidth.during(WIDE_SCREEN_DP) {
         val sixApps = (1..6).map { "math.$it" }
-        val snapshot = runBlocking { dataStore.settings.first() }.appRuleSnapshot
-        assertTrue(runBlocking {
-            dataStore.updateAppRuleSnapshot(
-                snapshot.copy(
-                    appGroups = snapshot.appGroups.map {
-                        if (it.id == "$ruleId-math") it.copy(selectedPackages = sixApps) else it
-                    }
-                ).normalized()
-            )
-        })
+        setMathApps(sixApps)
         useApps()
         ActivityScenario.launch<GuardianApprovalActivity>(approvalIntent("math")).use { scenario ->
             awaitLaidOutIcons(scenario, sixApps)
@@ -547,16 +627,34 @@ class GuardianApprovalContributorAppsTest {
         }
     }
 
-    /** Every app gets its package name as its label. [before] and [after] run off the main thread. */
+    private fun updateSnapshot(change: (AppRuleSnapshot) -> AppRuleSnapshot) = runBlocking {
+        val snapshot = dataStore.settings.first().appRuleSnapshot
+        assertTrue(dataStore.updateAppRuleSnapshot(change(snapshot).normalized()))
+    }
+
+    private fun setMathApps(packages: List<String>) = updateSnapshot { snapshot ->
+        snapshot.copy(
+            appGroups = snapshot.appGroups.map {
+                if (it.id == "$ruleId-math") it.copy(selectedPackages = packages) else it
+            }
+        )
+    }
+
+    /**
+     * Every app but the [missing] ones is installed and gets its package name as its label.
+     * [before] and [after] run off the main thread.
+     */
     private fun useApps(
         launchIntent: Intent = Intent(context, SelectAppsActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
         before: (String) -> Unit = {},
-        after: (String) -> Unit = {}
+        after: (String) -> Unit = {},
+        missing: Set<String> = emptySet()
     ) {
         GuardianApprovalActivity.contributorAppLookupForTest = { packageName ->
             before(packageName)
             GuardianContributorApp(launchIntent, packageName, ColorDrawable(Color.RED))
+                .takeIf { packageName !in missing }
                 .also { after(packageName) }
         }
     }
@@ -656,12 +754,14 @@ class GuardianApprovalContributorAppsTest {
     /** A cancelled lookup gives no signal, so watch long enough for a late result to be posted. */
     private fun assertIconsStay(
         scenario: ActivityScenario<GuardianApprovalActivity>,
-        expected: List<String>
+        expected: List<String>,
+        alsoCheck: () -> Unit = {}
     ) {
         val deadline = SystemClock.elapsedRealtime() + 500L
         while (SystemClock.elapsedRealtime() < deadline) {
             instrumentation.waitForIdleSync()
             assertEquals(expected, shownIcons(scenario))
+            alsoCheck()
         }
     }
 

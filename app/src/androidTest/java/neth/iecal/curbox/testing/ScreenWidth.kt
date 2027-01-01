@@ -9,7 +9,7 @@ import androidx.test.platform.app.InstrumentationRegistry
  * Lets a test run in portrait on a screen of a given width in dp, and puts the size and the
  * rotation settings back after the test. Open activities only inside [during].
  */
-class ScreenWidth(private val timeoutMs: Long = 10_000L) {
+class ScreenWidth {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val configuration get() = instrumentation.targetContext.resources.configuration
 
@@ -41,7 +41,7 @@ class ScreenWidth(private val timeoutMs: Long = 10_000L) {
     }
 
     private fun awaitWidth(widthDp: Int) {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS
         while (configuration.screenWidthDp != widthDp && SystemClock.elapsedRealtime() < deadline) {
             SystemClock.sleep(50L)
         }
@@ -55,4 +55,8 @@ class ScreenWidth(private val timeoutMs: Long = 10_000L) {
         ParcelFileDescriptor.AutoCloseInputStream(
             instrumentation.uiAutomation.executeShellCommand(command)
         ).use { it.readBytes().decodeToString() }
+
+    private companion object {
+        const val TIMEOUT_MS = 10_000L
+    }
 }

@@ -33,6 +33,7 @@ class GuardianContributorAppsQuery<A : Any>(
      * not judged because only the service knows their progress. Empty when using contributor apps
      * cannot be shown to help with every denial, and when the stored rules are invalid.
      * Read failures and lookup failures are thrown to the caller.
+     * The caller must not run it on the main thread, because the package and app lookups block.
      */
     suspend fun groups(denials: List<AppRuleGuardianDenial>): List<GuardianContributorAppGroup<A>> {
         val settings = effectiveSettings.first()
