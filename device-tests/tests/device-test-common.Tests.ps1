@@ -281,6 +281,31 @@ ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
         }
     }
 
+    Context "Get-ContributorAppIcons" {
+        $area = 'resource-id="neth.iecal.curbox.debug:id/approval_contributor_app_groups"'
+        $icon = '<node class="android.widget.ImageView" content-desc="{0}" bounds="[{1},200][{2},300]" />'
+
+        It "finds the icon of a single group by its place, not by its name" {
+            $xml = "<hierarchy><node class=`"android.widget.ImageView`" bounds=`"[0,0][10,10]`" /><node $area><node class=`"android.view.ViewGroup`">$($icon -f 'Reader', 100, 200)</node></node></hierarchy>"
+            $icons = @(Get-ContributorAppIcons -Xml $xml)
+            $icons.Count | Should Be 1
+            $icons[0].Label | Should Be 'Reader'
+            $icons[0].X | Should Be 150
+            $icons[0].Y | Should Be 250
+        }
+
+        It "finds the icons of every group box" {
+            $boxes = ($icon -f 'Reader', 100, 200), ($icon -f 'Math', 300, 400) | ForEach-Object { "<node class=`"android.view.ViewGroup`">$_</node>" }
+            $icons = @(Get-ContributorAppIcons -Xml "<hierarchy><node $area>$($boxes -join '')</node></hierarchy>")
+            ($icons.Label -join ',') | Should Be 'Reader,Math'
+        }
+
+        It "finds nothing without the icon area or without a readable dump" {
+            @(Get-ContributorAppIcons -Xml "<hierarchy>$($icon -f 'Reader', 100, 200)</hierarchy>").Count | Should Be 0
+            @(Get-ContributorAppIcons -Xml '').Count | Should Be 0
+        }
+    }
+
     Context "Tap-TestRulePicker" {
         It "taps the exposed dropdown end icon instead of the field center" {
             $script:tapCommands = @()

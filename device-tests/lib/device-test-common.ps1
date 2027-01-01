@@ -671,6 +671,20 @@ function Get-NodeBounds([string]$Xml, [string]$Pattern) {
     return @{ Found = $false }
 }
 
+# The icons have no resource ID, and their names follow the device language.
+function Get-ContributorAppIcons([string]$Xml, [string]$PackageName = "neth.iecal.curbox.debug") {
+    try { $doc = [xml]$Xml } catch { return }
+    $area = "//node[@resource-id='${PackageName}:id/approval_contributor_app_groups']"
+    foreach ($node in $doc.SelectNodes("$area//node[@class='android.widget.ImageView']")) {
+        if ($node.bounds -notmatch '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') { continue }
+        [pscustomobject]@{
+            Label = $node.'content-desc'
+            X = [int](([int]$matches[1] + [int]$matches[3]) / 2)
+            Y = [int](([int]$matches[2] + [int]$matches[4]) / 2)
+        }
+    }
+}
+
 function Tap-Node([string]$Xml, [string]$Pattern, [string]$Label = "", [switch]$Optional) {
     $node = Get-NodeBounds $Xml $Pattern
     if ($node.Found) {
