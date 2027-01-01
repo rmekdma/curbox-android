@@ -141,9 +141,8 @@ class GuardianApprovalContributorAppsTest {
         if (!::originalSettings.isInitialized || originalSettings.guardianAuthConfig.isConfigured) return
         runCatching { context.unregisterReceiver(fakeService) }
         runBlocking {
-            dataStore.clearGuardianPassword(PASSWORD)
-            dataStore.writeAppRuleOverrideState("", originalSettings.appRuleOverrideState)
-            dataStore.updateAppRuleSnapshot(originalSettings.appRuleSnapshot)
+            assertTrue(dataStore.writeAppRuleOverrideState("", originalSettings.appRuleOverrideState))
+            assertTrue(dataStore.updateAppRuleSnapshot(originalSettings.appRuleSnapshot))
         }
     }
 
@@ -280,6 +279,8 @@ class GuardianApprovalContributorAppsTest {
             }
         } finally {
             instrumentation.removeMonitor(monitor)
+            // A password left behind would make every guardian screen test skip itself.
+            assertTrue(runBlocking { dataStore.clearGuardianPassword(PASSWORD) })
         }
     }
 

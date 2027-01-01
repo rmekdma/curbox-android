@@ -15,7 +15,7 @@ import org.junit.Test
 class GuardianContributorAppsQueryTest {
     @Test
     fun onlyAppsOfGroupsThatFallShortAreShown() {
-        val shown = shownApps(denial(unmet = listOf("math")))
+        val shown = shownApps(denial(unmet = listOf("math"), met = listOf("english")))
 
         assertEquals(listOf("math" to listOf("math.a", "math.b")), shown)
     }
