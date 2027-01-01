@@ -7,17 +7,24 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.graphics.Point
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.RadioGroup
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.action.ViewActions.swipeLeft
 import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
+import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -37,6 +44,7 @@ import neth.iecal.curbox.data.models.AppRuleConditionProgress
 import neth.iecal.curbox.data.models.AppRuleGuardianDenial
 import neth.iecal.curbox.data.models.Settings
 import neth.iecal.curbox.testing.AwakeScreenRule
+import neth.iecal.curbox.testing.ScreenWidth
 import neth.iecal.curbox.utils.DataStoreManager
 import neth.iecal.curbox.utils.GuardianContributorApp
 import org.junit.After
@@ -58,6 +66,8 @@ import org.junit.runner.RunWith
 class GuardianApprovalContributorAppsTest {
     @get:Rule
     val awakeScreen = AwakeScreenRule()
+
+    private val screenWidth = ScreenWidth()
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
@@ -169,6 +179,175 @@ class GuardianApprovalContributorAppsTest {
             instrumentation.removeMonitor(monitor)
         }
     }
+
+    @Test
+    fun oneGroupShowsItsIconsWithoutABox() = withGroups(2) { scenario, _ ->
+        scenario.onActivity { activity ->
+            assertNull(boxOf(icons(activity).first()).background)
+        }
+    }
+
+    @Test
+    fun severalGroupsGetOneBoxEachInThreeColoursByTurns() = withGroups(1, 1, 1, 1) { scenario, _ ->
+        scenario.onActivity { activity ->
+            val boxes = icons(activity).map(::boxOf)
+            assertEquals(4, boxes.distinct().size)
+            val colours = boxes.map { (it.background as GradientDrawable).color!!.defaultColor }
+            assertEquals(3, colours.take(3).distinct().size)
+            assertEquals(colours[0], colours[3])
+        }
+    }
+
+    @Test
+    fun fourGroupsOfOneAppShareOneRow() = withGroups(1, 1, 1, 1) { scenario, _ ->
+        scenario.onActivity { activity ->
+            assertEquals(1, icons(activity).map { boxOf(it).top }.distinct().size)
+        }
+    }
+
+    @Test
+    fun groupsOfThreeAndTwoAppsTakeTwoRows() = withGroups(3, 2) { scenario, _ ->
+        scenario.onActivity { activity ->
+            val (three, two) = icons(activity).map(::boxOf).distinct()
+            assertTrue("The second group is not below the first", two.top >= three.bottom)
+            assertEquals(listOf(3), iconsPerRow(three.descendantIcons()))
+            assertEquals(listOf(2), iconsPerRow(two.descendantIcons()))
+        }
+    }
+
+    @Test
+    fun aGroupOfSixAppsWrapsIntoFourAndTwoInsideItsBox() = withGroups(1, 6) { scenario, _ ->
+        scenario.onActivity { activity ->
+            val sixIcons = icons(activity).drop(1)
+            val box = sixIcons.map(::boxOf).distinct().single()
+            assertEquals(listOf(4, 2), iconsPerRow(sixIcons))
+            // Four 48dp icons, three 8dp gaps and 4dp padding on each side.
+            assertEquals(224f * activity.resources.displayMetrics.density, box.width.toFloat(), 4f)
+        }
+    }
+
+    @Test
+    fun aNarrowScreenScrollsOnlyTheIconsSidewaysToTheLastOne() {
+        val monitor = monitorOpenedApp()
+        try {
+            withGroups(1, 1, 1, 1, widthDp = NARROW_SCREEN_DP) { scenario, apps ->
+                val still = intArrayOf(
+                    R.id.approval_message,
+                    R.id.approval_choices,
+                    R.id.approval_add_time,
+                    R.id.approval_skip_rule
+                )
+                var before = emptyList<Point>()
+                scenario.onActivity { activity ->
+                    val area = activity.findViewById<View>(R.id.approval_contributor_apps)
+                    area.requestRectangleOnScreen(Rect(0, 0, area.width, area.height), true)
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val last = icons(activity).last()
+                    val visible = Rect()
+                    assertTrue(
+                        "The last icon already fits, so scrolling would prove nothing",
+                        !last.getLocalVisibleRect(visible) || visible.width() < last.width
+                    )
+                    before = still.map { screenPosition(activity.findViewById(it)) }
+                }
+
+                onView(withId(R.id.approval_contributor_apps)).perform(swipeLeft())
+                await("the icons to reach their end") {
+                    var atEnd = false
+                    scenario.onActivity {
+                        atEnd = !it.findViewById<View>(R.id.approval_contributor_apps)
+                            .canScrollHorizontally(1)
+                    }
+                    atEnd
+                }
+
+                scenario.onActivity { activity ->
+                    assertEquals(before, still.map { screenPosition(activity.findViewById(it)) })
+                }
+                // Espresso clicks only a view that is on screen, unlike performClick.
+                onView(withContentDescription(apps.last())).perform(click())
+                val opened = monitor.waitForActivityWithTimeout(5_000L)
+                assertNotNull("The last icon did not open its app", opened)
+                opened?.finish()
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+        }
+    }
+
+    /**
+     * Opens the guardian screen on a screen [widthDp] wide, with one unmet contributor app group
+     * for each entry of [appCounts] holding that many apps. Passes the apps in the shown order.
+     */
+    private fun withGroups(
+        vararg appCounts: Int,
+        widthDp: Int = WIDE_SCREEN_DP,
+        check: (ActivityScenario<GuardianApprovalActivity>, List<String>) -> Unit
+    ) = atScreenWidth(widthDp) {
+        val groups = appCounts.mapIndexed { group, count ->
+            AppRuleAppGroup("$ruleId-$group", "Group $group", (1..count).map { "group$group.$it" })
+        }
+        val snapshot = runBlocking { dataStore.settings.first() }.appRuleSnapshot
+        assertTrue(runBlocking {
+            dataStore.updateAppRuleSnapshot(
+                snapshot.copy(
+                    appGroups = snapshot.appGroups + groups,
+                    appRules = snapshot.appRules.map { rule ->
+                        if (rule.id != ruleId) return@map rule
+                        rule.copy(contributorGroupIds = groups.mapTo(linkedSetOf()) { it.id })
+                    }
+                ).normalized()
+            )
+        })
+        useApps()
+        val conditions = groups.map { AppRuleConditionProgress(
+                conditionId = it.id,
+                conditionName = it.name,
+                requiredMillis = 600_000L
+            ) }
+        val intent = AppRuleBlocker.createGuardianApprovalIntent(
+            context = context,
+            packageName = context.packageName,
+            denials = listOf(
+                AppRuleGuardianDenial(ruleId, "Games", conditionProgresses = conditions)
+            )
+        )
+        ActivityScenario.launch<GuardianApprovalActivity>(intent).use { scenario ->
+            val apps = groups.flatMap { it.selectedPackages }
+            awaitLaidOutIcons(scenario, apps)
+            scenario.onActivity {
+                assertEquals(widthDp, it.resources.configuration.screenWidthDp)
+            }
+            check(scenario, apps)
+        }
+    }
+
+    private fun atScreenWidth(widthDp: Int, block: () -> Unit) = screenWidth.during(widthDp, block)
+
+    private fun awaitLaidOutIcons(
+        scenario: ActivityScenario<GuardianApprovalActivity>,
+        expected: List<String>
+    ) {
+        awaitIcons(scenario, expected)
+        await("the icons to be laid out") {
+            var laidOut = false
+            scenario.onActivity { activity ->
+                laidOut = icons(activity).all { it.isLaidOut && !it.isLayoutRequested }
+            }
+            laidOut
+        }
+    }
+
+    /** The box of a group is the view that holds its icons. */
+    private fun boxOf(icon: View) = icon.parent as ViewGroup
+
+    /** For icons of one box, whose tops share that box's coordinates. */
+    private fun iconsPerRow(icons: List<View>) = icons.groupBy { it.top }.map { it.value.size }
+
+    private fun screenPosition(view: View) =
+        IntArray(2).also(view::getLocationOnScreen).let { (x, y) -> Point(x, y) }
 
     @Test
     fun iconsHideWhileAnApprovalIsUnansweredAndFollowTheRemainingDenials() {
@@ -345,11 +524,7 @@ class GuardianApprovalContributorAppsTest {
     }
 
     @Test
-    fun sixIconsWrapIntoFourAndTwo() {
-        assumeTrue(
-            "A narrower screen wraps at four even without the fixed width",
-            context.resources.configuration.screenWidthDp >= 411
-        )
+    fun sixIconsWrapIntoFourAndTwo() = atScreenWidth(WIDE_SCREEN_DP) {
         val sixApps = (1..6).map { "math.$it" }
         val snapshot = runBlocking { dataStore.settings.first() }.appRuleSnapshot
         assertTrue(runBlocking {
@@ -363,15 +538,11 @@ class GuardianApprovalContributorAppsTest {
         })
         useApps()
         ActivityScenario.launch<GuardianApprovalActivity>(approvalIntent("math")).use { scenario ->
-            awaitIcons(scenario, sixApps)
-            await("the icons to be laid out") {
-                var laidOut = false
-                scenario.onActivity { activity -> laidOut = icons(activity).all { it.isLaidOut } }
-                laidOut
-            }
+            awaitLaidOutIcons(scenario, sixApps)
 
             scenario.onActivity { activity ->
-                assertEquals(listOf(4, 2), icons(activity).groupBy { it.top }.map { it.value.size })
+                assertEquals(WIDE_SCREEN_DP, activity.resources.configuration.screenWidthDp)
+                assertEquals(listOf(4, 2), iconsPerRow(icons(activity)))
             }
         }
     }
@@ -448,9 +619,13 @@ class GuardianApprovalContributorAppsTest {
             putExtra(GuardianApprovalActivity.EXTRA_CONFIRMATION_DENIALS, Gson().toJson(denials(group)))
         }
 
-    private fun icons(activity: GuardianApprovalActivity): List<View> {
-        val area = activity.findViewById<ViewGroup>(R.id.approval_contributor_apps)
-        return (0 until area.childCount).map(area::getChildAt)
+    private fun icons(activity: GuardianApprovalActivity): List<View> =
+        activity.findViewById<View>(R.id.approval_contributor_apps).descendantIcons()
+
+    private fun View.descendantIcons(): List<ImageView> = when (this) {
+        is ImageView -> listOf(this)
+        is ViewGroup -> (0 until childCount).flatMap { getChildAt(it).descendantIcons() }
+        else -> emptyList()
     }
 
     private fun iconCount(scenario: ActivityScenario<GuardianApprovalActivity>): Int {
@@ -514,6 +689,8 @@ class GuardianApprovalContributorAppsTest {
     }
 
     private companion object {
+        const val WIDE_SCREEN_DP = 411
+        const val NARROW_SCREEN_DP = 320
         const val CONNECTION_ID = "contributor-apps-test-connection"
         const val PASSWORD = "contributor-apps-test"
         val MATH_APPS = listOf("math.a", "math.b")
