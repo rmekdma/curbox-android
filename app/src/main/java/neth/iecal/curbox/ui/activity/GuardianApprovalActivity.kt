@@ -890,6 +890,13 @@ class GuardianApprovalActivity : AppCompatActivity() {
                         CONTRIBUTOR_BOX_COLORS[boxIndex % CONTRIBUTOR_BOX_COLORS.size]
                     )
                 )
+                // The fill alone can look the same as the card or as the box next to it.
+                setStroke(
+                    dp(CONTRIBUTOR_BOX_STROKE_DP),
+                    MaterialColors.getColor(
+                        icons, com.google.android.material.R.attr.colorOutline
+                    )
+                )
             }
         }
         apps.forEach { addContributorAppIcon(icons, it) }
@@ -2030,6 +2037,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
         private const val CONTRIBUTOR_SPACING_DP = 8
         private const val CONTRIBUTOR_BOX_PADDING_DP = 4
         private const val CONTRIBUTOR_BOX_CORNER_DP = 16
+        private const val CONTRIBUTOR_BOX_STROKE_DP = 1
         private val CONTRIBUTOR_BOX_COLORS = intArrayOf(
             com.google.android.material.R.attr.colorPrimaryContainer,
             com.google.android.material.R.attr.colorSecondaryContainer,

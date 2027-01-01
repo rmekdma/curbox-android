@@ -6,17 +6,21 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.RadioGroup
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.get
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
@@ -234,13 +238,40 @@ class GuardianApprovalContributorAppsTest {
     }
 
     @Test
-    fun severalGroupsGetOneBoxEachInThreeColoursByTurns() = withGroups(1, 1, 1, 1) { scenario, _ ->
-        scenario.onActivity { activity ->
-            val boxes = icons(activity).map(::boxOf)
-            assertEquals(4, boxes.distinct().size)
-            val colours = boxes.map { (it.background as GradientDrawable).color!!.defaultColor }
-            assertEquals(3, colours.take(3).distinct().size)
-            assertEquals(colours[0], colours[3])
+    fun boxesStandOutFromTheCardInTheLightTheme() =
+        assertBoxesStandOut(AppCompatDelegate.MODE_NIGHT_NO)
+
+    @Test
+    fun boxesStandOutFromTheCardInTheDarkTheme() =
+        assertBoxesStandOut(AppCompatDelegate.MODE_NIGHT_YES)
+
+    /**
+     * Reads the drawn screen, because the theme colours follow the wallpaper and two of them can be
+     * the same. Android asks for a contrast of 3 on the edge of a control.
+     */
+    private fun assertBoxesStandOut(nightMode: Int) {
+        val originalMode = AppCompatDelegate.getDefaultNightMode()
+        instrumentation.runOnMainSync { AppCompatDelegate.setDefaultNightMode(nightMode) }
+        try {
+            withGroups(1, 1, 1, 1) { scenario, _ ->
+                scenario.onActivity { activity ->
+                    val boxes = icons(activity).map(::boxOf).distinct()
+                    assertEquals(4, boxes.size)
+                    val screen = activity.window.decorView.let { view ->
+                        createBitmap(view.width, view.height).also { view.draw(Canvas(it)) }
+                    }
+                    boxes.forEachIndexed { index, box ->
+                        val (left, top) = IntArray(2).also(box::getLocationInWindow)
+                        val middle = top + box.height / 2
+                        val contrast = ColorUtils.calculateContrast(
+                            screen[left, middle], screen[left - 2, middle]
+                        )
+                        assertTrue("Box $index has a contrast of only $contrast", contrast >= 3.0)
+                    }
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync { AppCompatDelegate.setDefaultNightMode(originalMode) }
         }
     }
 
