@@ -156,7 +156,7 @@ class GuardianApprovalContributorAppsTest {
 
                 tapIcon(scenario, MATH_APPS.first())
 
-                val opened = instrumentation.waitForMonitorWithTimeout(monitor, 5_000L)
+                val opened = monitor.waitForActivityWithTimeout(5_000L)
                 assertNotNull("The tapped app did not open", opened)
                 try {
                     await("the guardian screen to close") { scenario.state == Lifecycle.State.DESTROYED }
@@ -268,12 +268,12 @@ class GuardianApprovalContributorAppsTest {
 
                 tapIcon(scenario, MATH_APPS.first())
 
-                assertNull(instrumentation.waitForMonitorWithTimeout(monitor, 1_000L))
+                assertNull(monitor.waitForActivityWithTimeout(1_000L))
                 assertEquals(MATH_APPS, shownIcons(scenario))
 
                 onView(withText(R.string.cancel)).inRoot(isDialog()).perform(click())
                 tapIcon(scenario, MATH_APPS.first())
-                val opened = instrumentation.waitForMonitorWithTimeout(monitor, 5_000L)
+                val opened = monitor.waitForActivityWithTimeout(5_000L)
                 assertNotNull("The icon stayed dead after the password was cancelled", opened)
                 opened?.finish()
             }
@@ -360,6 +360,7 @@ class GuardianApprovalContributorAppsTest {
 
     private fun holdLookup() = CountDownLatch(1).also(heldLookups::add)
 
+    /** Wait on the monitor itself: Instrumentation removes a monitor after its first wait. */
     private fun monitorOpenedApp(): Instrumentation.ActivityMonitor =
         instrumentation.addMonitor(SelectAppsActivity::class.java.name, null, false)
 
