@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.drawable.GradientDrawable
 import android.app.KeyguardManager
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -26,6 +27,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Lifecycle
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.google.android.material.chip.ChipGroup
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.view.View
 import android.view.ViewGroup
@@ -853,7 +856,7 @@ class GuardianApprovalActivity : AppCompatActivity() {
      */
     private fun showContributorApps() {
         contributorAppsLookup?.cancel()
-        binding.approvalContributorApps.removeAllViews()
+        binding.approvalContributorAppGroups.removeAllViews()
         val shownDenials = denials
         contributorAppsLookup = lifecycleScope.launch {
             val groups = try {
@@ -864,20 +867,46 @@ class GuardianApprovalActivity : AppCompatActivity() {
                 CrashLogger(applicationContext).logNonFatalError(error)
                 return@launch
             }
-            groups.flatMap { it.apps }.forEach(::addContributorAppIcon)
+            // A box only tells groups apart, so a single group has none.
+            val boxed = groups.size > 1
+            groups.forEachIndexed { index, group ->
+                addContributorAppGroup(group.apps, index.takeIf { boxed })
+            }
             updateContributorAppsVisibility()
         }
     }
 
-    private fun addContributorAppIcon(app: GuardianContributorApp) {
-        val size = (CONTRIBUTOR_ICON_DP * resources.displayMetrics.density).roundToInt()
+    /** [boxIndex] picks the box colour, and null shows the icons without a box. */
+    private fun addContributorAppGroup(apps: List<GuardianContributorApp>, boxIndex: Int?) {
+        val icons = ChipGroup(this).apply { setChipSpacing(dp(CONTRIBUTOR_SPACING_DP)) }
+        if (boxIndex != null) {
+            val padding = dp(CONTRIBUTOR_BOX_PADDING_DP)
+            icons.setPadding(padding, padding, padding, padding)
+            icons.background = GradientDrawable().apply {
+                cornerRadius = dp(CONTRIBUTOR_BOX_CORNER_DP).toFloat()
+                setColor(
+                    MaterialColors.getColor(
+                        icons,
+                        CONTRIBUTOR_BOX_COLORS[boxIndex % CONTRIBUTOR_BOX_COLORS.size]
+                    )
+                )
+            }
+        }
+        apps.forEach { addContributorAppIcon(icons, it) }
+        binding.approvalContributorAppGroups.addView(icons)
+    }
+
+    private fun addContributorAppIcon(group: ChipGroup, app: GuardianContributorApp) {
+        val size = dp(CONTRIBUTOR_ICON_DP)
         val icon = ImageView(this).apply {
             setImageDrawable(app.icon)
             contentDescription = app.label
             setOnClickListener { openContributorApp(app) }
         }
-        binding.approvalContributorApps.addView(icon, ViewGroup.LayoutParams(size, size))
+        group.addView(icon, ViewGroup.LayoutParams(size, size))
     }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 
     /** The screen closes by itself once the opened app is in front. */
     private fun openContributorApp(app: GuardianContributorApp) {
@@ -886,14 +915,14 @@ class GuardianApprovalActivity : AppCompatActivity() {
             startActivity(app.launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (error: Exception) {
             CrashLogger(applicationContext).logNonFatalError(error)
-            binding.approvalContributorApps.removeAllViews()
+            binding.approvalContributorAppGroups.removeAllViews()
             updateContributorAppsVisibility()
         }
     }
 
     private fun updateContributorAppsVisibility() {
-        val apps = binding.approvalContributorApps
-        apps.visibility = if (apps.childCount == 0 || isConfirmationUiBlocking()) {
+        val empty = binding.approvalContributorAppGroups.childCount == 0
+        binding.approvalContributorApps.visibility = if (empty || isConfirmationUiBlocking()) {
             View.GONE
         } else {
             View.VISIBLE
@@ -1996,7 +2025,16 @@ class GuardianApprovalActivity : AppCompatActivity() {
         @Volatile internal var contributorAppLookupForTest:
             ((String) -> GuardianContributorApp?)? = null
 
+        // The 264dp width in the layout follows from these three sizes.
         private const val CONTRIBUTOR_ICON_DP = 48
+        private const val CONTRIBUTOR_SPACING_DP = 8
+        private const val CONTRIBUTOR_BOX_PADDING_DP = 4
+        private const val CONTRIBUTOR_BOX_CORNER_DP = 16
+        private val CONTRIBUTOR_BOX_COLORS = intArrayOf(
+            com.google.android.material.R.attr.colorPrimaryContainer,
+            com.google.android.material.R.attr.colorSecondaryContainer,
+            com.google.android.material.R.attr.colorTertiaryContainer
+        )
 
         /** One token for each process, so a recreated screen sends the same one. */
         private val screenProcess = Binder()
